@@ -1,0 +1,89 @@
+services:
+  # ─────────────────────────────────────────────────────────────────────────
+  # 인프라 서비스만 포함 (PostgreSQL, Redis, LocalStack, MinIO)
+  # 애플리케이션(backend/frontend/worker/ai)은 수동으로 별도 실행합니다.
+  #
+  # 사용법:
+  #   docker compose up -d          # 인프라 기동
+  #   docker compose down           # 인프라 종료
+  # ─────────────────────────────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    environment:
+      POSTGRES_DB:       ${POSTGRES_DB:-autoqa}
+      POSTGRES_USER:     ${POSTGRES_USER:-autoqa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-autoqa1234}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-autoqa}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    command: redis-server --requirepass ${REDIS_PASSWORD:-redis1234}
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis1234}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  localstack:
+    image: localstack/localstack:3
+    container_name: localstack
+    ports:
+      - "4566:4566"
+    environment:
+      SERVICES:              sqs,sns
+      DEFAULT_REGION:        ${AWS_REGION:-ap-northeast-2}
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      - "./localstack/init-aws.sh:/etc/localstack/init/ready.d/init-aws.sh"
+      - localstack_data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # 웹 콘솔
+    environment:
+      MINIO_ROOT_USER:     ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin1234}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+# ─────────────────────────────────────────────────────────────────────────
+# 볼륨
+# ─────────────────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+  redis_data:
+  localstack_data:
+  minio_data:

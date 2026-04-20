@@ -1,0 +1,199 @@
+services:
+  # ─────────────────────────────────────────────────────────────────────────
+  # 전체 스택 (인프라 + 애플리케이션) 자동 기동
+  #
+  # 사용법:
+  #   docker compose -f docker-compose.full.yml up -d        # 전체 기동
+  #   docker compose -f docker-compose.full.yml up -d --build  # 재빌드 후 기동
+  #   docker compose -f docker-compose.full.yml down          # 전체 종료
+  # ─────────────────────────────────────────────────────────────────────────
+
+  # ── 인프라 ────────────────────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    environment:
+      POSTGRES_DB:       ${POSTGRES_DB:-autoqa}
+      POSTGRES_USER:     ${POSTGRES_USER:-autoqa}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-autoqa1234}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-autoqa}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    command: redis-server --requirepass ${REDIS_PASSWORD:-redis1234}
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-redis1234}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  localstack:
+    image: localstack/localstack:3
+    container_name: localstack
+    ports:
+      - "4566:4566"
+    environment:
+      SERVICES:              sqs,sns
+      DEFAULT_REGION:        ${AWS_REGION:-ap-northeast-2}
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      - "./localstack/init-aws.sh:/etc/localstack/init/ready.d/init-aws.sh"
+      - localstack_data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # 웹 콘솔
+    environment:
+      MINIO_ROOT_USER:     ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin1234}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ── 애플리케이션 ──────────────────────────────────────────────────────────
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: backend
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      POSTGRES_USER:          ${POSTGRES_USER:-autoqa}
+      POSTGRES_PASSWORD:      ${POSTGRES_PASSWORD:-autoqa1234}
+      REDIS_PASSWORD:         ${REDIS_PASSWORD:-redis1234}
+      AWS_REGION:             ${AWS_REGION:-ap-northeast-2}
+      AWS_ACCESS_KEY_ID:      ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY:  ${AWS_SECRET_ACCESS_KEY:-test}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ai:
+    build:
+      context: ../ai
+      dockerfile: Dockerfile
+    container_name: ai
+    ports:
+      - "8000:8000"
+    environment:
+      PORT:           8000
+      BASE_MODEL_ID:  ${BASE_MODEL_ID:-google/gemma-2b-it}
+      MAX_NEW_TOKENS: ${MAX_NEW_TOKENS:-512}
+      DEVICE_MAP:     ${DEVICE_MAP:-auto}
+    volumes:
+      - ../ai/models:/app/models
+    restart: unless-stopped
+
+  # Worker 역할을 분리: web-analyzer (웹 분석, AI 요청) + qa-executor (QA 실행)
+  web-analyzer:
+    build:
+      context: ../playwright
+      dockerfile: Dockerfile
+    container_name: web-analyzer
+    environment:
+      WORKER_ROLE:           analyzer
+      BACKEND_URL:           http://backend:8080
+      AWS_ENDPOINT_URL:      http://localstack:4566
+      AWS_REGION:            ${AWS_REGION:-ap-northeast-2}
+      AWS_ACCESS_KEY_ID:     ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      # web-analyzer 는 analysis 요청을 폴링합니다 (qa-analysis-queue)
+      SQS_QUEUE_URL:         http://localstack:4566/000000000000/qa-analysis-queue
+      REDIS_HOST:            redis
+      REDIS_PORT:            6379
+      REDIS_PASSWORD:        ${REDIS_PASSWORD:-redis1234}
+      AI_SERVER_URL:         http://ai:8000
+    depends_on:
+      localstack:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+  qa-executor:
+    build:
+      context: ../playwright
+      dockerfile: Dockerfile
+    container_name: qa-executor
+    environment:
+      WORKER_ROLE:           executor
+      BACKEND_URL:           http://backend:8080
+      AWS_ENDPOINT_URL:      http://localstack:4566
+      AWS_REGION:            ${AWS_REGION:-ap-northeast-2}
+      AWS_ACCESS_KEY_ID:     ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      # qa-executor 는 실제 Playwright 실행을 담당 (qa-execute-queue)
+      SQS_QUEUE_URL:         http://localstack:4566/000000000000/qa-execute-queue
+      REDIS_HOST:            redis
+      REDIS_PORT:            6379
+      REDIS_PASSWORD:        ${REDIS_PASSWORD:-redis1234}
+      AI_SERVER_URL:         http://ai:8000
+    depends_on:
+      localstack:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    container_name: frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+# ─────────────────────────────────────────────────────────────────────────
+# 볼륨
+# ─────────────────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+  redis_data:
+  localstack_data:
+  minio_data:

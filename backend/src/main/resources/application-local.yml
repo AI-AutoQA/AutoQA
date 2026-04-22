@@ -20,5 +20,10 @@ aws:
   secret-access-key: test
   sqs:
     queue-url: http://localhost:4566/000000000000/qa-execute-queue
+    analysis-queue-url: http://localhost:4566/000000000000/qa-analysis-queue
   sns:
     topic-arn: arn:aws:sns:ap-northeast-2:000000000000:qa-complete-topic
+
+qa:
+  scenario-generator:
+    url: ${QA_SCENARIO_GENERATOR_URL:}

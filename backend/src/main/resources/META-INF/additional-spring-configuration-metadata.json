@@ -1,0 +1,14 @@
+{
+  "properties": [
+    {
+      "name": "aws.sqs.analysis-queue-url",
+      "type": "java.lang.String",
+      "description": "SQS URL for qa-analysis-queue (PAGE_ELEMENT_DISCOVER messages consumed by element discover server)."
+    },
+    {
+      "name": "qa.scenario-generator.url",
+      "type": "java.lang.String",
+      "description": "Base URL of external scenario generator server. Leave empty to use mock response in dev."
+    }
+  ]
+}

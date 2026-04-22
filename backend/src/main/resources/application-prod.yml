@@ -20,5 +20,10 @@ aws:
   secret-access-key: ${AWS_SECRET_ACCESS_KEY}
   sqs:
     queue-url: ${SQS_QUEUE_URL}
+    analysis-queue-url: ${SQS_ANALYSIS_QUEUE_URL}
   sns:
     topic-arn: ${SNS_TOPIC_ARN}
+
+qa:
+  scenario-generator:
+    url: ${QA_SCENARIO_GENERATOR_URL}

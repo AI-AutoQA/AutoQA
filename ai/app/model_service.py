@@ -10,17 +10,18 @@ Colab에서 학습 후 /ai/models 에 어댑터 또는 모델 파일을 배치�
 재빌드 없이 자동으로 모델 서빙 모드로 전환된다.
 """
 
+import json
 import logging
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-MODELS_DIR    = Path(__file__).parent.parent / "models"
-BASE_MODEL_ID = os.getenv("BASE_MODEL_ID", "google/gemma-2b-it")
-MAX_NEW_TOKENS = int(os.getenv("MAX_NEW_TOKENS", "512"))
-DEVICE_MAP    = os.getenv("DEVICE_MAP", "auto")
+MODELS_DIR     = Path(__file__).parent.parent / "models"
+BASE_MODEL_ID  = os.getenv("BASE_MODEL_ID", "google/gemma-3-4b-it")
+MAX_NEW_TOKENS = int(os.getenv("MAX_NEW_TOKENS", "2048"))
+DEVICE_MAP     = os.getenv("DEVICE_MAP", "auto")
 
 # 모듈 수준 싱글톤
 _tokenizer   = None
@@ -30,10 +31,7 @@ _loaded      = False
 
 
 def load_model() -> None:
-    """
-    애플리케이션 시작 시 한 번 호출한다.
-    모델 파일이 없거나 의존성이 없으면 폴백 모드를 유지한다.
-    """
+    """애플리케이션 시작 시 한 번 호출한다."""
     global _tokenizer, _model, _model_label, _loaded
 
     has_adapter    = (MODELS_DIR / "adapter_config.json").exists()
@@ -50,12 +48,7 @@ def load_model() -> None:
         import torch
         from transformers import AutoTokenizer, AutoModelForCausalLM
 
-        dtype = None
-        try:
-            import torch
-            dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-        except ImportError:
-            pass
+        dtype = torch.float16 if torch.cuda.is_available() else torch.float32
 
         if has_adapter:
             from peft import PeftModel
@@ -69,10 +62,10 @@ def load_model() -> None:
             )
             _model = PeftModel.from_pretrained(base, str(MODELS_DIR))
             _model.eval()
-            _model_label = "gemma-peft-adapter"
+            _model_label = "gemma4-peft-adapter"
             logger.info("PEFT 어댑터 로드 완료")
 
-        else:  # has_full_model
+        else:
             logger.info("전체 모델 로드 중 — path: %s", MODELS_DIR)
             _tokenizer = AutoTokenizer.from_pretrained(str(MODELS_DIR))
             _model = AutoModelForCausalLM.from_pretrained(
@@ -81,7 +74,7 @@ def load_model() -> None:
                 device_map=DEVICE_MAP,
             )
             _model.eval()
-            _model_label = "gemma-finetuned"
+            _model_label = "gemma4-finetuned"
             logger.info("전체 모델 로드 완료")
 
     except ImportError as e:
@@ -100,17 +93,98 @@ def get_model_label() -> str:
     return _model_label
 
 
+# ── QA 시나리오 생성 (웹페이지 분석 JSON → QA JSON) ───────────────────────────
+
+def generate_qa_from_analysis(
+    analysis: dict[str, Any],
+) -> tuple[dict[str, Any], str, bool]:
+    """
+    웹페이지 분석 JSON을 받아 QA 시나리오 JSON을 생성한다.
+
+    Returns:
+        (qa_result_dict, model_used, fallback)
+    """
+    if _model is not None and _tokenizer is not None:
+        result = _generate_qa_with_model(analysis)
+        return result, _model_label, False
+    else:
+        result = _fallback_response(analysis)
+        return result, "template-fallback", True
+
+
+def _build_qa_prompt(analysis: dict[str, Any]) -> str:
+    analysis_str = json.dumps(analysis, ensure_ascii=False)
+    return (
+        "<start_of_turn>user\n"
+        "다음은 웹페이지 자동 분석 결과 JSON이다. "
+        "이 JSON을 분석하여 실제 실행 가능한 QA 테스트 시나리오를 생성하라.\n\n"
+        f"{analysis_str}\n\n"
+        "아래 JSON 형식으로만 응답하라. JSON 외 다른 텍스트는 출력하지 마라.\n"
+        "{\n"
+        '  "scenarios": [\n'
+        "    {\n"
+        '      "id": "scenario_1",\n'
+        '      "type": "smoke|regression|functional",\n'
+        '      "title": "시나리오 제목",\n'
+        '      "priority": "high|medium|low",\n'
+        '      "steps": [\n'
+        '        {"step": 1, "action": "수행할 동작", "expected": "기대 결과"}\n'
+        "      ]\n"
+        "    }\n"
+        "  ]\n"
+        "}"
+        "<end_of_turn>\n"
+        "<start_of_turn>model\n"
+    )
+
+
+def _generate_qa_with_model(analysis: dict[str, Any]) -> dict[str, Any]:
+    import re
+    import torch
+
+    prompt = _build_qa_prompt(analysis)
+    inputs = _tokenizer(prompt, return_tensors="pt").to(_model.device)
+
+    with torch.no_grad():
+        output_ids = _model.generate(
+            **inputs,
+            max_new_tokens=MAX_NEW_TOKENS,
+            do_sample=False,
+            pad_token_id=_tokenizer.eos_token_id,
+        )
+
+    generated = output_ids[0][inputs["input_ids"].shape[1]:]
+    raw_text = _tokenizer.decode(generated, skip_special_tokens=True).strip()
+
+    try:
+        if "```" in raw_text:
+            match = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw_text)
+            if match:
+                raw_text = match.group(1).strip()
+        return json.loads(raw_text)
+    except json.JSONDecodeError:
+        logger.warning("모델 출력 JSON 파싱 실패 — raw 텍스트를 result 필드에 저장합니다.")
+        return {"raw_output": raw_text, "parse_error": True}
+
+
+# ── 폴백 ──────────────────────────────────────────────────────────────────
+
+def _fallback_response(analysis: dict[str, Any]) -> dict[str, Any]:
+    """모델 미적재 시 반환하는 최소 응답."""
+    return {
+        "fallback": True,
+        "message": "모델이 로드되지 않아 QA 시나리오를 생성할 수 없습니다. /ai/models 에 모델 파일을 배치 후 서버를 재시작하세요.",
+        "received_keys": list(analysis.keys()),
+    }
+
+
+# ── 기존 텍스트 시나리오 생성 (하위 호환) ──────────────────────────────────
+
 def generate_scenario(
     target_url: str,
     test_type: str,
     scenario_hint: Optional[str] = None,
 ) -> tuple[str, str, bool]:
-    """
-    시나리오 텍스트를 생성한다.
-
-    Returns:
-        (scenario_text, model_used, fallback)
-    """
     if _model is not None and _tokenizer is not None:
         text = _generate_with_model(target_url, test_type, scenario_hint)
         return text, _model_label, False
@@ -118,8 +192,6 @@ def generate_scenario(
         text = _generate_from_template(target_url, test_type, scenario_hint)
         return text, "template-fallback", True
 
-
-# ── 모델 추론 ──────────────────────────────────────────────────────────────
 
 def _build_prompt(target_url: str, test_type: str, scenario_hint: Optional[str]) -> str:
     hint_line = f"\n시나리오 힌트: {scenario_hint}" if scenario_hint else ""
@@ -152,12 +224,9 @@ def _generate_with_model(
             pad_token_id=_tokenizer.eos_token_id,
         )
 
-    # 프롬프트 토큰을 제외한 생성 부분만 디코딩
     generated = output_ids[0][inputs["input_ids"].shape[1]:]
     return _tokenizer.decode(generated, skip_special_tokens=True).strip()
 
-
-# ── 템플릿 폴백 ────────────────────────────────────────────────────────────
 
 _SMOKE_TEMPLATE = """\
 1. 브라우저를 열고 {url} 에 접속한다.

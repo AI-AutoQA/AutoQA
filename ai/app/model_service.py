@@ -101,9 +101,6 @@ def generate_qa_from_analysis(
     """
     웹페이지 분석 JSON을 받아 QA 시나리오 JSON을 생성한다.
 
-    Args:
-        analysis: S3에서 가져온 웹페이지 분석 데이터
-
     Returns:
         (qa_result_dict, model_used, fallback)
     """
@@ -111,20 +108,19 @@ def generate_qa_from_analysis(
         result = _generate_qa_with_model(analysis)
         return result, _model_label, False
     else:
-        result = _generate_qa_from_template(analysis)
+        result = _fallback_response(analysis)
         return result, "template-fallback", True
 
 
 def _build_qa_prompt(analysis: dict[str, Any]) -> str:
-    analysis_str = json.dumps(analysis, ensure_ascii=False, indent=2)
+    analysis_str = json.dumps(analysis, ensure_ascii=False)
     return (
         "<start_of_turn>user\n"
-        "다음은 웹페이지 분석 결과 JSON입니다. "
-        "이 분석을 바탕으로 QA 테스트 시나리오를 JSON 형식으로 작성해주세요.\n\n"
-        f"웹페이지 분석:\n{analysis_str}\n\n"
-        "다음 JSON 스키마로 응답해주세요:\n"
+        "다음은 웹페이지 자동 분석 결과 JSON이다. "
+        "이 JSON을 분석하여 실제 실행 가능한 QA 테스트 시나리오를 생성하라.\n\n"
+        f"{analysis_str}\n\n"
+        "아래 JSON 형식으로만 응답하라. JSON 외 다른 텍스트는 출력하지 마라.\n"
         "{\n"
-        '  "url": "분석된 페이지 URL",\n'
         '  "scenarios": [\n'
         "    {\n"
         '      "id": "scenario_1",\n'
@@ -136,14 +132,14 @@ def _build_qa_prompt(analysis: dict[str, Any]) -> str:
         "      ]\n"
         "    }\n"
         "  ]\n"
-        "}\n"
-        "JSON 외 다른 텍스트 없이 JSON만 응답하세요."
+        "}"
         "<end_of_turn>\n"
         "<start_of_turn>model\n"
     )
 
 
 def _generate_qa_with_model(analysis: dict[str, Any]) -> dict[str, Any]:
+    import re
     import torch
 
     prompt = _build_qa_prompt(analysis)
@@ -160,11 +156,8 @@ def _generate_qa_with_model(analysis: dict[str, Any]) -> dict[str, Any]:
     generated = output_ids[0][inputs["input_ids"].shape[1]:]
     raw_text = _tokenizer.decode(generated, skip_special_tokens=True).strip()
 
-    # 모델 출력에서 JSON 파싱 시도
     try:
-        # ```json ... ``` 블록 추출
         if "```" in raw_text:
-            import re
             match = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw_text)
             if match:
                 raw_text = match.group(1).strip()
@@ -174,77 +167,14 @@ def _generate_qa_with_model(analysis: dict[str, Any]) -> dict[str, Any]:
         return {"raw_output": raw_text, "parse_error": True}
 
 
-# ── 템플릿 폴백 ────────────────────────────────────────────────────────────
+# ── 폴백 ──────────────────────────────────────────────────────────────────
 
-def _generate_qa_from_template(analysis: dict[str, Any]) -> dict[str, Any]:
-    """모델 미적재 시 분석 JSON의 구조를 바탕으로 기본 시나리오를 생성한다."""
-    url = analysis.get("url", "")
-    page_title = analysis.get("title", "")
-    elements = analysis.get("elements", [])
-
-    scenarios = []
-    scenario_id = 1
-
-    # Smoke 시나리오 (항상 생성)
-    scenarios.append({
-        "id": f"scenario_{scenario_id}",
-        "type": "smoke",
-        "title": "기본 페이지 로드 확인",
-        "priority": "high",
-        "steps": [
-            {"step": 1, "action": f"{url} 에 접속한다", "expected": "페이지가 정상적으로 로드된다"},
-            {"step": 2, "action": "페이지 타이틀을 확인한다", "expected": f"타이틀이 '{page_title}' 로 표시된다"},
-            {"step": 3, "action": "주요 UI 요소(헤더, 푸터, 네비게이션)를 확인한다", "expected": "모든 UI 요소가 정상 표시된다"},
-            {"step": 4, "action": "브라우저 콘솔 오류를 확인한다", "expected": "콘솔 오류가 없다"},
-        ],
-    })
-    scenario_id += 1
-
-    # elements 기반 시나리오 동적 생성
-    forms = [e for e in elements if e.get("type") in ("form", "input", "button")]
-    links = [e for e in elements if e.get("type") == "link"]
-
-    if forms:
-        steps = [{"step": 1, "action": f"{url} 에 접속한다", "expected": "페이지가 로드된다"}]
-        for i, el in enumerate(forms[:5], start=2):
-            label = el.get("label") or el.get("text") or el.get("type", "요소")
-            steps.append({
-                "step": i,
-                "action": f"'{label}' 요소와 상호작용한다",
-                "expected": f"'{label}' 요소가 정상 동작한다",
-            })
-        scenarios.append({
-            "id": f"scenario_{scenario_id}",
-            "type": "functional",
-            "title": "폼 및 인터랙션 요소 검증",
-            "priority": "high",
-            "steps": steps,
-        })
-        scenario_id += 1
-
-    if links:
-        steps = [{"step": 1, "action": f"{url} 에 접속한다", "expected": "페이지가 로드된다"}]
-        for i, el in enumerate(links[:5], start=2):
-            href = el.get("href", "#")
-            text = el.get("text", "링크")
-            steps.append({
-                "step": i,
-                "action": f"'{text}' 링크를 클릭한다",
-                "expected": f"'{href}' 페이지로 이동한다",
-            })
-        scenarios.append({
-            "id": f"scenario_{scenario_id}",
-            "type": "regression",
-            "title": "링크 동작 검증",
-            "priority": "medium",
-            "steps": steps,
-        })
-        scenario_id += 1
-
+def _fallback_response(analysis: dict[str, Any]) -> dict[str, Any]:
+    """모델 미적재 시 반환하는 최소 응답."""
     return {
-        "url": url,
-        "title": page_title,
-        "scenarios": scenarios,
+        "fallback": True,
+        "message": "모델이 로드되지 않아 QA 시나리오를 생성할 수 없습니다. /ai/models 에 모델 파일을 배치 후 서버를 재시작하세요.",
+        "received_keys": list(analysis.keys()),
     }
 
 

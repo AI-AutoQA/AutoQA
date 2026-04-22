@@ -1,19 +1,41 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
-import Layout from '@/components/Layout'
-import RunPage from '@/pages/RunPage'
-import JobDetailPage from '@/pages/JobDetailPage'
-import HistoryPage from '@/pages/HistoryPage'
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import AuthLayout from '@/components/layout/AuthLayout'
+import AppLayout from '@/components/layout/AppLayout'
+import LoginPage from '@/pages/auth/LoginPage'
+import SignupPage from '@/pages/auth/SignupPage'
+import ForgotPasswordPage from '@/pages/auth/ForgotPasswordPage'
+import MainPage from '@/pages/MainPage'
+import AnalysisPage from '@/pages/AnalysisPage'
+import QAScenarioPage from '@/pages/QAScenarioPage'
+import QAProgressPage from '@/pages/QAProgressPage'
+import QAResultPage from '@/pages/QAResultPage'
 
 export default function App() {
   return (
     <BrowserRouter>
-      <Layout>
-        <Routes>
-          <Route path="/" element={<RunPage />} />
-          <Route path="/jobs/:id" element={<JobDetailPage />} />
-          <Route path="/history" element={<HistoryPage />} />
-        </Routes>
-      </Layout>
+      <Routes>
+        {/* Root redirect */}
+        <Route path="/" element={<Navigate to="/login" replace />} />
+
+        {/* Auth routes */}
+        <Route element={<AuthLayout />}>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/signup" element={<SignupPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        </Route>
+
+        {/* App routes */}
+        <Route element={<AppLayout />}>
+          <Route path="/main" element={<MainPage />} />
+          <Route path="/analysis" element={<AnalysisPage />} />
+          <Route path="/qa/scenario" element={<QAScenarioPage />} />
+          <Route path="/qa/progress/:jobId" element={<QAProgressPage />} />
+          <Route path="/qa/result/:jobId" element={<QAResultPage />} />
+        </Route>
+
+        {/* Fallback */}
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
     </BrowserRouter>
   )
 }

@@ -1,0 +1,33 @@
+package com.autoqa.backend.domain.auth.controller;
+
+import com.autoqa.backend.common.ApiResponse;
+import com.autoqa.backend.domain.auth.dto.EmailVerifyDto;
+import com.autoqa.backend.domain.auth.dto.request.EmailVerifyRequest;
+import com.autoqa.backend.domain.auth.enums.EmailVerifyPurpose;
+import com.autoqa.backend.domain.auth.service.EmailService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/api/auth/signup")
+public class RegisterController {
+
+    private final EmailService emailService;
+
+    @PostMapping("/email-verifications")
+    public ResponseEntity<ApiResponse<Void>> sendVerificationCode(@Valid @RequestBody EmailVerifyRequest request) {
+        EmailVerifyDto dto = new EmailVerifyDto(EmailVerifyPurpose.REGISTER, request.email());
+        emailService.sendVerificationCode(dto);
+        return ResponseEntity.ok(ApiResponse.ok(null));
+    }
+
+//    @PostMapping("/email-verifications/confirm")
+//    public ResponseEntity<ApiResponse<EmailVerifyConfirmResponse>> verifyEmail(@Valid @RequestBody EmailVerifyConfirmRequest request) {
+//    }
+}

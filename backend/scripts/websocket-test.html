@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>QA WebSocket 테스트</title>
+  <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1.6.1/dist/sockjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+  <style>
+    body { font-family: monospace; margin: 20px; background: #1e1e1e; color: #d4d4d4; }
+    input, button { padding: 8px; font-size: 14px; }
+    input { width: 360px; background: #2d2d2d; color: #d4d4d4; border: 1px solid #555; }
+    button { background: #0078d4; color: white; border: none; cursor: pointer; margin-left: 8px; }
+    button:hover { background: #106ebe; }
+    .status { margin: 12px 0; padding: 8px; background: #2d2d2d; border-radius: 4px; }
+    .status.connected { border-left: 4px solid #4caf50; }
+    .status.disconnected { border-left: 4px solid #f44336; }
+    .channels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+    .channel { background: #252526; padding: 12px; border-radius: 4px; height: 400px; overflow-y: auto; }
+    .channel h3 { margin: 0 0 8px 0; color: #569cd6; font-size: 14px; }
+    .event { margin-bottom: 8px; padding: 8px; background: #1e1e1e; border-left: 3px solid #4ec9b0; border-radius: 2px; font-size: 12px; }
+    .event .type { color: #dcdcaa; font-weight: bold; }
+    .event .time { color: #6a9955; font-size: 11px; }
+    .event pre { margin: 4px 0 0 0; white-space: pre-wrap; word-break: break-all; }
+    .event.failed { border-left-color: #f44336; }
+    .event.done { border-left-color: #4caf50; }
+  </style>
+</head>
+<body>
+  <h2>QA Pipeline WebSocket 테스트</h2>
+
+  <div>
+    <input type="text" id="reportId" placeholder="reportId (UUID)" />
+    <button onclick="connect()">연결 & 구독</button>
+    <button onclick="disconnect()">연결 해제</button>
+    <button onclick="clearAll()">로그 지우기</button>
+  </div>
+
+  <div class="status disconnected" id="status">연결 안 됨</div>
+
+  <div class="channels">
+    <div class="channel">
+      <h3>/topic/qa/report/{reportId}/page-discover</h3>
+      <div id="log-page-discover"></div>
+    </div>
+    <div class="channel">
+      <h3>/topic/qa/report/{reportId}/page-element-discover</h3>
+      <div id="log-page-element-discover"></div>
+    </div>
+    <div class="channel">
+      <h3>/topic/qa/report/{reportId}/scenario-generate</h3>
+      <div id="log-scenario-generate"></div>
+    </div>
+    <div class="channel">
+      <h3>/topic/qa/report/{reportId}/execute</h3>
+      <div id="log-execute"></div>
+    </div>
+  </div>
+
+  <script>
+    let stompClient = null;
+    const channels = ['page-discover', 'page-element-discover', 'scenario-generate', 'execute'];
+
+    function connect() {
+      const reportId = document.getElementById('reportId').value.trim();
+      if (!reportId) {
+        alert('reportId 입력하세요');
+        return;
+      }
+      if (stompClient) disconnect();
+
+      const sock = new SockJS('http://localhost:8080/ws');
+      stompClient = Stomp.over(sock);
+      stompClient.debug = null;
+
+      stompClient.connect({}, () => {
+        setStatus(true, `연결됨 - reportId: ${reportId}`);
+        channels.forEach(ch => {
+          const dest = `/topic/qa/report/${reportId}/${ch}`;
+          stompClient.subscribe(dest, msg => {
+            handleMessage(ch, msg.body);
+          });
+        });
+      }, err => {
+        setStatus(false, '연결 실패: ' + err);
+      });
+    }
+
+    function disconnect() {
+      if (stompClient) {
+        stompClient.disconnect();
+        stompClient = null;
+      }
+      setStatus(false, '연결 해제됨');
+    }
+
+    function clearAll() {
+      channels.forEach(ch => {
+        document.getElementById(`log-${ch}`).innerHTML = '';
+      });
+    }
+
+    function setStatus(connected, text) {
+      const el = document.getElementById('status');
+      el.className = 'status ' + (connected ? 'connected' : 'disconnected');
+      el.textContent = text;
+    }
+
+    function handleMessage(channel, body) {
+      let parsed;
+      try { parsed = JSON.parse(body); } catch { parsed = body; }
+
+      const eventType = parsed.eventType || 'UNKNOWN';
+      const time = new Date().toLocaleTimeString();
+
+      const div = document.createElement('div');
+      div.className = 'event';
+      if (eventType.includes('FAILED')) div.classList.add('failed');
+      if (eventType.includes('DONE') || eventType.includes('COMPLETED')) div.classList.add('done');
+
+      div.innerHTML = `
+        <span class="type">${eventType}</span>
+        <span class="time">${time}</span>
+        <pre>${JSON.stringify(parsed, null, 2)}</pre>
+      `;
+
+      const logEl = document.getElementById(`log-${channel}`);
+      logEl.insertBefore(div, logEl.firstChild);
+    }
+  </script>
+</body>
+</html>

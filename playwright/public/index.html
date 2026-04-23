@@ -1,0 +1,1664 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Analyze Worker</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #0f1117;
+      color: #e2e8f0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 48px 16px 80px;
+    }
+
+    h1 {
+      font-size: 1.5rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin-bottom: 4px;
+      color: #f8fafc;
+    }
+
+    .subtitle {
+      font-size: 0.85rem;
+      color: #64748b;
+      margin-bottom: 36px;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 640px;
+      background: #1e2230;
+      border: 1px solid #2d3348;
+      border-radius: 12px;
+      padding: 28px;
+    }
+
+    label {
+      display: block;
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 6px;
+    }
+
+    .hint {
+      font-size: 0.75rem;
+      color: #475569;
+      margin-top: 4px;
+      margin-bottom: 16px;
+    }
+
+    input[type="url"] {
+      width: 100%;
+      padding: 10px 14px;
+      background: #0f1117;
+      border: 1px solid #2d3348;
+      border-radius: 8px;
+      color: #e2e8f0;
+      font-size: 0.9rem;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    input[type="url"]:focus {
+      border-color: #6366f1;
+    }
+
+    input[type="url"]::placeholder {
+      color: #334155;
+    }
+
+    .row {
+      display: flex;
+      gap: 10px;
+      margin-top: 20px;
+      align-items: center;
+    }
+
+    button {
+      padding: 10px 22px;
+      border-radius: 8px;
+      font-size: 0.88rem;
+      font-weight: 500;
+      border: none;
+      cursor: pointer;
+      transition: opacity 0.15s, background 0.15s;
+    }
+
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    #btn-run {
+      background: #6366f1;
+      color: #fff;
+    }
+
+    #btn-run:not(:disabled):hover { background: #4f46e5; }
+
+    #btn-clear {
+      background: transparent;
+      color: #64748b;
+      border: 1px solid #2d3348;
+    }
+
+    #btn-clear:not(:disabled):hover { color: #94a3b8; border-color: #475569; }
+
+    .status-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 28px;
+      font-size: 0.82rem;
+      min-height: 22px;
+      color: #64748b;
+    }
+
+    .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .dot-idle     { background: #334155; }
+    .dot-running  { background: #f59e0b; animation: pulse 1s ease-in-out infinite; }
+    .dot-done     { background: #22c55e; }
+    .dot-skipped  { background: #3b82f6; }
+    .dot-stopped  { background: #f97316; }
+    .dot-error    { background: #ef4444; }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50%       { opacity: 0.3; }
+    }
+
+    .result-block {
+      margin-top: 20px;
+      background: #0f1117;
+      border: 1px solid #2d3348;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .result-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-bottom: 1px solid #2d3348;
+      font-size: 0.75rem;
+      color: #64748b;
+      font-family: 'SF Mono', 'Fira Code', monospace;
+    }
+
+    .badge {
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .badge-done     { background: #14532d; color: #4ade80; }
+    .badge-skipped  { background: #1e3a5f; color: #60a5fa; }
+    .badge-stopped  { background: #431407; color: #fb923c; }
+    .badge-error    { background: #450a0a; color: #f87171; }
+
+    pre {
+      padding: 14px;
+      font-size: 0.78rem;
+      line-height: 1.6;
+      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      color: #94a3b8;
+      max-height: 480px;
+      overflow-y: auto;
+    }
+
+    .summary-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    .summary-card {
+      background: #0f1117;
+      border: 1px solid #2d3348;
+      border-radius: 8px;
+      padding: 12px 14px;
+    }
+
+    .summary-card .sc-label {
+      font-size: 0.7rem;
+      color: #475569;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 6px;
+    }
+
+    .summary-card .sc-value {
+      font-size: 1.4rem;
+      font-weight: 700;
+      color: #e2e8f0;
+      line-height: 1;
+    }
+
+    .summary-card .sc-sub {
+      font-size: 0.7rem;
+      color: #475569;
+      margin-top: 4px;
+    }
+
+    .scope-tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 0.72rem;
+      font-weight: 500;
+    }
+
+    .scope-ok   { background: #14532d33; color: #4ade80; border: 1px solid #166534; }
+    .scope-fail { background: #7f1d1d33; color: #f87171; border: 1px solid #991b1b; }
+
+    .divider { height: 1px; background: #2d3348; margin: 20px 0; }
+
+    #history {
+      width: 100%;
+      max-width: 640px;
+      margin-top: 24px;
+    }
+
+    .history-title {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #334155;
+      margin-bottom: 10px;
+    }
+
+    .history-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 12px;
+      background: #1e2230;
+      border: 1px solid #2d3348;
+      border-radius: 8px;
+      margin-bottom: 6px;
+      cursor: pointer;
+      font-size: 0.8rem;
+      transition: border-color 0.1s;
+    }
+
+    .history-item:hover { border-color: #475569; }
+
+    .history-item .hi-url {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: #94a3b8;
+    }
+
+    .history-item .hi-status {
+      font-size: 0.7rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      flex-shrink: 0;
+    }
+
+    .hi-status-done     { color: #4ade80; }
+    .hi-status-skipped  { color: #60a5fa; }
+    .hi-status-stopped  { color: #fb923c; }
+    .hi-status-error    { color: #f87171; }
+
+    /* ── Tabs ───────────────────────────────────────────────────────────────────── */
+    .tabs {
+      display: flex; gap: 6px;
+      width: 100%; max-width: 640px;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      flex: 1; padding: 9px 0; border-radius: 8px;
+      font-size: 0.85rem; font-weight: 600;
+      border: 1px solid #2d3348; background: #1e2230; color: #64748b;
+      cursor: pointer; transition: all 0.15s;
+    }
+    .tab-btn:hover { color: #94a3b8; border-color: #475569; }
+    .tab-btn.active { background: #6366f1; color: #fff; border-color: #6366f1; }
+    .tab-panel { width: 100%; max-width: 640px; }
+
+    /* ── Crawl form extras ─────────────────────────────────────────────────────── */
+    input[type=text], input[type=password], input[type=number] {
+      width: 100%; padding: 10px 14px;
+      background: #0f1117; border: 1px solid #2d3348;
+      border-radius: 8px; color: #e2e8f0;
+      font-size: 0.9rem; outline: none; transition: border-color 0.15s;
+    }
+    input[type=text]:focus, input[type=password]:focus, input[type=number]:focus { border-color: #6366f1; }
+    input[type=text]::placeholder, input[type=password]::placeholder,
+    input[type=number]::placeholder { color: #334155; }
+    details { margin-top: 14px; }
+    details summary {
+      cursor: pointer; font-size: 0.78rem; font-weight: 500; color: #64748b;
+      text-transform: uppercase; letter-spacing: 0.06em;
+      padding: 6px 0; user-select: none; list-style: none;
+    }
+    details summary::before { content: '▸ '; }
+    details[open] summary::before { content: '▾ '; }
+    details .detail-body { padding: 10px 0 0; display: flex; flex-direction: column; gap: 10px; }
+    .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { margin-bottom: 0; }
+
+    /* ── Crawl summary cards ───────────────────────────────────────────────────── */
+    .crawl-summary {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 16px;
+    }
+    .cs-card {
+      background: #0f1117; border: 1px solid #2d3348;
+      border-radius: 8px; padding: 12px 14px; text-align: center;
+    }
+    .cs-label { font-size: 0.68rem; color: #475569; text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 6px; }
+    .cs-value { font-size: 1.3rem; font-weight: 700; color: #e2e8f0; line-height: 1; }
+    .cs-sub   { font-size: 0.68rem; color: #475569; margin-top: 4px; }
+    .crawl-viz-link {
+      display: flex; align-items: center; gap: 8px;
+      padding: 10px 14px; background: #1a2640;
+      border: 1px solid #1e3a5f; border-radius: 8px;
+      font-size: 0.82rem; color: #60a5fa; text-decoration: none;
+      margin-top: 12px; transition: background 0.15s;
+    }
+    .crawl-viz-link:hover { background: #1e3a5f; }
+
+    /* ── QA panel ────────────────────────────────────────────────────────────── */
+    textarea {
+      width: 100%; padding: 10px 14px;
+      background: #0f1117; border: 1px solid #2d3348;
+      border-radius: 8px; color: #e2e8f0;
+      font-size: 0.82rem; font-family: 'SF Mono', 'Fira Code', monospace;
+      outline: none; transition: border-color 0.15s;
+      resize: vertical; min-height: 160px; line-height: 1.5;
+    }
+    textarea:focus { border-color: #6366f1; }
+    textarea::placeholder { color: #334155; }
+
+    .qa-opts {
+      display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+      margin-top: 10px;
+    }
+    .qa-opts label {
+      display: flex; align-items: center; gap: 6px;
+      font-size: 0.8rem; color: #64748b;
+      text-transform: none; letter-spacing: 0; font-weight: 400;
+      cursor: pointer;
+    }
+    .qa-opts input[type=checkbox] { width: 14px; height: 14px; cursor: pointer; accent-color: #6366f1; }
+
+    #qa-btn-validate {
+      background: transparent; color: #6366f1;
+      border: 1px solid #6366f1;
+    }
+    #qa-btn-validate:not(:disabled):hover { background: #6366f122; }
+    #qa-btn-run {
+      background: #6366f1; color: #fff;
+    }
+    #qa-btn-run:not(:disabled):hover { background: #4f46e5; }
+    #qa-btn-clear { background: transparent; color: #64748b; border: 1px solid #2d3348; }
+    #qa-btn-clear:not(:disabled):hover { color: #94a3b8; border-color: #475569; }
+
+    .scenario-grid {
+      display: flex; flex-direction: column; gap: 8px; margin-top: 14px;
+    }
+    .scenario-card {
+      background: #0f1117; border: 1px solid #2d3348;
+      border-radius: 8px; overflow: hidden;
+    }
+    .sc-header {
+      padding: 12px 14px;
+      display: flex; justify-content: space-between; align-items: center;
+      cursor: pointer; user-select: none;
+    }
+    .sc-header:hover { background: #1a1f2e; }
+    .toggle-icon { font-size: 0.7rem; color: #475569; }
+    .scenario-card.sc-passed  { border-left: 3px solid #22c55e; }
+    .scenario-card.sc-partial  { border-left: 3px solid #f59e0b; }
+    .scenario-card.sc-failed   { border-left: 3px solid #ef4444; }
+    .scenario-card.sc-skipped  { border-left: 3px solid #3b82f6; }
+    .scenario-card.sc-blocked  { border-left: 3px solid #f97316; }
+    .sc-id { font-size: 0.82rem; font-weight: 600; color: #e2e8f0; }
+    .sc-name { font-size: 0.72rem; color: #64748b; }
+    .sc-stats { font-size: 0.72rem; color: #64748b; margin-top: 4px; }
+    .sc-stats span { color: #94a3b8; }
+    .sc-status-badge {
+      padding: 3px 9px; border-radius: 4px;
+      font-size: 0.7rem; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.05em;
+    }
+    .sc-status-badge.passed  { background: #14532d; color: #4ade80; }
+    .sc-status-badge.partial { background: #451a03; color: #fbbf24; }
+    .sc-status-badge.failed  { background: #450a0a; color: #f87171; }
+    .sc-status-badge.skipped { background: #1e3a5f; color: #60a5fa; }
+    .sc-status-badge.blocked { background: #431407; color: #fb923c; }
+    .sc-steps {
+      border-top: 1px solid #1e293b;
+      padding: 8px 14px 10px;
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    /* Human-readable notes block */
+    .sc-notes {
+      background: #0f172a; border-left: 3px solid #3b82f6;
+      border-radius: 4px; padding: 6px 10px;
+      margin-bottom: 6px; display: flex; flex-direction: column; gap: 2px;
+    }
+    .sc-note {
+      font-size: 0.7rem; color: #93c5fd; line-height: 1.45;
+    }
+    .sc-note::before { content: '• '; opacity: 0.7; }
+    /* Captured values block */
+    .sc-captured {
+      background: #0a1628; border-left: 3px solid #10b981;
+      border-radius: 4px; padding: 6px 10px;
+      margin-bottom: 6px; display: flex; flex-direction: column; gap: 3px;
+    }
+    .sc-captured-label {
+      font-size: 0.65rem; font-weight: 700; color: #34d399;
+      text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 2px;
+    }
+    .sc-cap-row {
+      display: flex; gap: 8px; align-items: baseline;
+      font-size: 0.68rem;
+    }
+    .sc-cap-row code { color: #6ee7b7; min-width: 80px; }
+    .sc-cap-row span { color: #a7f3d0; word-break: break-all; }
+    /* Clickable failed step row + screenshot lightbox */
+    .step-row-clickable {
+      cursor: pointer; transition: background 0.12s ease;
+    }
+    .step-row-clickable:hover { background: rgba(248, 113, 113, 0.08); }
+    .qa-shot-modal {
+      display: none; position: fixed; inset: 0;
+      background: rgba(0,0,0,0.85); z-index: 9999;
+      align-items: center; justify-content: center;
+      padding: 24px;
+    }
+    .qa-shot-content {
+      background: #0a0e1a; border: 1px solid #1e293b; border-radius: 8px;
+      max-width: 95vw; max-height: 95vh;
+      display: flex; flex-direction: column;
+      box-shadow: 0 12px 48px rgba(0,0,0,0.6);
+    }
+    .qa-shot-header {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      padding: 12px 16px; border-bottom: 1px solid #1e293b; gap: 16px;
+    }
+    .qa-shot-caption {
+      color: #f87171; font-weight: 700; font-size: 0.85rem;
+    }
+    .qa-shot-error {
+      color: #fbbf24; font-size: 0.72rem; margin-top: 4px;
+      max-width: 80vw; word-break: break-word;
+    }
+    .qa-shot-close {
+      background: transparent; color: #94a3b8; border: none;
+      font-size: 1.6rem; line-height: 1; cursor: pointer; padding: 0 6px;
+    }
+    .qa-shot-close:hover { color: #f87171; }
+    .qa-shot-body {
+      padding: 12px; overflow: auto; max-height: 85vh;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .qa-shot-body img {
+      max-width: 100%; height: auto; display: block;
+      border: 2px solid #1e293b; border-radius: 4px;
+    }
+    .step-row {
+      display: grid;
+      grid-template-columns: 16px 120px 1fr 60px 50px;
+      gap: 0 8px; align-items: start;
+      font-size: 0.7rem; padding: 4px 0;
+      border-bottom: 1px solid #1a1f2e;
+    }
+    .step-row:last-child { border-bottom: none; }
+    .step-icon { font-size: 0.75rem; }
+    .step-id { color: #60a5fa; font-family: monospace; font-size: 0.65rem; word-break: break-all; }
+    .step-name { color: #cbd5e1; }
+    .step-type { color: #475569; font-size: 0.65rem; }
+    .step-dur { color: #64748b; font-size: 0.65rem; text-align: right; }
+    .st-detail {
+      grid-column: 2 / -1;
+      font-size: 0.65rem; color: #64748b;
+      line-height: 1.5; padding-left: 2px;
+    }
+    .st-detail code { background: #1e293b; padding: 0 3px; border-radius: 2px; color: #94a3b8; }
+    .st-detail em { color: #f97316; font-style: normal; }
+
+    .validate-ok   { background: #0d2b1a; border: 1px solid #166534; border-radius: 8px; padding: 10px 14px; font-size: 0.8rem; color: #4ade80; margin-top: 12px; }
+    .validate-fail { background: #1f0a0a; border: 1px solid #991b1b; border-radius: 8px; padding: 10px 14px; font-size: 0.8rem; color: #f87171; margin-top: 12px; }
+    .validate-fail ul { margin: 6px 0 0 16px; }
+    .validate-fail ul li { margin-bottom: 2px; }
+
+    /* ── QA run history ───────────────────────────────────────────────────────── */
+    .qr-item {
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 12px; background: #1e2230;
+      border: 1px solid #2d3348; border-radius: 8px; margin-bottom: 5px;
+      font-size: 0.75rem; cursor: default;
+    }
+    .qr-item.qr-passed  { border-left: 3px solid #22c55e; }
+    .qr-item.qr-partial { border-left: 3px solid #f59e0b; }
+    .qr-item.qr-failed  { border-left: 3px solid #ef4444; }
+    .qr-item.qr-unknown { border-left: 3px solid #475569; }
+    .qr-runid { font-family: monospace; font-size: 0.65rem; color: #64748b; flex-shrink: 0; min-width: 0; }
+    .qr-meta  { flex: 1; min-width: 0; overflow: hidden; }
+    .qr-suite { color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .qr-stats { font-size: 0.65rem; color: #475569; margin-top: 2px; }
+    .qr-badge {
+      padding: 2px 7px; border-radius: 4px;
+      font-size: 0.65rem; font-weight: 700; flex-shrink: 0;
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .qr-badge.passed  { background: #14532d; color: #4ade80; }
+    .qr-badge.partial { background: #451a03; color: #fbbf24; }
+    .qr-badge.failed  { background: #450a0a; color: #f87171; }
+    .qr-badge.unknown { background: #1e293b; color: #475569; }
+  </style>
+</head>
+<body>
+
+<h1>Playwright Crawler</h1>
+<p class="subtitle">로컬 Playwright DOM 탐색 엔진</p>
+
+<div class="tabs">
+  <button class="tab-btn active" id="tab-analyze-btn" onclick="switchTab('analyze')">&#128196; 단일 분석</button>
+  <button class="tab-btn" id="tab-crawl-btn" onclick="switchTab('crawl')">&#128578; BFS 크롤</button>
+  <button class="tab-btn" id="tab-qa-btn" onclick="switchTab('qa')">&#9654; QA 실행</button>
+</div>
+
+<div id="panel-analyze" class="tab-panel">
+<div class="card">
+  <label for="inp-original">originalUrl <span style="color:#334155;font-weight:400;text-transform:none">(탐색 범위 루트)</span></label>
+  <input id="inp-original" type="url" placeholder="https://example.com" />
+  <p class="hint">이 URL의 호스트명이 rootHost가 됩니다. 서브도메인은 별도 스코프로 간주합니다.</p>
+
+  <label for="inp-request">requestUrl <span style="color:#334155;font-weight:400;text-transform:none">(분석 대상 · 생략 시 originalUrl과 동일)</span></label>
+  <input id="inp-request" type="url" placeholder="https://example.com/about  (선택)" />
+  <p class="hint" style="margin-bottom:0">생략하면 originalUrl과 동일하게 처리됩니다.</p>
+
+  <div class="row">
+    <button id="btn-run">▶ 분석 실행</button>
+    <button id="btn-clear">초기화</button>
+    <span id="elapsed" style="font-size:0.75rem;color:#475569;margin-left:auto;display:none"></span>
+  </div>
+
+  <div class="status-bar">
+    <span class="dot dot-idle" id="dot"></span>
+    <span id="status-text">대기 중</span>
+  </div>
+
+  <div id="result-area" style="display:none">
+    <div class="divider"></div>
+
+    <!-- Scope summary -->
+    <div id="scope-row" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;font-size:0.8rem;color:#64748b">
+      <span>rootHost: <strong id="rh" style="color:#e2e8f0"></strong></span>
+      <span>·</span>
+      <span>requestHost: <strong id="reqh" style="color:#e2e8f0"></strong></span>
+      <span>·</span>
+      <span id="scope-badge"></span>
+    </div>
+
+    <!-- Summary numbers (only shown for analyzed_new_page) -->
+    <div class="summary-grid" id="summary-grid" style="display:none">
+      <div class="summary-card">
+        <div class="sc-label">DOM 컴포넌트</div>
+        <div class="sc-value" id="s-static">—</div>
+        <div class="sc-sub">정적 노드 추출</div>
+      </div>
+      <div class="summary-card">
+        <div class="sc-label">트리거 실행</div>
+        <div class="sc-value" id="s-trigger">—</div>
+        <div class="sc-sub">후보 <span id="s-trigger-cand">—</span>개 중</div>
+      </div>
+      <div class="summary-card">
+        <div class="sc-label">URL 발견</div>
+        <div class="sc-value" id="s-urls">—</div>
+        <div class="sc-sub">필터 후 <span id="s-urls-filtered">—</span>개</div>
+      </div>
+      <div class="summary-card">
+        <div class="sc-label">큐 준비</div>
+        <div class="sc-value" id="s-queue">—</div>
+        <div class="sc-sub">보류 <span id="s-hold">—</span>개</div>
+      </div>
+    </div>
+
+    <!-- Raw JSON -->
+    <div class="result-block" style="margin-top:16px">
+      <div class="result-header">
+        <span>응답 JSON</span>
+        <span class="badge" id="result-badge"></span>
+      </div>
+      <pre id="result-json"></pre>
+    </div>
+  </div>
+</div>
+
+</div><!-- end #panel-analyze -->
+
+<!-- BFS Crawl panel -->
+<div id="panel-crawl" class="tab-panel" style="display:none">
+<div class="card">
+  <label for="c-original">originalUrl <span style="color:#334155;font-weight:400;text-transform:none">(탐색 범위 루트)</span></label>
+  <input id="c-original" type="url" placeholder="https://example.com" />
+  <p class="hint">BFS는 이 URL의 호스트명만 탐색합니다. 서브도메인은 별도 스코프로 간주됩니다.</p>
+
+  <label for="c-request">requestUrl <span style="color:#334155;font-weight:400;text-transform:none">(BFS 시작점 · 생략 시 originalUrl)</span></label>
+  <input id="c-request" type="url" placeholder="https://example.com/blog  (선택)" />
+  <p class="hint" style="margin-bottom:0">생략하면 originalUrl에서 BFS를 시작합니다.</p>
+
+  <details>
+    <summary>자격증명 (선택)</summary>
+    <div class="detail-body">
+      <div class="field">
+        <label for="c-user">사용자명</label>
+        <input id="c-user" type="text" placeholder="username or email" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label for="c-pass">비밀번호</label>
+        <input id="c-pass" type="password" placeholder="password" autocomplete="current-password" />
+      </div>
+    </div>
+  </details>
+
+  <details>
+    <summary>탐색 옵션 (선택)</summary>
+    <div class="detail-body">
+      <div class="field-row">
+        <div class="field">
+          <label for="c-maxpages">maxPages <span style="color:#334155;font-weight:400">(1–200, 기본 20)</span></label>
+          <input id="c-maxpages" type="number" placeholder="20" min="1" max="200" />
+        </div>
+        <div class="field">
+          <label for="c-maxdepth">maxDepth <span style="color:#334155;font-weight:400">(0–20, 기본 5)</span></label>
+          <input id="c-maxdepth" type="number" placeholder="5" min="0" max="20" />
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="c-maxppages">maxParallelPages <span style="color:#334155;font-weight:400">(1–8, 기본 1)</span></label>
+          <input id="c-maxppages" type="number" placeholder="1" min="1" max="8" />
+        </div>
+        <div class="field">
+          <label for="c-maxptriggers">maxParallelTriggers <span style="color:#334155;font-weight:400">(1–8, 기본 4)</span></label>
+          <input id="c-maxptriggers" type="number" placeholder="4" min="1" max="8" />
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <div class="row">
+    <button id="c-btn-run">▶ 크롤 실행</button>
+    <button id="c-btn-clear">초기화</button>
+    <span id="c-elapsed" style="font-size:0.75rem;color:#475569;margin-left:auto;display:none"></span>
+  </div>
+
+  <div class="status-bar">
+    <span class="dot dot-idle" id="c-dot"></span>
+    <span id="c-status-text">대기 중</span>
+  </div>
+</div>
+
+<div id="crawl-result-area" style="display:none;margin-top:0">
+  <div class="divider" style="margin-top:16px"></div>
+  <div class="crawl-summary">
+    <div class="cs-card">
+      <div class="cs-label">분석 완료</div>
+      <div class="cs-value" id="cs-analyzed">—</div>
+      <div class="cs-sub">페이지</div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">최대 깊이</div>
+      <div class="cs-value" id="cs-depth">—</div>
+      <div class="cs-sub">BFS 레벨</div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">발견 URL</div>
+      <div class="cs-value" id="cs-queue">—</div>
+      <div class="cs-sub">총 큐 투입</div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">실패</div>
+      <div class="cs-value" id="cs-failed">—</div>
+      <div class="cs-sub">페이지</div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">중단 이유</div>
+      <div class="cs-value" id="cs-stop" style="font-size:0.75rem;line-height:1.3">—</div>
+      <div class="cs-sub"></div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">소요 시간</div>
+      <div class="cs-value" id="cs-duration">—</div>
+      <div class="cs-sub">초</div>
+    </div>
+  </div>
+
+  <div id="c-viz-row" style="display:none">
+    <a id="c-viz-link" href="#" target="_blank" class="crawl-viz-link">
+      &#128376; crawl-graph.html &mdash; 인터랙티브 탐색 그래프 열기
+    </a>
+  </div>
+
+  <div class="result-block" style="margin-top:12px">
+    <div class="result-header">
+      <span>응답 JSON</span>
+      <span class="badge badge-done" id="c-result-badge">done</span>
+    </div>
+    <pre id="c-result-json"></pre>
+  </div>
+</div>
+</div><!-- end #panel-crawl -->
+
+<!-- QA Execution panel -->
+<div id="panel-qa" class="tab-panel" style="display:none">
+<div class="card">
+  <label for="qa-suite-json">QA Suite JSON</label>
+  <textarea id="qa-suite-json" rows="10" placeholder='{
+  "suiteId": "my-suite",
+  "baseURL": "https://example.com",
+  "analysisJobId": "2026-04-21T04-47-52-64fa4efa",
+  "scenarios": [ ... ]
+}'></textarea>
+  <p class="hint">qa-suite-example.json 파일 내용을 붙여넣으세요.</p>
+
+  <label for="qa-analysis-json" style="margin-top:8px">Analysis Report JSON (optional)</label>
+  <textarea id="qa-analysis-json" rows="6" placeholder='Paste the final-report.json here to provide element analysis data.'></textarea>
+  <p class="hint">분석에서 사용한 `final-report.json`을 붙여넣으면 로케이터 정확도가 향상됩니다 (선택).</p>
+
+  <label for="qa-scenario-ids" style="margin-top:4px">scenarioIds <span style="color:#334155;font-weight:400;text-transform:none">(선택 · 쉼표로 구분, 생략 시 전체 실행)</span></label>
+  <input id="qa-scenario-ids" type="text" placeholder="SEARCH-001, NAV-002" />
+
+  <details style="margin-top:14px">
+    <summary>자격증명 (선택)</summary>
+    <div class="detail-body">
+      <div class="field">
+        <label for="qa-cred-user">사용자명</label>
+        <input id="qa-cred-user" type="text" placeholder="username or email" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label for="qa-cred-pass">비밀번호</label>
+        <input id="qa-cred-pass" type="password" placeholder="password" autocomplete="current-password" />
+      </div>
+    </div>
+  </details>
+
+  <div class="qa-opts">
+    <label><input id="qa-headless" type="checkbox" checked /> 헤드리스 모드</label>
+    <label><input id="qa-stop-on-fail" type="checkbox" /> 첫 실패 시 중단</label>
+    <label style="gap:6px">
+      병렬 시나리오 수
+      <input id="qa-parallel" type="number" min="1" max="8" value="1"
+             style="width:54px;padding:3px 6px;font-size:0.78rem" />
+    </label>
+  </div>
+
+  <div class="row">
+    <button id="qa-btn-validate">&#10003; 유효성 검사</button>
+    <button id="qa-btn-run">&#9654; QA 실행</button>
+    <button id="qa-btn-clear">초기화</button>
+    <span id="qa-elapsed" style="font-size:0.75rem;color:#475569;margin-left:auto;display:none"></span>
+  </div>
+
+  <div class="status-bar">
+    <span class="dot dot-idle" id="qa-dot"></span>
+    <span id="qa-status-text">대기 중</span>
+  </div>
+
+  <div id="qa-validate-result" style="display:none"></div>
+</div>
+
+<div id="qa-result-area" style="display:none;margin-top:0">
+  <div class="divider" style="margin-top:16px"></div>
+
+  <div class="crawl-summary" style="grid-template-columns:repeat(3,1fr)">
+    <div class="cs-card">
+      <div class="cs-label">스위트 상태</div>
+      <div class="cs-value" id="qa-suite-status" style="font-size:0.9rem">—</div>
+      <div class="cs-sub"></div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">시나리오</div>
+      <div class="cs-value" id="qa-total-scenarios">—</div>
+      <div class="cs-sub">총</div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">통과 / 실패</div>
+      <div class="cs-value" id="qa-pass-fail">—</div>
+      <div class="cs-sub">시나리오</div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">Run ID</div>
+      <div class="cs-value" id="qa-run-id" style="font-size:0.6rem;word-break:break-all;line-height:1.4">—</div>
+      <div class="cs-sub"></div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">출력 경로</div>
+      <div class="cs-value" id="qa-output" style="font-size:0.6rem;word-break:break-all;line-height:1.4">—</div>
+      <div class="cs-sub"></div>
+    </div>
+    <div class="cs-card">
+      <div class="cs-label">소요 시간</div>
+      <div class="cs-value" id="qa-duration">—</div>
+      <div class="cs-sub">초</div>
+    </div>
+  </div>
+
+  <div class="scenario-grid" id="qa-scenario-grid"></div>
+
+  <div class="result-block" id="qa-log-section" style="margin-top:12px;display:none">
+    <div class="result-header">
+      <span>실행 로그</span>
+      <span class="badge badge-done">log</span>
+    </div>
+    <pre id="qa-exec-log" style="font-size:0.65rem;line-height:1.6;max-height:320px;overflow-y:auto;white-space:pre-wrap;color:#94a3b8"></pre>
+  </div>
+
+  <div class="result-block" style="margin-top:12px">
+    <div class="result-header">
+      <span>응답 JSON</span>
+      <span class="badge" id="qa-result-badge">—</span>
+    </div>
+    <pre id="qa-result-json"></pre>
+  </div>
+</div>
+
+<!-- QA Run History (sorted ascending = oldest at top, newest at bottom) -->
+<div id="qa-run-history" style="margin-top:20px;display:none">
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+    <div class="history-title" style="margin-bottom:0">QA 실행 기록</div>
+    <button onclick="loadQaHistory()" style="padding:4px 10px;font-size:0.7rem;background:transparent;color:#475569;border:1px solid #2d3348;border-radius:6px;cursor:pointer">↻ 새로고침</button>
+  </div>
+  <div id="qa-history-list"></div>
+</div>
+
+</div><!-- end #panel-qa -->
+
+<!-- History -->
+<div id="history">
+  <div class="history-title">최근 요청</div>
+  <div id="history-list"></div>
+</div>
+
+<script>
+  const btnRun    = document.getElementById('btn-run');
+  const btnClear  = document.getElementById('btn-clear');
+  const inpOrig   = document.getElementById('inp-original');
+  const inpReq    = document.getElementById('inp-request');
+  const dot       = document.getElementById('dot');
+  const statusTxt = document.getElementById('status-text');
+  const elapsed   = document.getElementById('elapsed');
+  const resultArea = document.getElementById('result-area');
+  const summaryGrid = document.getElementById('summary-grid');
+
+  const SESSION_KEY = 'analyze-history';
+  let history = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '[]');
+  renderHistory();
+
+  btnRun.addEventListener('click', run);
+  btnClear.addEventListener('click', clearAll);
+  inpOrig.addEventListener('keydown', (e) => e.key === 'Enter' && run());
+  inpReq.addEventListener('keydown',  (e) => e.key === 'Enter' && run());
+
+  async function run() {
+    const originalUrl = inpOrig.value.trim();
+    if (!originalUrl) { inpOrig.focus(); return; }
+
+    const requestUrl = inpReq.value.trim() || undefined;
+
+    setState('running', '분석 중…');
+    resultArea.style.display = 'none';
+    summaryGrid.style.display = 'none';
+    btnRun.disabled = true;
+
+    const body = requestUrl ? { originalUrl, requestUrl } : { originalUrl };
+    const t0 = Date.now();
+    elapsed.style.display = 'none';
+
+    let data, ok;
+    try {
+      const res = await fetch('/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      data = await res.json();
+      ok   = true;
+    } catch (err) {
+      data = { error: err.message };
+      ok   = false;
+    }
+
+    const ms   = Date.now() - t0;
+    const secs = (ms / 1000).toFixed(1);
+    elapsed.textContent = `${secs}s`;
+    elapsed.style.display = 'inline';
+
+    const status = ok ? (data.status ?? 'error') : 'error';
+    setState(status, statusLabel(data));
+    renderResult(data, status);
+    pushHistory({ originalUrl, requestUrl, status, ms, currentPageStatus: data.currentPageStatus });
+
+    btnRun.disabled = false;
+  }
+
+  function clearAll() {
+    inpOrig.value = '';
+    inpReq.value  = '';
+    resultArea.style.display = 'none';
+    setState('idle', '대기 중');
+    elapsed.style.display = 'none';
+    inpOrig.focus();
+  }
+
+  function setState(s, text) {
+    dot.className = 'dot dot-' + s;
+    statusTxt.textContent = text;
+  }
+
+  function statusLabel(data) {
+    if (!data.currentPageStatus) return data.error ?? '알 수 없는 오류';
+    const map = {
+      analyzed_new_page:             '분석 완료',
+      skipped_existing_page:         '이미 분석됨 (스킵)',
+      stopped_out_of_scope:          '스코프 밖 — 중단',
+      stopped_redirect_out_of_scope: '리다이렉트 탈출 — 중단',
+    };
+    return map[data.currentPageStatus] ?? data.currentPageStatus;
+  }
+
+  function renderResult(data, status) {
+    resultArea.style.display = 'block';
+
+    // rootHost / requestHost
+    document.getElementById('rh').textContent   = data.rootHost    ?? '—';
+    document.getElementById('reqh').textContent = data.requestHost ?? '—';
+
+    const sb = document.getElementById('scope-badge');
+    const allowed = data.currentPageStatus !== 'stopped_out_of_scope'
+                 && data.currentPageStatus !== 'stopped_redirect_out_of_scope';
+    sb.innerHTML = allowed
+      ? '<span class="scope-tag scope-ok">✓ 스코프 내</span>'
+      : '<span class="scope-tag scope-fail">✗ 스코프 밖</span>';
+
+    // Summary grid
+    const p1 = data.summary?.phase1;
+    const p3 = data.summary?.phase3;
+    if (p1 && p3) {
+      summaryGrid.style.display = 'grid';
+      document.getElementById('s-static').textContent        = p1.staticComponentCount  ?? '—';
+      document.getElementById('s-trigger').textContent       = p1.triggerExecutedCount  ?? '—';
+      document.getElementById('s-trigger-cand').textContent  = p1.triggerCandidateCount ?? '—';
+      document.getElementById('s-urls').textContent          = p3.discoveredUrlCount    ?? '—';
+      document.getElementById('s-urls-filtered').textContent = p3.filteredUrlCount      ?? '—';
+      document.getElementById('s-queue').textContent         = p3.queueReadyCount       ?? '—';
+      document.getElementById('s-hold').textContent          = p3.holdCount             ?? '—';
+    }
+
+    // Badge
+    const badge = document.getElementById('result-badge');
+    const badgeClass = { done: 'badge-done', skipped: 'badge-skipped', stopped: 'badge-stopped', error: 'badge-error' }[status] ?? 'badge-error';
+    badge.className = `badge ${badgeClass}`;
+    badge.textContent = status;
+
+    // JSON
+    document.getElementById('result-json').textContent = JSON.stringify(data, null, 2);
+  }
+
+  function pushHistory(item) {
+    history.unshift(item);
+    if (history.length > 20) history.pop();
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify(history));
+    renderHistory();
+  }
+
+  function renderHistory() {
+    const list = document.getElementById('history-list');
+    if (!history.length) { list.innerHTML = ''; return; }
+    list.innerHTML = history.map((h, i) => {
+      const sc = statusColorClass(h.status);
+      const url = h.requestUrl || h.originalUrl;
+      const secs = h.ms ? `${(h.ms/1000).toFixed(1)}s` : '';
+      return `<div class="history-item" data-i="${i}">
+        <span class="dot dot-${h.status}" style="width:7px;height:7px"></span>
+        <span class="hi-url">${esc(url)}</span>
+        <span class="hi-status hi-status-${h.status}">${h.status}</span>
+        <span style="font-size:0.72rem;color:#334155;flex-shrink:0">${secs}</span>
+      </div>`;
+    }).join('');
+    list.querySelectorAll('.history-item').forEach((el) => {
+      el.addEventListener('click', () => {
+        const h = history[+el.dataset.i];
+        inpOrig.value = h.originalUrl;
+        inpReq.value  = h.requestUrl || '';
+      });
+    });
+  }
+
+  function statusColorClass(s) {
+    return { done: 'dot-done', skipped: 'dot-skipped', stopped: 'dot-stopped', error: 'dot-error' }[s] ?? 'dot-idle';
+  }
+
+  function esc(s) {
+    if (s == null) return '';
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+  function safeJson(v) {
+    if (v === undefined) return '—';
+    try { return JSON.stringify(v); } catch { return String(v); }
+  }
+
+  // ── Tab switching ──────────────────────────────────────────────────────────────────
+  function switchTab(tab) {
+    document.getElementById('panel-analyze').style.display = tab === 'analyze' ? '' : 'none';
+    document.getElementById('panel-crawl').style.display   = tab === 'crawl'   ? '' : 'none';
+    document.getElementById('panel-qa').style.display      = tab === 'qa'      ? '' : 'none';
+    document.getElementById('tab-analyze-btn').classList.toggle('active', tab === 'analyze');
+    document.getElementById('tab-crawl-btn').classList.toggle('active',   tab === 'crawl');
+    document.getElementById('tab-qa-btn').classList.toggle('active',      tab === 'qa');
+    if (tab === 'qa') loadQaHistory();
+  }
+  window.switchTab = switchTab;
+
+  // ── QA Run History ──────────────────────────────────────────────────────────
+  async function loadQaHistory() {
+    const wrap = document.getElementById('qa-run-history');
+    const list = document.getElementById('qa-history-list');
+    try {
+      const res  = await fetch('/qa/runs');
+      const data = await res.json();
+      const runs = (data.runs ?? []).slice(); // ascending = oldest first
+      wrap.style.display = 'block';
+      if (!runs.length) {
+        list.innerHTML = '<div style="font-size:0.72rem;color:#334155;padding:6px 0">저장된 QA 실행 기록이 없습니다.</div>';
+        return;
+      }
+      list.innerHTML = runs.map(r => {
+        const s  = r.summary ?? {};
+        const passed  = (s.passed  ?? 0) + (s.retried ?? 0);
+        const partial = s.partial ?? 0;
+        const failed  = s.failed  ?? 0;
+        const st = r.status ?? 'unknown';
+        const label = { passed:'통과', partial:'부분 성공', failed:'실패', blocked:'차단', unknown:'—' }[st] ?? st;
+        const ts = r.runId.slice(0, 19).replace('T', ' ').replace(/-/g, (m, o) => o < 10 ? '-' : ':');
+        const statsStr = [
+          passed  ? `✔ ${passed}`  : '',
+          partial ? `↺ ${partial}` : '',
+          failed  ? `✘ ${failed}`  : '',
+        ].filter(Boolean).join('  ');
+        const suiteLabel = r.suiteId ? `${r.suiteId}${r.suiteName ? ' — ' + esc(r.suiteName) : ''}` : '(suite 정보 없음)';
+        return `<div class="qr-item qr-${st}">
+          <div class="qr-runid">${esc(ts)}</div>
+          <div class="qr-meta">
+            <div class="qr-suite">${esc(suiteLabel)}</div>
+            ${statsStr ? `<div class="qr-stats">${statsStr}</div>` : ''}
+          </div>
+          <span class="qr-badge ${st}">${label}</span>
+        </div>`;
+      }).join('');
+      // scroll to bottom so most recent is visible
+      list.scrollTop = list.scrollHeight;
+    } catch (err) {
+      list.innerHTML = `<div style="font-size:0.72rem;color:#f87171;padding:6px 0">불러오기 실패: ${esc(err.message)}</div>`;
+      wrap.style.display = 'block';
+    }
+  }
+  window.loadQaHistory = loadQaHistory;
+
+  // ── QA Execution ────────────────────────────────────────────────────────────
+  document.getElementById('qa-btn-validate').addEventListener('click', qaValidate);
+  document.getElementById('qa-btn-run').addEventListener('click', qaRun);
+  document.getElementById('qa-btn-clear').addEventListener('click', qaClear);
+
+  function parseQaSuite() {
+    const raw = document.getElementById('qa-suite-json').value.trim();
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  }
+
+  function parseAnalysisReport() {
+    const raw = document.getElementById('qa-analysis-json').value.trim();
+    if (!raw) return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  }
+
+  /**
+   * Validate the analysis report JSON format client-side.
+   * Returns { valid, error } — error is null when valid.
+   */
+  function validateAnalysisReportJson() {
+    const raw = document.getElementById('qa-analysis-json').value.trim();
+    if (!raw) return { valid: true, error: null }; // optional field
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (e) { return { valid: false, error: `Analysis Report JSON 파싱 오류: ${e.message}` }; }
+    if (typeof parsed !== 'object' || Array.isArray(parsed)) return { valid: false, error: 'Analysis Report는 JSON 객체여야 합니다.' };
+    if (!Array.isArray(parsed.elements)) return { valid: false, error: 'Analysis Report에 "elements" 배열이 없습니다. final-report.json인지 확인하세요.' };
+    return { valid: true, error: null, elementCount: parsed.elements.length };
+  }
+
+  async function qaValidate() {
+    const suite = parseQaSuite();
+    const vr = document.getElementById('qa-validate-result');
+    if (!suite) {
+      vr.style.display = 'block';
+      vr.className = 'validate-fail';
+      vr.textContent = 'Suite JSON 파싱 오류: 올바른 JSON을 입력하세요.';
+      return;
+    }
+
+    // Client-side validation of optional analysisReport JSON
+    const arCheck = validateAnalysisReportJson();
+    if (!arCheck.valid) {
+      vr.style.display = 'block';
+      vr.className = 'validate-fail';
+      vr.textContent = arCheck.error;
+      return;
+    }
+
+    vr.style.display = 'none';
+    setQaState('running', '유효성 검사 중…');
+    document.getElementById('qa-btn-validate').disabled = true;
+    document.getElementById('qa-btn-run').disabled = true;
+
+    let data;
+    try {
+      const res = await fetch('/qa/validate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ suite }),
+      });
+      data = await res.json();
+    } catch (err) {
+      data = { valid: false, errors: [err.message], warnings: [] };
+    }
+
+    const arHint = arCheck.elementCount != null
+      ? `<div style="margin-top:6px;font-size:0.75rem;color:#60a5fa">&#128196; Analysis Report 로드됨 — 요소 ${arCheck.elementCount}개</div>`
+      : '';
+
+    if (data.valid) {
+      vr.className = 'validate-ok';
+      vr.innerHTML = `&#10003; 유효 (경고 ${(data.warnings ?? []).length}개)`
+        + ((data.warnings ?? []).length
+          ? '<ul>' + data.warnings.map(w => `<li>${esc(w)}</li>`).join('') + '</ul>'
+          : '')
+        + arHint;
+    } else {
+      vr.className = 'validate-fail';
+      vr.innerHTML = `&#10007; 오류 ${(data.errors ?? []).length}개`
+        + '<ul>' + (data.errors ?? []).map(e => `<li>${esc(e)}</li>`).join('') + '</ul>'
+        + arHint;
+    }
+    vr.style.display = 'block';
+    setQaState('idle', '검사 완료');
+    document.getElementById('qa-btn-validate').disabled = false;
+    document.getElementById('qa-btn-run').disabled = false;
+  }
+
+  async function qaRun() {
+    const suite = parseQaSuite();
+    const vr = document.getElementById('qa-validate-result');
+    if (!suite) {
+      vr.style.display = 'block'; vr.className = 'validate-fail';
+      vr.textContent = 'Suite JSON 파싱 오류: 올바른 JSON을 입력하세요.';
+      return;
+    }
+    // Validate analysisReport JSON before sending (prevents 400/500 on malformed body)
+    const arCheck = validateAnalysisReportJson();
+    if (!arCheck.valid) {
+      vr.style.display = 'block'; vr.className = 'validate-fail';
+      vr.textContent = arCheck.error;
+      return;
+    }
+
+    const scenarioIdsRaw = document.getElementById('qa-scenario-ids').value.trim();
+    const scenarioIds = scenarioIdsRaw
+      ? scenarioIdsRaw.split(',').map(s => s.trim()).filter(Boolean)
+      : null;
+    const credUser = document.getElementById('qa-cred-user').value.trim();
+    const credPass = document.getElementById('qa-cred-pass').value;
+    const credentials = credUser ? { username: credUser, password: credPass } : {};
+    const headless    = document.getElementById('qa-headless').checked;
+    const stopOnFail  = document.getElementById('qa-stop-on-fail').checked;
+    const parallelRaw = parseInt(document.getElementById('qa-parallel').value, 10);
+    const maxParallelScenarios = Number.isFinite(parallelRaw) && parallelRaw > 0 ? parallelRaw : 1;
+
+    setQaState('running', 'QA 실행 중 … (브라우저 기동 중)');
+    document.getElementById('qa-result-area').style.display = 'none';
+    document.getElementById('qa-btn-run').disabled = true;
+    document.getElementById('qa-btn-validate').disabled = true;
+    const qaEl = document.getElementById('qa-elapsed');
+    qaEl.style.display = 'none';
+
+    const body = { suite, credentials, headless, stopOnFailure: stopOnFail, maxParallelScenarios };
+    const analysisReport = parseAnalysisReport();
+    if (analysisReport) body.analysisReport = analysisReport;
+    if (scenarioIds) body.scenarioIds = scenarioIds;
+
+    const t0 = Date.now();
+    let data, ok;
+    try {
+      const res = await fetch('/qa/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      data = await res.json();
+      ok   = res.ok;
+    } catch (err) {
+      data = { error: err.message };
+      ok   = false;
+    }
+
+    const ms = Date.now() - t0;
+    qaEl.textContent = `${(ms / 1000).toFixed(1)}s`;
+    qaEl.style.display = 'inline';
+
+    const suiteStatus = data.status ?? (ok ? 'passed' : 'error');
+    const qaState = suiteStatus === 'passed' ? 'done' : suiteStatus === 'partial' ? 'done' : 'error';
+    setQaState(qaState, ok ? `완료: ${suiteStatus}` : `오류: ${data.error ?? '알 수 없음'}`);
+    try {
+      renderQaResult(data, ok);
+    } catch (renderErr) {
+      console.error('[qaRun] renderQaResult 오류:', renderErr);
+      document.getElementById('qa-result-json').textContent = JSON.stringify(data, null, 2);
+      document.getElementById('qa-result-area').style.display = 'block';
+    } finally {
+      document.getElementById('qa-btn-run').disabled = false;
+      document.getElementById('qa-btn-validate').disabled = false;
+      loadQaHistory(); // refresh history after each run
+    }
+  }
+
+  function renderQaResult(data, ok) {
+    const area = document.getElementById('qa-result-area');
+    area.style.display = 'block';
+
+    const report = data.suiteReport ?? {};
+    const sum    = report.summary ?? {};
+
+    // ── Suite status summary cards ──────────────────────────────────────────
+    const statusEl = document.getElementById('qa-suite-status');
+    const st = data.status ?? (ok ? 'passed' : 'error');
+    const STATUS_KO = { passed: '통과', partial: '부분 성공', failed: '실패', blocked: '차단됨', error: '오류', skipped: '건너뜀' };
+    const stKo = STATUS_KO[st] ?? st;
+    statusEl.textContent = stKo;
+    statusEl.style.color = st === 'passed' ? '#4ade80' : st === 'partial' ? '#fbbf24' : st === 'failed' ? '#f87171' : '#fb923c';
+
+    document.getElementById('qa-total-scenarios').textContent = sum.totalScenarios ?? '—';
+
+    // passed count includes retried-then-passed (suite summary already has separate partial count)
+    const pfPassed  = sum.passed  ?? 0;
+    const pfPartial = sum.partial ?? 0;
+    const pfFailed  = sum.failed  ?? 0;
+    const pfParts = [];
+    if (pfPassed  > 0) pfParts.push(`<span style="color:#4ade80">✔ ${pfPassed}통과</span>`);
+    if (pfPartial > 0) pfParts.push(`<span style="color:#fbbf24">↺ ${pfPartial}부분</span>`);
+    if (pfFailed  > 0) pfParts.push(`<span style="color:#f87171">✘ ${pfFailed}실패</span>`);
+    document.getElementById('qa-pass-fail').innerHTML = pfParts.length ? pfParts.join(' / ') : '—';
+
+    document.getElementById('qa-run-id').textContent    = data.runId ?? '—';
+    document.getElementById('qa-output').textContent    = data.outputPath ?? '—';
+    document.getElementById('qa-duration').textContent  =
+      report.durationMs != null ? (report.durationMs / 1000).toFixed(1) : '—';
+
+    // ── Scenario cards ──────────────────────────────────────────────────────
+    const grid = document.getElementById('qa-scenario-grid');
+    const scenarios = report.scenarioReports ?? [];
+    if (scenarios.length) {
+      grid.innerHTML = scenarios.map((sr, si) => {
+        const s   = sr.summary ?? {};
+        const cls = sr.status ?? 'skipped';
+        // stepResults contains both preconditions and steps (buildScenarioReport merges them)
+        const allSteps = [...(sr.preconditionResults ?? []), ...(sr.stepResults ?? [])];
+
+        // ── Per-step rows ──────────────────────────────────────────────────
+        const stepsHtml = allSteps.map(step => {
+          const icon  = step.status === 'passed'             ? '✔'
+                      : step.status === 'retried_then_passed' ? '↺'
+                      : step.status === 'failed'              ? '✘'
+                      : step.status === 'blocked'             ? '⛔' : '⏭';
+          const color = step.status === 'passed'             ? '#4ade80'
+                      : step.status === 'retried_then_passed' ? '#fbbf24'
+                      : step.status === 'failed'              ? '#f87171'
+                      : step.status === 'blocked'             ? '#fb923c' : '#94a3b8';
+          let detail = '';
+
+          // Locator resolution info
+          if (step.resolutionResult?.method) {
+            const r = step.resolutionResult;
+            if (r.method === 'failed') {
+              detail += `<div class="st-detail" style="color:#f87171">⚠ locator resolution 실패</div>`;
+            } else {
+              detail += `<div class="st-detail">📍 ${esc(r.method)}&nbsp;<code>${esc(r.locatorKind)}="${esc(r.locatorValue ?? '')}"</code>&nbsp;cnt=${r.resolvedElementCount}${r.wasFallbackUsed ? '&nbsp;<em>[fallback]</em>' : ''}</div>`;
+            }
+          }
+
+          // Captured output
+          if (step.capturedOutput?.saveAs) {
+            const val     = step.capturedOutput.value;
+            const display = typeof val === 'object' ? JSON.stringify(val) : String(val ?? '');
+            detail += `<div class="st-detail">📌 captured.<b>${esc(step.capturedOutput.saveAs)}</b> = <code>${esc(display.slice(0, 120))}</code></div>`;
+          }
+
+          // Assertion detail (failed)
+          if (step.assertionResult && !step.assertionResult.passed) {
+            const _ar = step.assertionResult;
+            if (_ar.expected !== undefined || _ar.actual !== undefined) {
+              detail += `<div class="st-detail" style="color:#fb923c">기대: <code>${esc(safeJson(_ar.expected))}</code>&nbsp;&nbsp;실제: <code>${esc(safeJson(_ar.actual))}</code></div>`;
+            } else if (_ar.before !== undefined || _ar.current !== undefined) {
+              detail += `<div class="st-detail" style="color:#fb923c">이전: <code>${esc(safeJson(_ar.before))}</code>&nbsp;&nbsp;현재: <code>${esc(safeJson(_ar.current))}</code></div>`;
+            }
+            if (_ar.error && _ar.error !== step.error) {
+              detail += `<div class="st-detail" style="color:#fb923c">⚠ ${esc(_ar.error)}</div>`;
+            }
+          }
+
+          // Assertion passed
+          if (step.assertionResult?.passed) {
+            const _ar = step.assertionResult;
+            const aDetail = (_ar.actual !== undefined)
+              ? `&nbsp;실제: <code>${esc(safeJson(_ar.actual).slice(0, 80))}</code>` : '';
+            if (_ar.partial) {
+              detail += `<div class="st-detail" style="color:#fbbf24">↺ assertion partial${aDetail}</div>`;
+              if (_ar.partialReason) {
+                detail += `<div class="st-detail" style="color:#fbbf24">└ ${esc(_ar.partialReason)}</div>`;
+              }
+            } else {
+              detail += `<div class="st-detail" style="color:#4ade80">✔ assertion passed${aDetail}</div>`;
+            }
+          }
+
+          // Expected signals
+          if (step.expectedSignalResults?.length) {
+            detail += step.expectedSignalResults.map(sig => {
+              const sk = sig.passed ? '✔' : (sig.required ? '✘' : '○');
+              const sc = sig.passed ? '#4ade80' : (sig.required ? '#f87171' : '#94a3b8');
+              return `<div class="st-detail" style="color:${sc}">signal ${sk} ${esc(sig.type)}: observed=${sig.observed}</div>`;
+            }).join('');
+          }
+
+          // Retry info
+          if (step.status === 'retried_then_passed' && step.retryCount != null) {
+            detail += `<div class="st-detail" style="color:#fbbf24">↺ 재시도 ${step.retryCount}회 후 통과</div>`;
+          }
+
+          // Step error message
+          if (step.error) {
+            detail += `<div class="st-detail" style="color:#f87171">⚠ ${esc(step.error)}</div>`;
+          }
+
+          // Failure screenshot — clickable to open lightbox.
+          const failArtifact = (step.artifacts ?? []).find(a =>
+            a.type === 'screenshot' && (
+              /failure/i.test(a.label ?? '') || /\/fail-/.test(a.path ?? '')
+            )
+          );
+          const screenshotArt = failArtifact ?? (step.artifacts ?? []).find(a => a.type === 'screenshot');
+          const isFailed = step.status === 'failed';
+          const clickHandler = (isFailed && screenshotArt)
+            ? `onclick="showFailScreenshot(this)" data-shot="/${esc(screenshotArt.path)}" data-step="${esc(step.stepId ?? step.type ?? '')}" data-error="${esc(step.error ?? '')}"`
+            : '';
+          const rowExtraClass = (isFailed && screenshotArt) ? ' step-row-clickable' : '';
+          if (isFailed && screenshotArt) {
+            detail += `<div class="st-detail" style="color:#fbbf24">📷 클릭하여 실패 스크린샷 보기</div>`;
+          }
+
+          return `<div class="step-row${rowExtraClass}" ${clickHandler}>
+            <span class="step-icon" style="color:${color}">${icon}</span>
+            <span class="step-id">${esc(step.stepId ?? step.type ?? '')}</span>
+            <span class="step-name">${esc(step.name ?? '')}</span>
+            <span class="step-type">${esc(step.type ?? '')}</span>
+            <span class="step-dur">${step.durationMs != null ? step.durationMs + 'ms' : ''}</span>
+            ${detail}
+          </div>`;
+        }).join('');
+
+        // ── humanNotes block ───────────────────────────────────────────────
+        const notesHtml = (sr.humanNotes?.length)
+          ? `<div class="sc-notes">` +
+              sr.humanNotes.map(n => `<div class="sc-note">${esc(n)}</div>`).join('') +
+            `</div>`
+          : '';
+
+        // ── capturedValues block ───────────────────────────────────────────
+        const capEntries = Object.entries(sr.capturedValues ?? {});
+        const capturedHtml = capEntries.length
+          ? `<div class="sc-captured"><span class="sc-captured-label">캡처된 값</span>` +
+              capEntries.map(([k, v]) => {
+                const disp = typeof v === 'object' ? JSON.stringify(v) : String(v ?? '');
+                return `<div class="sc-cap-row"><code>${esc(k)}</code><span>${esc(disp.slice(0, 120))}</span></div>`;
+              }).join('') +
+            `</div>`
+          : '';
+
+        // ── video link ─────────────────────────────────────────────────────
+        const videoHtml = sr.videoPath
+          ? `<div class="sc-note" style="color:#60a5fa">🎬 영상: ${esc(sr.videoPath)}</div>`
+          : '';
+
+        // ── stats bar ─────────────────────────────────────────────────────
+        const retriedBadge = s.retried
+          ? `&nbsp;↺ <span style="color:#fbbf24">${s.retried}</span>`
+          : '';
+
+        return `<div class="scenario-card sc-${cls}">
+          <div class="sc-header" onclick="toggleSteps('sc-steps-${si}',this)">
+            <div>
+              <div class="sc-id">${esc(sr.scenarioId ?? '—')}</div>
+              <div class="sc-name">${esc(sr.scenarioName ?? sr.title ?? '')}</div>
+              <div class="sc-stats">
+                스텝 <span>${s.total ?? 0}</span>개 &nbsp;
+                ✔ <span style="color:#4ade80">${s.passed ?? 0}</span>${retriedBadge}
+                &nbsp;✘ <span style="color:#f87171">${s.failed ?? 0}</span>
+                ${s.skipped ? `&nbsp;⏭ <span>${s.skipped}</span>` : ''}
+                &nbsp;avg <span>${s.averageStepDurationMs ?? 0}ms</span>
+              </div>
+              ${videoHtml}
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <div class="sc-status-badge ${cls}">${STATUS_KO[cls] ?? cls}</div>
+              <span class="toggle-icon">▲</span>
+            </div>
+          </div>
+          <div class="sc-steps" id="sc-steps-${si}">
+            ${notesHtml}
+            ${capturedHtml}
+            ${stepsHtml}
+          </div>
+        </div>`;
+      }).join('');
+    } else {
+      grid.innerHTML = '<div style="font-size:0.78rem;color:#475569;padding:8px 0">시나리오 결과가 없습니다.</div>';
+    }
+
+    // ── Execution log ───────────────────────────────────────────────────────
+    const logBox = document.getElementById('qa-exec-log');
+    if (data.executionLog?.length) {
+      logBox.textContent = data.executionLog.join('\n');
+      document.getElementById('qa-log-section').style.display = '';
+    } else {
+      document.getElementById('qa-log-section').style.display = 'none';
+    }
+
+    // Badge + JSON
+    const badge = document.getElementById('qa-result-badge');
+    badge.className = `badge ${ok ? 'badge-done' : 'badge-error'}`;
+    badge.textContent = ok ? 'done' : 'error';
+    document.getElementById('qa-result-json').textContent = JSON.stringify(data, null, 2);
+  }
+
+  function setQaState(s, text) {
+    const dotMap = { running: 'running', done: 'done', idle: 'idle', error: 'error', passed: 'done', failed: 'error' };
+    document.getElementById('qa-dot').className = 'dot dot-' + (dotMap[s] ?? 'idle');
+    document.getElementById('qa-status-text').textContent = text;
+  }
+
+  function toggleSteps(id, header) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const icon = header.querySelector('.toggle-icon');
+    const isVisible = el.style.display !== 'none';
+    el.style.display = isVisible ? 'none' : '';
+    if (icon) icon.textContent = isVisible ? '▼' : '▲';
+  }
+
+  // ── Failure screenshot lightbox ───────────────────────────────────────────
+  function showFailScreenshot(rowEl) {
+    if (!rowEl) return;
+    const shotPath = rowEl.dataset.shot;
+    const stepId   = rowEl.dataset.step ?? '';
+    const errorMsg = rowEl.dataset.error ?? '';
+    if (!shotPath) return;
+    const modal   = document.getElementById('qa-shot-modal');
+    const img     = document.getElementById('qa-shot-img');
+    const caption = document.getElementById('qa-shot-caption');
+    const errEl   = document.getElementById('qa-shot-error');
+    img.src = shotPath;
+    caption.textContent = `실패 스텝: ${stepId}`;
+    errEl.textContent   = errorMsg ? `오류: ${errorMsg}` : '';
+    modal.style.display = 'flex';
+  }
+  function closeFailScreenshot() {
+    const modal = document.getElementById('qa-shot-modal');
+    const img   = document.getElementById('qa-shot-img');
+    modal.style.display = 'none';
+    img.src = '';
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeFailScreenshot();
+  });
+
+  function qaClear() {
+    document.getElementById('qa-suite-json').value = '';
+    document.getElementById('qa-analysis-json').value = '';
+    document.getElementById('qa-scenario-ids').value = '';
+    document.getElementById('qa-cred-user').value = '';
+    document.getElementById('qa-cred-pass').value = '';
+    document.getElementById('qa-headless').checked = true;
+    document.getElementById('qa-stop-on-fail').checked = false;
+    const qap = document.getElementById('qa-parallel');
+    if (qap) qap.value = '1';
+    document.getElementById('qa-result-area').style.display = 'none';
+    document.getElementById('qa-validate-result').style.display = 'none';
+    // Always re-enable buttons (safeguard if a previous run crashed mid-render)
+    document.getElementById('qa-btn-run').disabled = false;
+    document.getElementById('qa-btn-validate').disabled = false;
+    setQaState('idle', '대기 중');
+    document.getElementById('qa-elapsed').style.display = 'none';
+    document.getElementById('qa-suite-json').focus();
+  }
+
+  // ── Crawl form ──────────────────────────────────────────────────────────────────
+  const cBtnRun     = document.getElementById('c-btn-run');
+  const cBtnClear   = document.getElementById('c-btn-clear');
+  const cOrigInput  = document.getElementById('c-original');
+  const cReqInput   = document.getElementById('c-request');
+  const cElapsed    = document.getElementById('c-elapsed');
+  const cResultArea = document.getElementById('crawl-result-area');
+
+  cBtnRun.addEventListener('click', runCrawl);
+  cBtnClear.addEventListener('click', clearCrawl);
+  cOrigInput.addEventListener('keydown', (e) => e.key === 'Enter' && runCrawl());
+
+  async function runCrawl() {
+    const originalUrl = cOrigInput.value.trim();
+    if (!originalUrl) { cOrigInput.focus(); return; }
+
+    const requestUrl      = cReqInput.value.trim() || undefined;
+    const username        = document.getElementById('c-user').value.trim();
+    const password        = document.getElementById('c-pass').value;
+    const maxPagesRaw     = document.getElementById('c-maxpages').value.trim();
+    const maxDepthRaw     = document.getElementById('c-maxdepth').value.trim();
+    const maxPPagesRaw    = document.getElementById('c-maxppages').value.trim();
+    const maxPTriggersRaw = document.getElementById('c-maxptriggers').value.trim();
+
+    const body = { originalUrl };
+    if (requestUrl) body.requestUrl = requestUrl;
+    if (username && password) body.credentials = { username, password };
+
+    const opts = {};
+    if (maxPagesRaw)     opts.maxPages            = parseInt(maxPagesRaw, 10);
+    if (maxDepthRaw)     opts.maxDepth            = parseInt(maxDepthRaw, 10);
+    if (maxPPagesRaw)    opts.maxParallelPages     = parseInt(maxPPagesRaw, 10);
+    if (maxPTriggersRaw) opts.maxParallelTriggers  = parseInt(maxPTriggersRaw, 10);
+    if (Object.keys(opts).length > 0) body.crawlOptions = opts;
+
+    setCrawlState('running', '크롤 실행 중 … (시간이 걸릴 수 있습니다)');
+    cResultArea.style.display = 'none';
+    cBtnRun.disabled = true;
+    cElapsed.style.display = 'none';
+
+    const t0 = Date.now();
+    let data, ok;
+    try {
+      const res = await fetch('/crawl', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      data = await res.json();
+      ok   = res.ok;
+    } catch (err) {
+      data = { error: err.message };
+      ok   = false;
+    }
+
+    const ms = Date.now() - t0;
+    cElapsed.textContent = `${(ms / 1000).toFixed(1)}s`;
+    cElapsed.style.display = 'inline';
+
+    setCrawlState(ok ? 'done' : 'error',
+      ok ? '크롤 완료' : `오류: ${data.error ?? '알 수 없음'}`);
+    renderCrawlResult(data, ok);
+    cBtnRun.disabled = false;
+  }
+
+  function setCrawlState(s, text) {
+    document.getElementById('c-dot').className           = 'dot dot-' + s;
+    document.getElementById('c-status-text').textContent = text;
+  }
+
+  function renderCrawlResult(data, ok) {
+    cResultArea.style.display = 'block';
+    const cs = data.crawlSummary ?? {};
+    document.getElementById('cs-analyzed').textContent = cs.totalPagesAnalyzed ?? '—';
+    document.getElementById('cs-depth').textContent    = cs.maxDepthReached    ?? '—';
+    document.getElementById('cs-queue').textContent    = cs.totalQueueEnqueued ?? '—';
+    document.getElementById('cs-failed').textContent   = cs.totalPagesFailed   ?? '—';
+    document.getElementById('cs-stop').textContent     = (data.stopReason ?? '—').replace(/_/g, ' ');
+    document.getElementById('cs-duration').textContent =
+      data.durationMs != null ? (data.durationMs / 1000).toFixed(1) : '—';
+
+    const vizPath = data.graphVisualization?.graphHtmlPath;
+    const vizRow  = document.getElementById('c-viz-row');
+    const vizLink = document.getElementById('c-viz-link');
+    if (vizPath) {
+      vizLink.href = '/' + vizPath.replace(/\\/g, '/');
+      vizRow.style.display = 'block';
+    } else {
+      vizRow.style.display = 'none';
+    }
+
+    const badge = document.getElementById('c-result-badge');
+    badge.className = `badge ${ok ? 'badge-done' : 'badge-error'}`;
+    badge.textContent = ok ? 'done' : 'error';
+
+    document.getElementById('c-result-json').textContent = JSON.stringify(data, null, 2);
+  }
+
+  function clearCrawl() {
+    cOrigInput.value = '';
+    cReqInput.value  = '';
+    document.getElementById('c-user').value         = '';
+    document.getElementById('c-pass').value         = '';
+    document.getElementById('c-maxpages').value     = '';
+    document.getElementById('c-maxdepth').value     = '';
+    document.getElementById('c-maxppages').value    = '';
+    document.getElementById('c-maxptriggers').value = '';
+    cResultArea.style.display = 'none';
+    setCrawlState('idle', '대기 중');
+    cElapsed.style.display = 'none';
+    cOrigInput.focus();
+  }
+</script>
+
+<!-- QA failure screenshot lightbox modal -->
+<div id="qa-shot-modal" class="qa-shot-modal" onclick="if(event.target===this)closeFailScreenshot()">
+  <div class="qa-shot-content">
+    <div class="qa-shot-header">
+      <div>
+        <div id="qa-shot-caption" class="qa-shot-caption"></div>
+        <div id="qa-shot-error" class="qa-shot-error"></div>
+      </div>
+      <button class="qa-shot-close" onclick="closeFailScreenshot()" title="닫기 (Esc)">×</button>
+    </div>
+    <div class="qa-shot-body">
+      <img id="qa-shot-img" alt="failure screenshot" />
+    </div>
+  </div>
+</div>
+</body>
+</html>

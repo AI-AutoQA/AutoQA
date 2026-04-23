@@ -1,0 +1,88 @@
+/**
+ * src/redisReporter.js
+ *
+ * Single place for the worker to push status/progress to Redis.
+ * Backend polls / subscribes Redis directly — no callback to backend REST.
+ *
+ * Two surfaces per job:
+ *
+ *   1. Live progress stream
+ *      - PUB/SUB channel : `autoqa:progress:{jobId}`
+ *      - Each entry      : { ts, level, kind, message, ...extra }
+ *
+ *   2. Latest status snapshot (for backend polling)
+ *      - Key             : `autoqa:status:{jobId}`        (JSON, EX = STATUS_TTL_SEC)
+ *      - History list    : `autoqa:progress:log:{jobId}`  (LPUSH+LTRIM, capped)
+ */
+
+import redis from './redisClient.js';
+
+const STATUS_TTL_SEC      = parseInt(process.env.REDIS_STATUS_TTL_SEC      || '3600', 10); // 1h
+const PROGRESS_LOG_MAX    = parseInt(process.env.REDIS_PROGRESS_LOG_MAX    || '500',  10);
+const PROGRESS_LOG_TTL_SEC= parseInt(process.env.REDIS_PROGRESS_LOG_TTL_SEC|| '3600', 10);
+
+const channel = (jobId)    => `autoqa:progress:${jobId}`;
+const statusKey = (jobId)  => `autoqa:status:${jobId}`;
+const logKey = (jobId)     => `autoqa:progress:log:${jobId}`;
+
+/** Publish a single progress entry (also persisted to a capped list). */
+export async function publishProgress(jobId, entry) {
+  if (!jobId) return;
+  const payload = JSON.stringify({
+    ts:    new Date().toISOString(),
+    level: 'info',
+    kind:  'log',
+    ...entry,
+  });
+
+  try {
+    await redis.publish(channel(jobId), payload);
+  } catch (e) {
+    console.error('[Redis] publish error:', e.message);
+  }
+
+  try {
+    await redis.multi()
+      .lpush(logKey(jobId), payload)
+      .ltrim(logKey(jobId), 0, PROGRESS_LOG_MAX - 1)
+      .expire(logKey(jobId), PROGRESS_LOG_TTL_SEC)
+      .exec();
+  } catch (e) {
+    console.error('[Redis] progress log write error:', e.message);
+  }
+}
+
+/**
+ * Write the latest job status snapshot AND publish it on the same channel
+ * with kind='status' so subscribers can react immediately. Backend pollers
+ * just GET `autoqa:status:{jobId}` to read the latest state.
+ */
+export async function publishStatus(jobId, statusBody) {
+  if (!jobId) return;
+
+  const snapshot = {
+    jobId,
+    updatedAt: new Date().toISOString(),
+    ...statusBody,
+  };
+  const payload = JSON.stringify(snapshot);
+
+  try {
+    await redis.set(statusKey(jobId), payload, 'EX', STATUS_TTL_SEC);
+  } catch (e) {
+    console.error('[Redis] status set error:', e.message);
+  }
+
+  try {
+    await redis.publish(
+      channel(jobId),
+      JSON.stringify({
+        ts:   snapshot.updatedAt,
+        kind: 'status',
+        ...snapshot,
+      })
+    );
+  } catch (e) {
+    console.error('[Redis] status publish error:', e.message);
+  }
+}

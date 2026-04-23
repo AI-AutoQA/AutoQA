@@ -17,6 +17,8 @@ import { MUTATION_TRACKER_SCRIPT,
          installMutationTracker,
          resetMutations }                                from './phase1/mutationTracker.js';
 import { stabilizePage }                                 from './phase1/pageStabilizer.js';
+import { detectIntroOverlayForAnalysis,
+         dismissIntroOverlayForAnalysis }                from './phase1/introOverlayDetector.js';
 import { installPopupAutoCloser }                        from '../shared/popupDismisser.js';
 import { checkRenderReadiness,
          inspectFrames }                                 from './phase1/renderReadinessChecker.js';
@@ -415,6 +417,49 @@ export async function runAnalysis({
       ` dismissed=${stabResult.dismissedCount} hidden=${stabResult.hiddenCount}` +
       ` mediaPaused=${stabResult.pausedMediaCount} ok=${stabResult.stabilizationSucceeded}`
     );
+
+    // Intro overlay detection — 어떠한 side-effect 도 없는 1회 스냅샷.
+    // 이 메타는 compact report 의 pageReadiness.introOverlay 로 나가고
+    // AI 시나리오 생성기/실행기가 이를 참고해 첫 step 으로
+    // 인트로 대기 행동을 넣을지 결정한다.
+    let introOverlay = null;
+    try {
+      introOverlay = await detectIntroOverlayForAnalysis(basePage);
+      if (introOverlay?.present) {
+        console.log(
+          `[intro-overlay] 감지됨 type=${introOverlay.type}` +
+          ` cover=${(introOverlay.coverage * 100).toFixed(0)}%` +
+          (introOverlay.durationSec ? ` dur=${introOverlay.durationSec}s` : '') +
+          ` action=${introOverlay.recommendedAction}` +
+          (introOverlay.skipHints ? ` skipHints=${introOverlay.skipHints.length}` : '')
+        );
+
+        // 인트로를 적극적으로 끊고 대기 — 이게 없으면 DOM 추출과 baseline
+        // 스크린샷이 인트로에 가려진 미수화 상태에서 수행된다.
+        // recommendedWaitMs + 약간의 여유(1.5s) 로 상한 계산.
+        const dismissTimeout = Math.min(
+          (introOverlay.recommendedWaitMs ?? 5_000) + 1_500,
+          8_000,
+        );
+        const dismissResult = await dismissIntroOverlayForAnalysis(basePage, introOverlay, {
+          maxWaitMs: dismissTimeout,
+          log:       (m) => console.log(m),
+        });
+        console.log(
+          `[intro-overlay] dismiss 완료 — action=${dismissResult.action}` +
+          ` waited=${dismissResult.waitedMs}ms hidden=${dismissResult.hidden}`
+        );
+        // 인트로 제거 직후 하이드레이션이 끝날 시간을 주고 mutation tracker 도
+        // 리셋해서 수화로 인한 움직임이 trigger 탐색 noise 로 잘리지 않도록 한다.
+        await basePage.waitForTimeout(800).catch(() => {});
+        await basePage.waitForLoadState('networkidle', { timeout: 3_000 }).catch(() => {});
+        await resetMutations(basePage).catch(() => {});
+      } else {
+        console.log('[intro-overlay] 감지되지 않음');
+      }
+    } catch (introErr) {
+      console.log(`[intro-overlay] 처리 실패 (${introErr?.message ?? introErr}) — 계속`);
+    }
 
     // Install background popup auto-closer so modals that appear AFTER the
     // initial stabilization pass (e.g. delayed welcome coupons, cookie banners
@@ -1652,6 +1697,7 @@ export async function runAnalysis({
           analysisRetrySucceeded,
           liteExtractionUsed,
           stabResult,
+          introOverlay,
           queueItems,
           queueReadyCount,
           holdCount,

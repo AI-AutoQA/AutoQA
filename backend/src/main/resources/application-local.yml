@@ -27,3 +27,19 @@ aws:
 qa:
   scenario-generator:
     url: ${QA_SCENARIO_GENERATOR_URL:}
+
+jwt:
+  secret: local-ssafy-a101-secret
+  access-token-validity: 600000
+  refresh-token-validity: 1209600000
+
+cors:
+  allowed-origins:
+    - http://localhost:3000
+  allowed-methods:
+    - GET
+    - POST
+    - PUT
+    - PATCH
+    - DELETE
+    - OPTIONS

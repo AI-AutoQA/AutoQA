@@ -73,10 +73,10 @@ public class EmailService {
             throw new CustomException(HttpStatus.BAD_REQUEST, "인증 코드가 틀렸습니다.");
         }
 
-        emailVerifyRepository.deleteVerificationCode(email);
+        emailVerifyRepository.deleteVerificationCode(prefix);
 
         String token = NanoIdUtils.randomNanoId();
-        emailVerifyRepository.saveVerificationToken(email, token);
+        emailVerifyRepository.saveVerificationToken(prefix, token);
 
         return new EmailVerifyConfirmResponse(token);
     }

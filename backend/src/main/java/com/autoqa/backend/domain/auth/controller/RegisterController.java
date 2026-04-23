@@ -1,8 +1,11 @@
 package com.autoqa.backend.domain.auth.controller;
 
 import com.autoqa.backend.common.ApiResponse;
+import com.autoqa.backend.domain.auth.dto.EmailVerifyConfirmDto;
 import com.autoqa.backend.domain.auth.dto.EmailVerifyDto;
+import com.autoqa.backend.domain.auth.dto.request.EmailVerifyConfirmRequest;
 import com.autoqa.backend.domain.auth.dto.request.EmailVerifyRequest;
+import com.autoqa.backend.domain.auth.dto.response.EmailVerifyConfirmResponse;
 import com.autoqa.backend.domain.auth.enums.EmailVerifyPurpose;
 import com.autoqa.backend.domain.auth.service.EmailService;
 import jakarta.validation.Valid;
@@ -27,7 +30,10 @@ public class RegisterController {
         return ResponseEntity.ok(ApiResponse.ok(null));
     }
 
-//    @PostMapping("/email-verifications/confirm")
-//    public ResponseEntity<ApiResponse<EmailVerifyConfirmResponse>> verifyEmail(@Valid @RequestBody EmailVerifyConfirmRequest request) {
-//    }
+    @PostMapping("/email-verifications/confirm")
+    public ResponseEntity<ApiResponse<EmailVerifyConfirmResponse>> verifyEmail(@Valid @RequestBody EmailVerifyConfirmRequest request) {
+        EmailVerifyConfirmDto dto = new EmailVerifyConfirmDto(EmailVerifyPurpose.REGISTER, request.email(), request.code());
+        EmailVerifyConfirmResponse response = emailService.verifyEmail(dto);
+        return ResponseEntity.ok(ApiResponse.ok(response));
+    }
 }

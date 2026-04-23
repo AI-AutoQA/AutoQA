@@ -5,6 +5,7 @@ import com.autoqa.backend.domain.auth.dto.EmailVerifyConfirmDto;
 import com.autoqa.backend.domain.auth.dto.EmailVerifyDto;
 import com.autoqa.backend.domain.auth.dto.request.EmailVerifyConfirmRequest;
 import com.autoqa.backend.domain.auth.dto.request.EmailVerifyRequest;
+import com.autoqa.backend.domain.auth.dto.request.RegisterRequest;
 import com.autoqa.backend.domain.auth.dto.request.UsernameCheckRequest;
 import com.autoqa.backend.domain.auth.dto.response.EmailVerifyConfirmResponse;
 import com.autoqa.backend.domain.auth.enums.EmailVerifyPurpose;
@@ -12,6 +13,7 @@ import com.autoqa.backend.domain.auth.service.EmailService;
 import com.autoqa.backend.domain.auth.service.RegisterService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -46,11 +48,11 @@ public class RegisterController {
         return ResponseEntity.ok(ApiResponse.ok(null));
     }
 
-//    @PostMapping()
-//    public ResponseEntity<ApiResponse<Void>> register(@Valid @RequestBody RegisterRequest request) {
-//        registerService.register(request);
-//        return ApiResponse.onSuccess(SuccessStatus.CREATED);
-//    }
+    @PostMapping()
+    public ResponseEntity<ApiResponse<Void>> register(@Valid @RequestBody RegisterRequest request) {
+        registerService.register(request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(null));
+    }
 
 
 }

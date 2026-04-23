@@ -1,5 +1,6 @@
 package com.autoqa.backend.domain.qa.service;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -31,6 +32,7 @@ import lombok.extern.slf4j.Slf4j;
  * Node 실행 서버의 콜백 처리.
  * Redis 파이프라인 상태를 읽어 QaReport, QaPage, QaScenario, QaStep을
  * 한 트랜잭션에서 DB에 저장하고 Redis 상태를 삭제.
+ * 완료 이벤트(EXECUTE_DONE)를 qa:report:{reportId}:execute 채널에 발행.
  */
 @Slf4j
 @Service
@@ -75,11 +77,20 @@ public class QaResultCallbackService {
             }
         }
 
+        int successCount = 0;
+        int failedCount = 0;
+
         List<ExecuteCallbackRequest.ScenarioResult> scenarioResults = req.getScenarios();
         if (scenarioResults != null) {
             for (ExecuteCallbackRequest.ScenarioResult sr : scenarioResults) {
                 ScenarioStatus scenarioStatus = "PASSED".equalsIgnoreCase(sr.getStatus())
                         ? ScenarioStatus.PASSED : ScenarioStatus.FAILED;
+
+                if (scenarioStatus == ScenarioStatus.PASSED) {
+                    successCount++;
+                } else {
+                    failedCount++;
+                }
 
                 QaScenario scenario = QaScenario.builder()
                         .report(report)
@@ -111,18 +122,25 @@ public class QaResultCallbackService {
             }
         }
 
+        int scenarioCount = scenarioResults != null ? scenarioResults.size() : 0;
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("scenarioCount", scenarioCount);
+        data.put("successCount", successCount);
+        data.put("failedCount", failedCount);
+
         QaEvent event = QaEvent.builder()
-                .eventType("EXECUTE_COMPLETED")
+                .eventType("EXECUTE_DONE")
                 .reportId(reportId)
                 .jobId(req.getJobId())
-                .message("QA 실행 완료 및 DB 저장")
-                .data(Map.of("scenarioCount", scenarioResults != null ? scenarioResults.size() : 0))
+                .message("QA 실행 완료")
+                .data(data)
                 .build();
-        redisPublisher.publishExecute(req.getJobId(), event);
+        redisPublisher.publishReportExecute(reportId, event);
 
         redisStateService.delete(reportId);
 
-        log.info("QA execution saved to DB: reportId={}, jobId={}, scenarios={}",
-                reportId, req.getJobId(), scenarioResults != null ? scenarioResults.size() : 0);
+        log.info("QA execution saved to DB: reportId={}, jobId={}, scenarios={}, success={}, failed={}",
+                reportId, req.getJobId(), scenarioCount, successCount, failedCount);
     }
 }

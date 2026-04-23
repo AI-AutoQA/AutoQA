@@ -83,6 +83,7 @@ htmlcov/
 # ── Playwright ───────────────────────────────
 playwright-report/
 playwright/.auth/
+playwright/outputs/
 test-results/
 blob-report/
 

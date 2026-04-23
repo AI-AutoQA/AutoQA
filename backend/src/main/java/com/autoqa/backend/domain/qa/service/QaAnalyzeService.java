@@ -20,6 +20,7 @@ import lombok.extern.slf4j.Slf4j;
  * 시나리오 생성 서비스.
  * Redis 파이프라인 상태에서 s3Url을 확인하고 시나리오 생성 서버를 호출.
  * 완료 시 Redis 상태에 jobId 저장. DB 조회/저장 없음.
+ * 이벤트 채널: qa:report:{reportId}:scenario-generate
  */
 @Slf4j
 @Service
@@ -34,20 +35,22 @@ public class QaAnalyzeService {
         final String resolvedJobId = (jobId != null && !jobId.isBlank()) ? jobId : UUID.randomUUID().toString();
 
         QaPipelineState state = redisStateService.getOrThrow(reportId);
+        int pageCount = state.getPages() != null ? state.getPages().size() : 0;
 
-        publishAnalyzeEvent(resolvedJobId, reportId, "ANALYZE_STARTED", "시나리오 생성 시작", null);
-        publishAnalyzeEvent(resolvedJobId, reportId, "ANALYZE_READING_S3", "S3 데이터 읽기 중",
-                Map.of("s3_url", s3Url));
+        publishEvent(reportId, resolvedJobId, "SCENARIO_GENERATE_STARTED", "시나리오 생성 시작",
+                Map.of("pageCount", pageCount));
 
         try {
-            publishAnalyzeEvent(resolvedJobId, reportId, "ANALYZE_GENERATING_SCENARIOS", "시나리오 생성 중", null);
+            publishEvent(reportId, resolvedJobId, "SCENARIO_GENERATING", "시나리오 생성 진행 중",
+                    Map.of("s3_url", s3Url));
 
             ScenarioGeneratorResponse resp = scenarioGeneratorClient.analyze(s3Url, resolvedJobId);
 
             if (resp == null || !"completed".equals(resp.getStatus())) {
                 String errMsg = resp != null ? resp.getStatus() : "null response";
-                publishAnalyzeEvent(resolvedJobId, reportId, "ANALYZE_FAILED",
-                        "시나리오 생성 실패: " + errMsg, null);
+                publishEvent(reportId, resolvedJobId, "SCENARIO_GENERATE_FAILED",
+                        "시나리오 생성 실패: " + errMsg,
+                        Map.of("errorMessage", errMsg));
                 throw new RuntimeException("Scenario generator returned status: " + errMsg);
             }
 
@@ -56,7 +59,7 @@ public class QaAnalyzeService {
             redisStateService.save(state);
             log.info("Pipeline state updated: reportId={}, jobId={}", reportId, resolvedJobId);
 
-            publishAnalyzeEvent(resolvedJobId, reportId, "ANALYZE_COMPLETED", "시나리오 생성 완료",
+            publishEvent(reportId, resolvedJobId, "SCENARIO_GENERATE_DONE", "시나리오 생성 완료",
                     Map.of("model_used", resp.getModelUsed() != null ? resp.getModelUsed() : "",
                             "fallback", resp.isFallback()));
 
@@ -69,22 +72,23 @@ public class QaAnalyzeService {
                     .build();
 
         } catch (RuntimeException e) {
-            log.error("Analyze failed for jobId={}: {}", resolvedJobId, e.getMessage(), e);
-            publishAnalyzeEvent(resolvedJobId, reportId, "ANALYZE_FAILED",
-                    "시나리오 생성 실패: " + e.getMessage(), null);
+            log.error("Scenario generate failed for reportId={}, jobId={}: {}", reportId, resolvedJobId, e.getMessage(), e);
+            publishEvent(reportId, resolvedJobId, "SCENARIO_GENERATE_FAILED",
+                    "시나리오 생성 실패: " + e.getMessage(),
+                    Map.of("errorMessage", e.getMessage()));
             throw e;
         }
     }
 
-    private void publishAnalyzeEvent(String jobId, String reportId, String eventType,
-                                     String message, Object data) {
+    private void publishEvent(String reportId, String jobId, String eventType,
+                              String message, Object data) {
         QaEvent event = QaEvent.builder()
                 .eventType(eventType)
-                .jobId(jobId)
                 .reportId(reportId)
+                .jobId(jobId)
                 .message(message)
                 .data(data)
                 .build();
-        redisPublisher.publishAnalyze(jobId, event);
+        redisPublisher.publishReportScenarioGenerate(reportId, event);
     }
 }

@@ -56,7 +56,14 @@ export default function LoginPage() {
           required
           autoComplete="current-password"
         />
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-3">
+          <Link
+            to="/forgot-id"
+            className="text-xs text-slate-500 hover:text-slate-700 hover:underline"
+          >
+            아이디 찾기
+          </Link>
+          <span className="text-xs text-slate-300">|</span>
           <Link
             to="/forgot-password"
             className="text-xs text-brand-600 hover:text-brand-700 hover:underline"

@@ -25,6 +25,7 @@ import lombok.extern.slf4j.Slf4j;
  * Redis 파이프라인 상태에서 jobId를 읽고, qa:{jobId} 에서 시나리오 목록을 가져와
  * scenario 단위로 QA_EXECUTE SQS 메시지 발행. DB 조회/저장 없음.
  * 실행 완료 후 Node 서버가 /api/qa/execute/callback 을 호출하면 DB에 저장.
+ * 이벤트 채널: qa:report:{reportId}:execute
  */
 @Slf4j
 @Service
@@ -65,8 +66,8 @@ public class QaExecuteService {
         int scenarioCount = scenarioData.getScenarioCount();
         List<QaRedisScenarioData.ScenarioItem> scenarioItems = scenarioData.getScenarios();
 
-        publishExecuteEvent(jobId, reportId, "EXECUTE_STARTED", "QA 실행 시작",
-                Map.of("scenarioCount", scenarioCount, "testBrowser", testBrowser));
+        publishEvent(reportId, jobId, "EXECUTE_STARTED", "QA 실행 시작",
+                Map.of("testBrowser", testBrowser, "scenarioCount", scenarioCount));
 
         int queued = 0;
         if (scenarioItems != null && !scenarioItems.isEmpty()) {
@@ -101,9 +102,6 @@ public class QaExecuteService {
             }
         }
 
-        publishExecuteEvent(jobId, reportId, "EXECUTE_PROGRESS", queued + "개 시나리오 큐 등록 완료",
-                Map.of("queuedScenarioCount", queued, "totalScenarioCount", scenarioCount));
-
         log.info("QA execute started: reportId={}, jobId={}, queued={}/{}", reportId, jobId, queued, scenarioCount);
 
         return ExecuteResponse.builder()
@@ -115,15 +113,15 @@ public class QaExecuteService {
                 .build();
     }
 
-    private void publishExecuteEvent(String jobId, String reportId, String eventType,
-                                     String message, Object data) {
+    private void publishEvent(String reportId, String jobId, String eventType,
+                              String message, Object data) {
         QaEvent event = QaEvent.builder()
                 .eventType(eventType)
-                .jobId(jobId)
                 .reportId(reportId)
+                .jobId(jobId)
                 .message(message)
                 .data(data)
                 .build();
-        redisPublisher.publishExecute(jobId, event);
+        redisPublisher.publishReportExecute(reportId, event);
     }
 }

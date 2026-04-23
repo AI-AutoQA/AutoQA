@@ -3,6 +3,12 @@ uvicorn[standard]==0.34.2
 pydantic==2.11.3
 python-dotenv==1.1.0
 
+# AWS S3 연동
+boto3>=1.34.0
+
+# Redis 연동
+redis>=5.0.0
+
 # 모델 서빙 — GPU 환경이면 pip install torch --index-url https://download.pytorch.org/whl/cu121
 torch>=2.2.0
 transformers>=4.47.0

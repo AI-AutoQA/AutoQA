@@ -1,0 +1,95 @@
+# ============================================================
+# AutoQA — 외부 EC2 컨테이너 구성
+#
+# 사용법:
+#   cd /opt/autoqa
+#   cp ~/ec2-setup/docker-compose.yml .
+#   cp ~/ec2-setup/.env.example .env   # 값 채운 후 실행
+#   docker compose up -d
+#
+# .env 파일에 필요한 값:
+#   - terraform output 으로 얻은 RDS/Redis 엔드포인트
+#   - Secrets Manager 에서 읽어온 DB 비밀번호, Redis AUTH 토큰
+#   - AWS 리전, SQS URL, S3 버킷명, GCP AI 서버 URL
+# ============================================================
+services:
+
+  # ── Backend API ──────────────────────────────────────────────────────────
+  backend:
+    image: ${ECR_BACKEND_URL}:${BACKEND_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"   # Nginx만 접근, 외부 직접 노출 금지
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+
+      # DB
+      DB_HOST: ${DB_HOST}
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-autoqa}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+
+      # Redis (TLS)
+      REDIS_HOST: ${REDIS_HOST}
+      REDIS_PORT: 6379
+      REDIS_AUTH: ${REDIS_AUTH}
+      REDIS_TLS: "true"
+
+      # SQS
+      AWS_REGION: ${AWS_REGION:-ap-northeast-2}
+      SQS_ANALYZE_URL: ${SQS_ANALYZE_URL}
+      SQS_EXECUTE_URL: ${SQS_EXECUTE_URL}
+
+      # S3
+      S3_BUCKET: ${S3_ARTIFACTS_BUCKET}
+
+      # AI 서버 (GCP Cloud Run)
+      AI_SERVER_URL: ${GCP_AI_URL}
+
+      # IAM User 자격증명 (aws configure --profile autoqa-app 값)
+      AWS_PROFILE: autoqa-app
+
+    volumes:
+      # aws configure 프로파일 공유 (~/.aws)
+      - ${HOME}/.aws:/root/.aws:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  # ── Jenkins CI/CD ─────────────────────────────────────────────────────────
+  jenkins:
+    image: jenkins/jenkins:lts-jdk17
+    restart: unless-stopped
+    user: root          # Docker 소켓 접근에 필요
+    ports:
+      - "127.0.0.1:8081:8080"   # Nginx(8443)만 접근
+    volumes:
+      - /opt/autoqa/jenkins-home:/var/jenkins_home
+      # ⚠️ SECURITY: Docker 소켓 마운트는 OWASP Rule#1 위반 (호스트 root 권한과 동일).
+      # Jenkins가 Docker 이미지를 빌드해야 하므로 불가피한 트레이드오프입니다.
+      # 운영 전환 시 rootless Docker 또는 kaniko 등 소켓리스 빌드 도구 검토 권장.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${HOME}/.aws:/root/.aws:ro                   # ECR 로그인용 AWS 자격증명
+    environment:
+      JAVA_OPTS: "-Djenkins.install.runSetupWizard=false"
+      CASC_JENKINS_CONFIG: "/var/jenkins_home/casc.yaml"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/login"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 120s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"

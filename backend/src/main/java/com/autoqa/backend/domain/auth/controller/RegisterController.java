@@ -1,24 +1,22 @@
 package com.autoqa.backend.domain.auth.controller;
 
 import com.autoqa.backend.common.ApiResponse;
+import com.autoqa.backend.common.validation.AlphaNumeric;
 import com.autoqa.backend.domain.auth.dto.EmailVerifyConfirmDto;
 import com.autoqa.backend.domain.auth.dto.EmailVerifyDto;
 import com.autoqa.backend.domain.auth.dto.request.EmailVerifyConfirmRequest;
 import com.autoqa.backend.domain.auth.dto.request.EmailVerifyRequest;
 import com.autoqa.backend.domain.auth.dto.request.RegisterRequest;
-import com.autoqa.backend.domain.auth.dto.request.UsernameCheckRequest;
 import com.autoqa.backend.domain.auth.dto.response.EmailVerifyConfirmResponse;
 import com.autoqa.backend.domain.auth.enums.EmailVerifyPurpose;
 import com.autoqa.backend.domain.auth.service.EmailService;
 import com.autoqa.backend.domain.auth.service.RegisterService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequiredArgsConstructor
@@ -42,9 +40,10 @@ public class RegisterController {
         return ResponseEntity.ok(ApiResponse.ok(response));
     }
 
-    @PostMapping("/check-username")
-    public ResponseEntity<ApiResponse<Void>> sendVerificationCode(@Valid @RequestBody UsernameCheckRequest request) {
-        registerService.checkUsername(request.username());
+    @GetMapping("/username/{username}/available")
+    public ResponseEntity<ApiResponse<Void>> sendVerificationCode(
+        @PathVariable @Valid @NotBlank @AlphaNumeric String username) {
+        registerService.checkUsername(username);
         return ResponseEntity.ok(ApiResponse.ok(null));
     }
 

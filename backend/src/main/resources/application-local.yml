@@ -29,7 +29,7 @@ qa:
     url: ${QA_SCENARIO_GENERATOR_URL:}
 
 jwt:
-  secret: local-ssafy-a101-secret
+  secret: ssafy-a101-jwt-hjhan-longlong-verylong
   access-token-validity: 600000
   refresh-token-validity: 1209600000
 

@@ -5,8 +5,11 @@ import com.autoqa.backend.domain.auth.dto.EmailVerifyConfirmDto;
 import com.autoqa.backend.domain.auth.dto.EmailVerifyDto;
 import com.autoqa.backend.domain.auth.dto.request.EmailVerifyConfirmRequest;
 import com.autoqa.backend.domain.auth.dto.request.EmailVerifyRequest;
+import com.autoqa.backend.domain.auth.dto.request.FindUsernameRequest;
 import com.autoqa.backend.domain.auth.dto.response.EmailVerifyConfirmResponse;
+import com.autoqa.backend.domain.auth.dto.response.FindUsernameResponse;
 import com.autoqa.backend.domain.auth.enums.EmailVerifyPurpose;
+import com.autoqa.backend.domain.auth.service.AccountRecoveryService;
 import com.autoqa.backend.domain.auth.service.EmailService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -22,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AccountRecoveryController {
 
     private final EmailService emailService;
+    private final AccountRecoveryService accountRecoveryService;
 
     @PostMapping("/username/email-verifications")
     public ResponseEntity<ApiResponse<Void>> sendVerificationCodeForUsername(@Valid @RequestBody EmailVerifyRequest request) {
@@ -35,6 +39,13 @@ public class AccountRecoveryController {
         EmailVerifyConfirmDto dto = new EmailVerifyConfirmDto(EmailVerifyPurpose.FIND_ID, request.email(), request.code());
         EmailVerifyConfirmResponse response = emailService.verifyEmail(dto);
         return ResponseEntity.ok(ApiResponse.ok(response));
+    }
+
+    @PostMapping("/username")
+    public ResponseEntity<ApiResponse<FindUsernameResponse>> findUsername(
+        @Valid @RequestBody FindUsernameRequest request) {
+        String username = accountRecoveryService.findUsername(request);
+        return ResponseEntity.ok(ApiResponse.ok(new FindUsernameResponse(username)));
     }
 
     @PostMapping("/password/email-verifications")

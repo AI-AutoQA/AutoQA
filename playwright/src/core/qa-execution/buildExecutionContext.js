@@ -85,6 +85,17 @@ export async function createScenarioContext(browser, defaults, opts = {}) {
 
   const page = await context.newPage();
 
+  // ── 브라우저 기본 dialog 자동 처리 ───────────────────────────────────────
+  // alert / confirm / prompt / beforeunload 가 뜨면 페이지가 멈추므로
+  // 자동으로 dismiss 한다. 시나리오에서 dialog 검증이 필요한 경우
+  // step 단에서 'on dialog' 핸들러를 별도 등록하면 된다.
+  page.on('dialog', async (dialog) => {
+    try {
+      console.log(`[dialog] ${dialog.type()} 자동 처리: ${dialog.message().slice(0, 80)}`);
+      await dialog.dismiss();
+    } catch { /* ignore */ }
+  });
+
   async function closeContext() {
     let videoPath = null;
     try {

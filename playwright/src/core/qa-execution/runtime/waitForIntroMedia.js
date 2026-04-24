@@ -73,6 +73,9 @@ export async function waitForPageReady(page, opts = {}) {
   const minInteractiveElements = opts.minInteractiveElements ?? (noIntro ? 0    : 3);
   const textChangeBudget       = opts.textChangeBudget       ?? 40;
   const mutationBudget         = opts.mutationBudget         ?? 50;
+  // URL quiet window: SPA 라우팅 / 리다이렉트가 진행 중일 때 ready 로 오판하지 않도록
+  // 마지막 URL 변경 이후 일정 시간 동안 URL 이 안정되어야 ready 로 인정한다.
+  const urlQuietMs             = opts.urlQuietMs             ?? (noIntro ? 500 : 800);
   const silent                 = opts.silent                 ?? false;
   const tryClickSkip           = opts.tryClickSkip           ?? true;
 
@@ -119,8 +122,19 @@ export async function waitForPageReady(page, opts = {}) {
   let stableSince = null;
   let samples     = 0;
   let lastReason  = 'init';
+  // URL quiet window 추적
+  let prevUrl       = page.url();
+  let urlStableSince = Date.now();
 
   while (Date.now() - startedAt < maxWaitMs) {
+    // URL 변화 감지 — 변하면 stable timer 리셋
+    const currentUrl = page.url();
+    if (currentUrl !== prevUrl) {
+      urlStableSince = Date.now();
+      prevUrl = currentUrl;
+    }
+    const urlQuiet = (Date.now() - urlStableSince) >= urlQuietMs;
+
     const sample = await sampleReadiness(page).catch(() => null);
     samples++;
 
@@ -140,7 +154,7 @@ export async function waitForPageReady(page, opts = {}) {
     const enoughInteractive = interactiveTextCount >= minInteractiveElements;
     const textStable        = textDiff <= textChangeBudget;
     const domQuiet          = mutationsInWindow <= mutationBudget;
-    const ready             = enoughText && enoughInteractive && textStable && domQuiet;
+    const ready             = enoughText && enoughInteractive && textStable && domQuiet && urlQuiet;
 
     if (ready) {
       stableSince ??= Date.now();
@@ -163,7 +177,8 @@ export async function waitForPageReady(page, opts = {}) {
       lastReason = !enoughText        ? `low-text(${textLen})`
                  : !enoughInteractive ? `low-interactive(${interactiveTextCount})`
                  : !textStable        ? `text-changing(${textDiff})`
-                 :                      `dom-busy(${mutationsInWindow})`;
+                 : !domQuiet          ? `dom-busy(${mutationsInWindow})`
+                 :                      `url-changing(${Math.round((Date.now()-urlStableSince))}ms)`;
     }
 
     await page.waitForTimeout(250).catch(() => {});

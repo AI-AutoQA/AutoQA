@@ -135,26 +135,217 @@ function buildLocators(node) {
   return locators;
 }
 
+// ── Purpose / interactionModel classification ────────────────────────────────
+//
+// Exploration-time, NON-INTERACTIVE classification of each kept node.
+// Drives the new `actionCandidates` model in scenario-brief.json so that the
+// QA scenario generator (and later the QA executor) knows:
+//   - what each visible element is FOR (purpose)
+//   - whether it requires post-click verification later (interactionModel)
+//
+// IMPORTANT: this classifier does NOT click, hover, or otherwise interact
+// with the DOM. It looks only at static signals already collected in Phase 1
+// (tag, text, href, classList, role, category, group).
+
+const TEXT_RE = {
+  scrollTop:  /(맨\s*위|최상단|위로\s*가|to\s*top|scroll\s*to\s*top|back\s*to\s*top|top$|↑)/i,
+  authEntry:  /(로그인|회원가입|가입하기|sign\s?in|log\s?in|sign\s?up|register|가입)/i,
+  authExit:   /(로그아웃|sign\s?out|log\s?out)/i,
+  expandMore: /(더\s*보기|자세히|전체\s*보기|모두\s*보기|view\s*all|see\s*all|see\s*more|read\s*more|learn\s*more|more$)/i,
+  modalClose: /(닫기|취소|close|cancel|×|✕)/i,
+  prev:       /(이전|prev(ious)?|◀|◁|‹|<)/i,
+  next:       /(다음|next|▶|▷|›|>)/i,
+  support:    /(고객\s*센터|문의|도움말|support|help\b|faq|inquiry|contact)/i,
+  pagination: /^\s*(\d{1,3}|\.{2,3}|first|last|처음|마지막)\s*$/i,
+  download:   /(다운로드|download|받기|설치)/i,
+};
+
+const DOWNLOAD_HREF_RE = /\.(pdf|zip|rar|7z|tar|gz|exe|dmg|pkg|hwp|xlsx?|docx?|pptx?|csv|apk|ipa)(\?|$)/i;
+
+function classHas(classList, re) {
+  if (!Array.isArray(classList)) return false;
+  for (const c of classList) {
+    if (typeof c === 'string' && re.test(c)) return true;
+  }
+  return false;
+}
+
+function isExternal(href, pageHost) {
+  if (!href || !pageHost) return false;
+  if (!/^https?:\/\//i.test(href)) return false;
+  try {
+    const u = new URL(href);
+    return u.hostname && u.hostname !== pageHost;
+  } catch { return false; }
+}
+
+/**
+ * Classify a node into a purpose-level semantic label and an interactionModel.
+ * Pure static analysis — no DOM interaction required.
+ *
+ * @param {object} node     - raw Phase 1 node (tagName, text, role, href, classList, group, functionalCategory)
+ * @param {string} pageHost - hostname of the analyzed page (for external-link detection)
+ * @returns {{purpose: string|null, interactionModel: string}}
+ */
+function classifyPurpose(node, pageHost) {
+  const cat       = node.functionalCategory ?? 'unknown';
+  const tag       = (node.tagName ?? '').toLowerCase();
+  const text      = (node.text ?? '').trim();
+  const href      = node.href ?? '';
+  const classList = node.classList ?? [];
+  const group     = node.group ?? '';
+
+  // ── Auth signals win first ────────────────────────────────────────────────
+  if (TEXT_RE.authEntry.test(text)) {
+    return { purpose: 'auth_entry', interactionModel: 'auth_required_action' };
+  }
+  if (cat === 'login') {
+    return { purpose: 'auth_entry', interactionModel: 'auth_required_action' };
+  }
+  if (TEXT_RE.authExit.test(text)) {
+    return { purpose: 'auth_action', interactionModel: 'auth_required_action' };
+  }
+
+  // ── Search ────────────────────────────────────────────────────────────────
+  if (cat === 'search') {
+    if (tag === 'input' || tag === 'textarea' || cat === 'input') {
+      return { purpose: 'search_input', interactionModel: 'form_interaction' };
+    }
+    return { purpose: 'search_submit', interactionModel: 'form_interaction' };
+  }
+  if (cat === 'input' && /search|q\b|query/i.test(node.id ?? '')) {
+    return { purpose: 'search_input', interactionModel: 'form_interaction' };
+  }
+
+  // ── Scroll-to-top ─────────────────────────────────────────────────────────
+  if (TEXT_RE.scrollTop.test(text) || classHas(classList, /(^|[-_])(top|scroll-top|to-top|gotop)([-_]|$)/i)) {
+    return { purpose: 'scroll_to_top', interactionModel: 'scroll_control' };
+  }
+
+  // ── Carousel prev/next ────────────────────────────────────────────────────
+  const looksCarousel = classHas(classList, /(carousel|slider|slick|swiper|kakao-slider)/i) ||
+                        /carousel|slider|swiper/i.test(group);
+  if (looksCarousel || classHas(classList, /(^|[-_])(prev|next|arrow)([-_]|$)/i)) {
+    if (TEXT_RE.prev.test(text) || classHas(classList, /(^|[-_])prev([-_]|$)/i)) {
+      return { purpose: 'carousel_prev', interactionModel: 'deferred_dynamic_check' };
+    }
+    if (TEXT_RE.next.test(text) || classHas(classList, /(^|[-_])next([-_]|$)/i)) {
+      return { purpose: 'carousel_next', interactionModel: 'deferred_dynamic_check' };
+    }
+  }
+
+  // ── Pagination ────────────────────────────────────────────────────────────
+  if (cat === 'pagination' || classHas(classList, /(pagination|paging|pager)/i)) {
+    if (TEXT_RE.prev.test(text)) return { purpose: 'pagination_prev', interactionModel: 'static_navigation' };
+    if (TEXT_RE.next.test(text)) return { purpose: 'pagination_next', interactionModel: 'static_navigation' };
+    if (TEXT_RE.pagination.test(text)) return { purpose: 'pagination_next', interactionModel: 'static_navigation' };
+  }
+
+  // ── Modal open/close ──────────────────────────────────────────────────────
+  if (cat === 'modal') {
+    if (TEXT_RE.modalClose.test(text) || classHas(classList, /(close|dismiss)/i)) {
+      return { purpose: 'modal_close', interactionModel: 'deferred_dynamic_check' };
+    }
+    return { purpose: 'modal_open', interactionModel: 'deferred_dynamic_check' };
+  }
+
+  // ── Tabs / accordions / dropdowns ────────────────────────────────────────
+  if (cat === 'tab') {
+    if (classHas(classList, /(accordion|collapse|expand)/i)) {
+      return { purpose: 'accordion_toggle', interactionModel: 'deferred_dynamic_check' };
+    }
+    return { purpose: 'tab_switch', interactionModel: 'deferred_dynamic_check' };
+  }
+  if (cat === 'dropdown') {
+    return { purpose: 'dropdown_toggle', interactionModel: 'deferred_dynamic_check' };
+  }
+  if (cat === 'button' && classHas(classList, /(accordion|collapse|expand|toggle)/i)) {
+    return { purpose: 'accordion_toggle', interactionModel: 'deferred_dynamic_check' };
+  }
+
+  // ── Download ──────────────────────────────────────────────────────────────
+  if (DOWNLOAD_HREF_RE.test(href) || (TEXT_RE.download.test(text) && /\.(pdf|zip|hwp|exe|dmg|apk)/i.test(href))) {
+    return { purpose: 'download_link', interactionModel: 'static_navigation' };
+  }
+
+  // ── External link ─────────────────────────────────────────────────────────
+  if (isExternal(href, pageHost)) {
+    return { purpose: 'external_link', interactionModel: 'static_navigation' };
+  }
+
+  // ── Expand-more (still static if it just navigates to detail page) ───────
+  if (TEXT_RE.expandMore.test(text)) {
+    if (href && /^https?:|^\//.test(href)) {
+      return { purpose: 'expand_more', interactionModel: 'static_navigation' };
+    }
+    return { purpose: 'expand_more', interactionModel: 'deferred_dynamic_check' };
+  }
+
+  // ── Support / help / FAQ ──────────────────────────────────────────────────
+  if (TEXT_RE.support.test(text) || /support|help|faq/i.test(group)) {
+    return { purpose: 'support_entry', interactionModel: 'static_navigation' };
+  }
+
+  // ── Footer navigation ─────────────────────────────────────────────────────
+  if (group === 'footer') {
+    return { purpose: 'footer_navigation', interactionModel: 'static_navigation' };
+  }
+
+  // ── Global / section navigation ───────────────────────────────────────────
+  if (cat === 'nav' || group === 'header' || group === 'nav') {
+    if (group === 'header' || cat === 'nav') {
+      return { purpose: 'global_nav', interactionModel: 'static_navigation' };
+    }
+    return { purpose: 'section_nav', interactionModel: 'static_navigation' };
+  }
+
+  // ── Detail / content link ─────────────────────────────────────────────────
+  if (cat === 'link' && href && /^https?:|^\//.test(href)) {
+    return { purpose: 'detail_link', interactionModel: 'static_navigation' };
+  }
+
+  // ── Generic CTAs ──────────────────────────────────────────────────────────
+  if (cat === 'button') {
+    const heroLike = /hero|main|primary|cta|highlight/i.test(group) ||
+                     classHas(classList, /(primary|hero|cta|main-btn)/i);
+    if (heroLike) {
+      return { purpose: 'primary_cta', interactionModel: 'static_action' };
+    }
+    return { purpose: 'secondary_cta', interactionModel: 'static_action' };
+  }
+  if (cat === 'form') {
+    return { purpose: 'form_submit', interactionModel: 'form_interaction' };
+  }
+  if (cat === 'checkbox') {
+    return { purpose: 'toggle_state', interactionModel: 'static_action' };
+  }
+
+  return { purpose: null, interactionModel: 'static_action' };
+}
+
 // ── Element projection ────────────────────────────────────────────────────────
 
-function toCompactElement(node) {
+function toCompactElement(node, pageHost) {
   const cat      = node.functionalCategory ?? 'unknown';
   const safeText = (node.text ?? '').trim();
+  const { purpose, interactionModel } = classifyPurpose(node, pageHost);
   // Only include non-null, non-redundant fields
   const el = {
-    id:         node.nodeId,
-    category:   cat,
-    tag:        node.tagName,
-    actionType: ACTION_TYPE[cat] ?? 'click',
-    importance: getImportance(cat),
-    locators:   buildLocators(node),
-    bbox:       node.bbox ?? null,
+    id:               node.nodeId,
+    category:         cat,
+    tag:              node.tagName,
+    actionType:       ACTION_TYPE[cat] ?? 'click',
+    importance:       getImportance(cat),
+    interactionModel,
+    locators:         buildLocators(node),
+    bbox:             node.bbox ?? null,
   };
-  if (safeText)       el.text  = safeText.slice(0, 120);
-  if (node.href)      el.href  = node.href;
-  if (node.type)      el.type  = node.type;
-  if (node.role)      el.role  = node.role;
-  if (node.group)     el.group = node.group;
+  if (purpose)        el.purpose = purpose;
+  if (safeText)       el.text    = safeText.slice(0, 120);
+  if (node.href)      el.href    = node.href;
+  if (node.type)      el.type    = node.type;
+  if (node.role)      el.role    = node.role;
+  if (node.group)     el.group   = node.group;
   return el;
 }
 
@@ -250,9 +441,6 @@ function buildCompactTriggerResults(triggerResults) {
       summary:         r.summary,
       newElementCount: qaNewElements.length,
     };
-    if (r.annotatedScreenshot ?? r.afterScreenshot) {
-      entry.screenshot = r.annotatedScreenshot ?? r.afterScreenshot;
-    }
     if (newElements.length > 0) entry.newElements = newElements;
     if (hasNav) {
       entry.navigationDetected = true;
@@ -462,9 +650,10 @@ export function buildCompactReport({
       : null;
 
   // ── Build compact data ─────────────────────────────────────────────────────
+  const pageHost        = inputIdentity?.hostname ?? null;
   const keptNodes       = allNodes.filter(isQaRelevant);
   const droppedCount    = allNodes.length - keptNodes.length;
-  const compactElements = keptNodes.map(toCompactElement);
+  const compactElements = keptNodes.map((n) => toCompactElement(n, pageHost));
   const compactRegions  = buildRegions(allNodes);
   const compactTriggers = buildCompactTriggerResults(triggerResults);
   const compactCandidates = buildCompactCandidates(queueItems);
@@ -580,6 +769,439 @@ export function buildCompactReport({
         analysisRetrySucceeded,
         liteExtractionUsed,
       },
+    },
+  };
+}
+
+// ── Scenario brief (M2) ──────────────────────────────────────────────────────
+//
+// AI 시나리오 생성기에 전달할 초경량 brief 산출물.
+//
+// 설계 원칙 (REVISED):
+//   - 탐색 단계는 더 이상 동적 인터랙션 결과를 검증하지 않는다.
+//   - brief 는 "이 페이지에서 무엇을 테스트할 가치가 있는가" 만 알려준다.
+//   - 실제 클릭/호버/토글 이후의 결과 검증은 QA 실행 단계가 수행한다.
+//
+// 새로운 핵심 출력 = `actionCandidates`
+//   각 후보는 다음을 기술한다:
+//     - 어떤 visible element 인가 (nodeId / category / text / group)
+//     - 어떤 의도의 액션인가 (purpose, e.g. global_nav, search_submit, accordion_toggle)
+//     - 어떤 모델로 처리해야 하는가 (interactionModel)
+//     - 시나리오 생성 힌트 (scenarioHints)
+//     - 기대 검증 힌트 (assertionHints)
+//     - 직접 navigational 인 경우 targetUrl
+//
+// `triggers` 필드는 더 이상 brief 에 포함되지 않는다 (탐색 단계에서 트리거 실행 안 함).
+
+const BRIEF_TOP_PER_CATEGORY  = 5;
+const BRIEF_TOP_CANDIDATES    = 8;
+const BRIEF_TOP_ACTIONS       = 40;
+const BRIEF_VERSION           = '2.1';
+
+// ── Candidate-level confidence scoring ───────────────────────────────────────
+//
+// These constants and helpers decide how trustworthy each actionCandidate is
+// for downstream scenario generation.
+//
+// High-risk purposes: misclassification here causes bad scenarios.
+// A candidate whose evidence is only a CSS class or weak text gets a low
+// score and is flagged so downstream AI does NOT auto-generate from it.
+const HIGH_RISK_PURPOSES = new Set([
+  'auth_entry', 'auth_action',
+  'scroll_to_top',
+  'search_input', 'search_submit',
+  'modal_open',
+  'carousel_next', 'carousel_prev',
+]);
+
+// Strictly anchored auth text — brand names and vague copy do NOT qualify
+const STRONG_AUTH_RE = /^(\ub85c\uadf8\uc778|\ud68c\uc6d0\uac00\uc785|\uac00\uc785\ud558\uae30|sign\s?in|log\s?in|sign\s?up|register|\ub85c\uadf8\uc544\uc6c3|sign\s?out|log\s?out)$/i;
+
+// Visible text that is clearly a scroll-to-top label
+const STRONG_SCROLL_RE = /(\ub9e8\s*\uc704|\ucd5c\uc0c1\ub2e8|\uc704\ub85c\s*\uac00|to\s*top|scroll\s*to\s*top|back\s*to\s*top|\u2191|^top$)/i;
+
+/**
+ * Score an action candidate element's confidence.
+ * Returns { score: 0..1, basis: string }
+ *
+ * Score semantics:
+ *   >= 0.85 -> strong evidence (text + href / text + category both match)
+ *   0.65-0.84 -> medium evidence (category match, reasonable text)
+ *   0.40-0.64 -> weak evidence (class-only or partial text)
+ *   < 0.40 -> very weak (purpose derived from class alone, no text)
+ */
+function scoreCandidateConfidence(el) {
+  const text    = (el.text    ?? '').trim();
+  const purpose = el.purpose  ?? '';
+  const href    = el.href     ?? '';
+  const cat     = el.category ?? '';
+  const model   = el.interactionModel ?? '';
+
+  // ── Auth: only strong if text clearly says login/signup/logout ─────────
+  if (purpose === 'auth_entry' || purpose === 'auth_action') {
+    if (STRONG_AUTH_RE.test(text))          return { score: 0.95, basis: 'strong_text_match' };
+    if (text.length > 0 && text.length < 40) return { score: 0.55, basis: 'weak_text_match' };
+    return                                         { score: 0.30, basis: 'category_only' };
+  }
+
+  // ── Scroll-to-top: strong only when text matches, not just CSS class ───
+  if (purpose === 'scroll_to_top') {
+    if (STRONG_SCROLL_RE.test(text)) return { score: 0.90, basis: 'strong_text_match' };
+    return                                  { score: 0.35, basis: 'class_only_match' };
+  }
+
+  // ── Carousel: nearly always no text — very weak without explicit label ─
+  if (purpose === 'carousel_next' || purpose === 'carousel_prev') {
+    if (text.length > 0) return { score: 0.60, basis: 'text_and_class_match' };
+    return                      { score: 0.30, basis: 'class_only_match' };
+  }
+
+  // ── Search: moderate when classified by category, weaker by id pattern ─
+  if (purpose === 'search_input' || purpose === 'search_submit') {
+    if (cat === 'search')  return { score: 0.72, basis: 'category_match' };
+    return                        { score: 0.45, basis: 'id_pattern_match' };
+  }
+
+  // ── Modal: relies on category; text improves confidence ───────────────
+  if (purpose === 'modal_open' || purpose === 'modal_close') {
+    if (text.length > 0) return { score: 0.72, basis: 'category_and_text' };
+    return                      { score: 0.50, basis: 'category_only' };
+  }
+
+  // ── Navigation with real href + short label = high confidence ─────────
+  if (
+    (purpose === 'global_nav' || purpose === 'section_nav' || purpose === 'detail_link'
+      || purpose === 'footer_navigation' || purpose === 'support_entry') &&
+    href && text.length > 0 && text.length < 60
+  ) {
+    return { score: 0.90, basis: 'href_and_text_match' };
+  }
+
+  // ── expand_more: text-pattern-based ───────────────────────────────────
+  if (purpose === 'expand_more') {
+    if (text.length > 0) return { score: 0.85, basis: 'text_pattern_match' };
+    return                      { score: 0.50, basis: 'class_match' };
+  }
+
+  // ── Download: strong if href matches, moderate if text-only ──────────
+  if (purpose === 'download_link') {
+    if (/\.(pdf|zip|hwp|xlsx?|docx?|pptx?|exe|dmg|apk)/i.test(href)) {
+      return { score: 0.92, basis: 'href_extension_match' };
+    }
+    if (text.length > 0) return { score: 0.70, basis: 'text_pattern_match' };
+    return                      { score: 0.40, basis: 'category_only' };
+  }
+
+  // ── External link: href is the signal ─────────────────────────────────
+  if (purpose === 'external_link') {
+    if (href && text.length > 0) return { score: 0.88, basis: 'href_and_text_match' };
+    return                              { score: 0.55, basis: 'href_only' };
+  }
+
+  // ── Deferred dynamic: text helps, category is the baseline ───────────
+  if (model === 'deferred_dynamic_check') {
+    if (text.length > 0) return { score: 0.72, basis: 'text_and_category_match' };
+    return                      { score: 0.45, basis: 'category_only' };
+  }
+
+  // ── Generic fallback ──────────────────────────────────────────────────
+  if (text.length > 0) return { score: 0.75, basis: 'text_and_category_match' };
+  return                      { score: 0.50, basis: 'category_only' };
+}
+
+// purpose → scenarioHints
+const SCENARIO_HINTS = {
+  global_nav:        ['header_navigation'],
+  section_nav:       ['header_navigation'],
+  footer_navigation: ['footer_navigation'],
+  support_entry:     ['support_navigation'],
+  auth_entry:        ['auth_entry_flow'],
+  auth_action:       ['auth_entry_flow'],
+  search_input:      ['search_flow'],
+  search_submit:     ['search_flow'],
+  detail_link:       ['content_discovery'],
+  expand_more:       ['content_discovery'],
+  download_link:     ['content_discovery'],
+  external_link:     ['external_navigation'],
+  primary_cta:       ['hero_banner_interaction'],
+  secondary_cta:     ['cta_interaction'],
+  tab_switch:        ['interaction_state_change'],
+  accordion_toggle:  ['interaction_state_change'],
+  dropdown_toggle:   ['interaction_state_change'],
+  modal_open:        ['interaction_state_change'],
+  modal_close:       ['interaction_state_change'],
+  carousel_next:     ['interaction_state_change'],
+  carousel_prev:     ['interaction_state_change'],
+  pagination_next:   ['pagination_navigation'],
+  pagination_prev:   ['pagination_navigation'],
+  scroll_to_top:     ['scroll_navigation'],
+  form_submit:       ['form_flow'],
+  toggle_state:      ['form_flow'],
+};
+
+// purpose → assertionHints (what QA execution should later verify)
+const ASSERTION_HINTS = {
+  global_nav:        ['url_changed', 'page_title_changed'],
+  section_nav:       ['url_changed', 'page_title_changed'],
+  footer_navigation: ['url_changed'],
+  support_entry:     ['url_changed', 'page_title_changed'],
+  auth_entry:        ['auth_redirected', 'url_changed'],
+  auth_action:       ['auth_redirected'],
+  search_input:      [],
+  search_submit:     ['url_changed', 'visible_content_changed'],
+  detail_link:       ['url_changed'],
+  expand_more:       ['visible_content_changed'],
+  download_link:     ['download_started'],
+  external_link:     ['url_changed'],
+  primary_cta:       ['visible_content_changed'],
+  secondary_cta:     ['visible_content_changed'],
+  tab_switch:        ['tab_content_changed'],
+  accordion_toggle:  ['region_expanded'],
+  dropdown_toggle:   ['dropdown_opened'],
+  modal_open:        ['modal_opened'],
+  modal_close:       ['modal_closed'],
+  carousel_next:     ['slide_index_changed'],
+  carousel_prev:     ['slide_index_changed'],
+  pagination_next:   ['url_changed', 'visible_content_changed'],
+  pagination_prev:   ['url_changed', 'visible_content_changed'],
+  scroll_to_top:     ['scroll_position_changed'],
+  form_submit:       ['url_changed', 'visible_content_changed'],
+  toggle_state:      ['form_state_changed'],
+};
+
+// Categories that represent assertion targets only (not actions). Headings.
+const ASSERTION_ONLY_CATEGORIES = new Set(['heading']);
+
+// Priority weights for action ordering
+const PURPOSE_PRIORITY = {
+  auth_entry: 10, search_submit: 9, search_input: 9, primary_cta: 9,
+  global_nav: 8, modal_open: 8, tab_switch: 7, accordion_toggle: 7,
+  pagination_next: 7, expand_more: 6, dropdown_toggle: 6, detail_link: 6,
+  carousel_next: 5, carousel_prev: 5, secondary_cta: 5,
+  support_entry: 5, footer_navigation: 4, external_link: 4,
+  scroll_to_top: 2, modal_close: 2, pagination_prev: 4, download_link: 5,
+  auth_action: 6, form_submit: 8, toggle_state: 5,
+};
+
+const IMPORTANCE_WEIGHT = { high: 3, medium: 2, low: 1 };
+
+function priorityOf(el) {
+  return (PURPOSE_PRIORITY[el.purpose] ?? 0) + (IMPORTANCE_WEIGHT[el.importance] ?? 0);
+}
+
+/**
+ * Project a compact element into an actionCandidate suitable for AI scenario
+ * generation. Skips elements that have no meaningful purpose (purely
+ * structural or assertion-only).
+ *
+ * @param {object} el - compact element from toCompactElement
+ * @returns {object|null}
+ */
+function toActionCandidate(el) {
+  if (!el || !el.purpose) return null;
+  if (ASSERTION_ONLY_CATEGORIES.has(el.category)) return null;
+
+  const { score, basis } = scoreCandidateConfidence(el);
+  const isHighRisk           = HIGH_RISK_PURPOSES.has(el.purpose);
+  const autoScenarioEligible = score >= 0.65;
+  const reviewNeeded         = isHighRisk && score < 0.65;
+  const exclusionReason      =
+    !autoScenarioEligible
+      ? (score < 0.40
+          ? 'very_low_confidence_no_text_or_class_only'
+          : (isHighRisk
+              ? `weak_evidence_for_high_risk_purpose:${el.purpose}`
+              : 'below_threshold_for_auto_generation'))
+      : undefined;
+
+  const candidate = {
+    nodeId:               el.id,
+    category:             el.category,
+    purpose:              el.purpose,
+    importance:           el.importance ?? 'low',
+    interactionModel:     el.interactionModel ?? 'static_action',
+    scenarioHints:        SCENARIO_HINTS[el.purpose] ?? [],
+    assertionHints:       ASSERTION_HINTS[el.purpose] ?? [],
+    // ── confidence signals (Part 3-4 of brief gating) ──
+    candidateConfidence:  Math.round(score * 100) / 100,
+    confidenceBasis:      basis,
+    autoScenarioEligible,
+  };
+  if (el.text)                                 candidate.text      = el.text;
+  if (el.group)                                candidate.group     = el.group;
+  if (el.href && /^https?:|^\//.test(el.href)) candidate.targetUrl = el.href;
+  if (reviewNeeded)      candidate.reviewNeeded     = true;
+  if (exclusionReason)   candidate.exclusionReason  = exclusionReason;
+  return candidate;
+}
+
+/**
+ * Build assertion-target list (h1/h2/h3 etc.) for QA scenarios.
+ */
+function toAssertionTarget(el) {
+  if (!el || !ASSERTION_ONLY_CATEGORIES.has(el.category)) return null;
+  if (!el.text) return null;
+  return {
+    nodeId:     el.id,
+    category:   el.category,
+    tag:        el.tag,
+    text:       el.text,
+    importance: el.importance ?? 'low',
+  };
+}
+
+/**
+ * Build a minimal scenario-brief.json suitable for direct AI consumption.
+ * Pure function over an already-built compact report.
+ *
+ * @param {object} compactReport — output of buildCompactReport
+ * @returns {object} brief
+ */
+export function buildScenarioBrief(compactReport) {
+  const elements = Array.isArray(compactReport.elements) ? compactReport.elements : [];
+
+  // ── Legacy `elements` field (kept for backward compatibility) ───────────
+  // 카테고리별 대표 N개. 새로운 소비자는 actionCandidates / assertionTargets 를
+  // 사용하면 된다.
+  const byCategory = new Map();
+  for (const el of elements) {
+    const cat = el.category ?? 'unknown';
+    if (!byCategory.has(cat)) byCategory.set(cat, []);
+    byCategory.get(cat).push(el);
+  }
+  const briefElements = [];
+  for (const [cat, group] of byCategory) {
+    group.sort((a, b) => (IMPORTANCE_WEIGHT[b.importance] ?? 0) - (IMPORTANCE_WEIGHT[a.importance] ?? 0));
+    for (const el of group.slice(0, BRIEF_TOP_PER_CATEGORY)) {
+      const entry = {
+        nodeId:     el.id         ?? null,
+        category:   cat,
+        importance: el.importance ?? null,
+      };
+      if (el.text)    entry.text    = el.text;
+      if (el.purpose) entry.purpose = el.purpose;
+      briefElements.push(entry);
+    }
+  }
+
+  // ── NEW: actionCandidates ────────────────────────────────────────────────
+  // 의미 있는 인터랙션 후보만 추출. 동적 검증은 하지 않으며 분류만 한다.
+  const actionCandidates = elements
+    .map(toActionCandidate)
+    .filter(Boolean)
+    .sort((a, b) => priorityOf(b) - priorityOf(a))
+    .slice(0, BRIEF_TOP_ACTIONS);
+
+  // ── NEW: assertionTargets ────────────────────────────────────────────────
+  const assertionTargets = elements
+    .map(toAssertionTarget)
+    .filter(Boolean)
+    .sort((a, b) => (IMPORTANCE_WEIGHT[b.importance] ?? 0) - (IMPORTANCE_WEIGHT[a.importance] ?? 0))
+    .slice(0, 15);
+
+  // ── Counts by interactionModel (useful for AI to size the QA plan) ──────
+  const interactionBreakdown = {};
+  for (const c of actionCandidates) {
+    interactionBreakdown[c.interactionModel] = (interactionBreakdown[c.interactionModel] ?? 0) + 1;
+  }
+  const deferredDynamicCount = interactionBreakdown.deferred_dynamic_check ?? 0;
+
+  // ── nextCandidates: enriched with source element info when possible ─────
+  // brief candidates use the raw queue items via buildCompactCandidates; map
+  // them back to the originating action candidate by URL when we can.
+  const candidates = Array.isArray(compactReport.nextCandidates) ? compactReport.nextCandidates : [];
+
+  // Build href → action candidate map for source lookup
+  const hrefToAction = new Map();
+  for (const c of actionCandidates) {
+    if (c.targetUrl && !hrefToAction.has(c.targetUrl)) hrefToAction.set(c.targetUrl, c);
+  }
+
+  const briefCandidates = candidates.slice(0, BRIEF_TOP_CANDIDATES).map(c => {
+    const targetUrl = c.targetUrl ?? c.url ?? null;
+    const src       = targetUrl ? hrefToAction.get(targetUrl) : null;
+    const entry = {
+      targetUrl,
+      reason:        c.reason ?? null,
+      candidateType: c.authRequired ? 'auth_required' : 'static_navigation',
+      priority:      src ? priorityOf(src) : 0,
+    };
+    if (src) {
+      entry.sourceNodeId   = src.nodeId;
+      entry.sourceCategory = src.category;
+      entry.sourcePurpose  = src.purpose;
+      if (src.text) entry.sourceText = src.text;
+    }
+    return entry;
+  }).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+
+  const intro = compactReport.pageReadiness?.introOverlay ?? null;
+
+  // ── Candidate eligibility summary ────────────────────────────────────────────
+  const directCandidateCount = actionCandidates.filter((c) => c.autoScenarioEligible).length;
+  const recheckCandidateCount = actionCandidates.filter((c) => !c.autoScenarioEligible).length;
+
+  return {
+    briefVersion: BRIEF_VERSION,
+    jobId:        compactReport.jobId,
+    page: {
+      url:            compactReport.page?.finalUrl ?? null,
+      title:          compactReport.page?.title    ?? null,
+      hostname:       compactReport.page?.hostname ?? null,
+      normalizedPath: compactReport.page?.normalizedPath ?? null,
+    },
+    pageReadiness: {
+      requiresWaitBeforeAssertions: !!compactReport.pageReadiness?.requiresWaitBeforeAssertions,
+      introPresent:                 intro?.present === true,
+      recommendedWaitMs:            intro?.recommendedWaitMs ?? null,
+    },
+
+    // ── NEW primary outputs ────────────────────────────────────────────────
+    actionCandidates,
+    assertionTargets,
+
+    // ── Legacy elements list (kept for backward compatibility) ────────────
+    elements: briefElements,
+
+    // ── Next-page candidates (enriched with source info) ──────────────────
+    nextCandidates: briefCandidates,
+
+    // ── Handoff policy: how to use this brief alongside site-summary.json ────
+    // ALWAYS apply site-summary.json gating BEFORE expanding this brief.
+    // Brief alone is the expansion layer — summary is the planning layer.
+    //
+    // Two-stage generation:
+    //   Stage A (planning): read site-summary.json to decide which patterns
+    //     are allowed for direct generation (directGenerationAllowed=true).
+    //   Stage B (expansion): load this brief only after a pattern/page has
+    //     been selected. Use actionCandidates WHERE autoScenarioEligible=true.
+    //     Candidates where autoScenarioEligible=false must be rechecked or
+    //     skipped.
+    handoffPolicy: {
+      summaryFirstRequired:                 true,
+      directScenarioFromBriefAlone:         false,
+      autoEligibleCandidateCount:           directCandidateCount,
+      recheckRequiredCandidateCount:        recheckCandidateCount,
+      note: 'Apply site-summary.json directGenerationAllowed / requiresPageBriefRecheck before consuming this brief. Filter actionCandidates to autoScenarioEligible=true for direct use. Candidates with autoScenarioEligible=false require manual review or summary-level recheck first.',
+    },
+
+    // ── Exploration policy ────────────────────────────────────────────────
+    // Exploration phase NEVER executes triggers. Any element classified as
+    // `interactionModel: deferred_dynamic_check` must be validated by the
+    // QA executor — its assertionHints describe what to look for.
+    explorationPolicy: {
+      dynamicExpansionDuringCrawl: false,
+      deferredDynamicCheckCount:   deferredDynamicCount,
+      note: 'Exploration is candidate-discovery only. Dynamic verification (accordions, tabs, modals, dropdowns, carousels) is deferred to the QA execution phase.',
+    },
+
+    counts: {
+      totalElements:         elements.length,
+      briefElements:         briefElements.length,
+      actionCandidates:      actionCandidates.length,
+      assertionTargets:      assertionTargets.length,
+      nextCandidates:        candidates.length,
+      interactionBreakdown,
     },
   };
 }

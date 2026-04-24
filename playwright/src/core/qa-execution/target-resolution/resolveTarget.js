@@ -1,5 +1,6 @@
 import { resolveAnalysisRef }   from './resolveAnalysisRef.js';
 import { resolveLocatorFallback } from './resolveLocatorFallback.js';
+import { resolveInFrames }       from './resolveInFrames.js';
 
 const FAILED_RESULT = {
   method:               'failed',
@@ -54,6 +55,14 @@ export async function resolveTarget(page, step, elementMap) {
   // ── 3. If preferred was locatorFallback but nothing found, try analysisRef ──
   if (preferred === 'locatorFallback' && nodeId && elementMap) {
     const hit = await resolveAnalysisRef(page, nodeId, elementMap);
+    if (hit) return hit;
+  }
+
+  // ── 4. iframe fallback (L1) ─────────────────────────────────────────────
+  // 같은 오리진 iframe 안에 있는 요소는 main page locator 로는 잡히지 않는다.
+  // 모든 시도가 실패한 후 최후의 수단으로 frame 들에서 동일한 fallback 을 시도.
+  if (fallback) {
+    const hit = await resolveInFrames(page, fallback, nodeId);
     if (hit) return hit;
   }
 

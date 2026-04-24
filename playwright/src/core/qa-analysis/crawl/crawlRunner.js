@@ -56,6 +56,7 @@ import { jobOutputDir, toRelPath }       from '../utils.js';
 import { attemptGenericLogin }           from './authFlow.js';
 import { runPreAuthBootstrap }           from './authBootstrap.js';
 import { writeCrawlGraphArtifacts }      from './graphVisualizer.js';
+import { buildSiteSummary }              from './siteSummary.js';
 import { processWithConcurrency }        from '../../shared/concurrencyPool.js';
 
 // ── Defaults ──────────────────────────────────────────────────────────────────
@@ -68,10 +69,6 @@ const CRAWL_DEFAULTS = {
   maxDepth:                   parseInt(process.env.MAX_DEPTH                      || '5',  10),
   // Concurrency within one BFS frontier level (pages analyzed in parallel)
   maxParallelPages:           parseInt(process.env.MAX_PARALLEL_PAGES             || '3',  10),
-  // Concurrent trigger workers forwarded to runAnalysis → runTriggersParallel
-  // Falls back to MAX_PARALLEL_WORKERS for backward compatibility
-  maxParallelTriggers:        parseInt(
-    process.env.MAX_PARALLEL_TRIGGERS ?? process.env.MAX_PARALLEL_WORKERS ?? '4', 10),
   // Concurrent HTTP preflight checks forwarded to runAnalysis phase3
   maxParallelPreflightChecks: parseInt(process.env.MAX_PARALLEL_PREFLIGHT_CHECKS  || '8',  10),
 };
@@ -95,7 +92,6 @@ const _processFrontierLevel = processWithConcurrency;
  *     maxPages?:            number,
  *     maxDepth?:            number,
  *     maxParallelPages?:    number,
- *     maxParallelTriggers?: number,
  *   },
  *   credentials:  { username: string, password: string }|null,
  *   authHints?:   {
@@ -130,7 +126,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   console.log(`[crawl] startUrl         : ${startUrl}`);
   console.log(`[crawl] rootHost         : ${rootHost}`);
   console.log(`[crawl] maxPages         : ${opts.maxPages}  maxDepth: ${opts.maxDepth}  parallelPages: ${opts.maxParallelPages}`);
-  console.log(`[crawl] parallelTriggers : ${opts.maxParallelTriggers}  parallelPreflight: ${opts.maxParallelPreflightChecks}`);
+  console.log(`[crawl] parallelPreflight: ${opts.maxParallelPreflightChecks}`);
   console.log(`[crawl] auth             : ${credentials ? 'credentials provided' : 'unauthenticated'}`);
   console.log('[crawl] ═════════════════════════════════════════════════\n');
 
@@ -325,7 +321,6 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               sharedGraph:               graph,
               pageOutDir:                item.pageDir,
               storageStatePath:          sessionStorageStatePath,
-              maxParallelTriggers:       opts.maxParallelTriggers,
               maxParallelPreflightChecks: opts.maxParallelPreflightChecks,
             });
             return {
@@ -594,6 +589,27 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     );
   } catch (vizErr) {
     console.error('[crawl] graph visualization failed (non-fatal):', vizErr.message);
+  }
+
+  // ── Site-level QA scenario summary (lightweight planning input for AI) ──
+  // Synthesizes per-page scenario-brief.json files into one compact
+  // site-summary.json. NOT a merge of all briefs — pattern-level only.
+  try {
+    const summary = await buildSiteSummary({ jobDir: crawlOutDir, finalReport });
+    finalReport.siteSummary = {
+      path:                toRelPath('outputs', jobId, 'site-summary.json'),
+      patternCount:        summary.functionalPatterns.length,
+      pageGroupCount:      summary.pageGroups.length,
+      deferredDynamicTotal: summary.explorationPolicy.deferredDynamicTotal,
+    };
+    await fsp.writeFile(
+      path.join(crawlOutDir, 'final-report.json'),
+      JSON.stringify(finalReport, null, 2),
+      'utf8',
+    );
+    console.log(`[crawl] site-summary.json written (${summary.functionalPatterns.length} patterns, ${summary.pageGroups.length} page groups)`);
+  } catch (sumErr) {
+    console.error('[crawl] site-summary build failed (non-fatal):', sumErr.message);
   }
 
   console.log('\n[crawl] ══ COMPLETE ════════════════════════════════════════');

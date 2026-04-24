@@ -1306,7 +1306,7 @@ export async function writeCrawlGraphArtifacts({ graph, finalReport, originalUrl
 
   console.log(`[visualizer] crawl-graph.json  (${graphData.nodes.length} nodes, ${graphData.edges.length} edges)`);
   console.log(`[visualizer] crawl-graph.mmd   (Mermaid flowchart)`);
-  console.log(`[visualizer] crawl-graph.html  (interactive 3D force-graph)`);
+  console.log(`[visualizer] crawl-graph.html  (D3 v7 2D force layout — zoom/pan/drag, boilerplate dimmed)`);
 
   // outDir 의 절대 경로에서 프로젝트 루트(= outputs 의 부모) 기준 상대 경로를 추출합니다.
   // outputs/ 가 포함된 위치부터 잘라 쓰면 경로 하드코딩 없이 어디에 저장돼도 올바른

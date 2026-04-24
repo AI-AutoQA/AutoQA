@@ -35,10 +35,19 @@ export async function executeClickStep(page, step, state, _elementMap, _policy, 
 
   await autoCapturePre(locator, nodeId, state, timeout);
 
+  // ── 새 탭/팝업 감지: 클릭 전 병렬 등록 ───────────────────────────────
+  // target="_blank" 링크나 window.open() 으로 새 탭이 열릴 수 있다.
+  // 클릭 전에 promise 를 등록하고 짧게 대기해서, 새 탭이 떴다면 캡처한다.
+  // 새 탭은 닫고 URL 만 로그로 남긴다 (현재 시나리오 흐름은 원래 페이지에서 계속).
+  const context = page.context();
+  const popupPromise = context.waitForEvent('page', { timeout: 1500 }).catch(() => null);
+
   try {
     await locator.click({ timeout });
     await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
-    return { status: 'passed', logs: [] };
+
+    const popupLogs = await _handlePopupIfAny(popupPromise);
+    return { status: 'passed', logs: popupLogs };
   } catch (e) {
     const rawMsg = e?.message ?? String(e);
 
@@ -50,9 +59,10 @@ export async function executeClickStep(page, step, state, _elementMap, _policy, 
         try {
           await locator.click({ timeout });
           await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+          const popupLogs = await _handlePopupIfAny(popupPromise);
           return {
             status: 'passed',
-            logs:   [`[overlay] 팝업 닫은 후 재시도 성공 (방법: ${method})`],
+            logs:   [`[overlay] 팝업 닫은 후 재시도 성공 (방법: ${method})`, ...popupLogs],
           };
         } catch (e2) {
           // 재시도도 실패 → 원래 오버레이 오류로 반환
@@ -88,4 +98,22 @@ function noLocator(type) {
 function fromError(e) {
   const { code, message } = normalizePlaywrightError(e);
   return { status: 'failed', errorCode: code, error: message, logs: [message] };
+}
+
+/**
+ * 클릭으로 새 탭이 열렸는지 확인하고, 열렸다면 URL 만 기록 후 닫는다.
+ * 시나리오 흐름은 원래 페이지를 유지한다.
+ */
+async function _handlePopupIfAny(popupPromise) {
+  const popup = await popupPromise;
+  if (!popup) return [];
+  try {
+    await popup.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => {});
+    const popupUrl = popup.url();
+    await popup.close().catch(() => {});
+    return [`[popup] 새 탭 감지 → URL: ${popupUrl} (자동 닫음)`];
+  } catch {
+    try { await popup.close(); } catch { /* ignore */ }
+    return ['[popup] 새 탭 감지 (URL 확인 실패, 자동 닫음)'];
+  }
 }

@@ -13,9 +13,6 @@ import path from 'path';
 
 import { launchBrowser, createFreshContext, navigateTo } from './browser.js';
 
-import { MUTATION_TRACKER_SCRIPT,
-         installMutationTracker,
-         resetMutations }                                from './phase1/mutationTracker.js';
 import { stabilizePage }                                 from './phase1/pageStabilizer.js';
 import { detectIntroOverlayForAnalysis,
          dismissIntroOverlayForAnalysis }                from './phase1/introOverlayDetector.js';
@@ -26,9 +23,6 @@ import { extractStaticNodes,
          getPageMeta,
          getPageLinks,
          extractStaticNodesLite }                        from './phase1/staticAnalysis.js';
-import { findTriggerCandidates, assignProbeTiers, groupAndSampleCandidates } from './phase1/triggerDiscovery.js';
-import { runTriggersParallel }                           from './phase1/parallelTriggerRunner.js';
-import { detectAutoDynamicRegions }                      from './phase1/autoDynamicDetector.js';
 import { installNavigationDefense,
          lockNavigationDefense,
          getDefenseState,
@@ -37,7 +31,7 @@ import { installNavigationDefense,
 import { computePhase1Quality,
          buildHumanReadableNotes,
          selectAnnotationNodes }                         from './phase1/analysisQuality.js';
-import { buildCompactReport }                            from './phase1/compactOutput.js';
+import { buildCompactReport, buildScenarioBrief }                            from './phase1/compactOutput.js';
 
 import { annotateScreenshot }                            from './annotate.js';
 import { classifyNodes, buildLegend }                    from './functionalClassifier.js';
@@ -62,18 +56,9 @@ import { findNode, upsertNode, upsertEdge,
 import { request as playwrightRequest }                  from 'playwright';
 
 const CONFIG = {
-  MAX_TRIGGERS:                   parseInt(process.env.MAX_TRIGGERS        || '10',  10),
   ANNOTATION_LIMIT:               parseInt(process.env.ANNOTATION_LIMIT    || '400', 10),
   MAX_URLS:                       parseInt(process.env.MAX_URLS            || '50',  10),
   MAX_REACHABILITY_CHECKS:        parseInt(process.env.MAX_CHECKS          || '20',  10),
-  MAX_PARALLEL_TRIGGER_WORKERS:   parseInt(process.env.MAX_PARALLEL_WORKERS || '4',   10),
-  // 'changedRegion' (default) clips the trigger screenshot to the mutated area only
-  TRIGGER_SCREENSHOT_MODE:        process.env.TRIGGER_SCREENSHOT_MODE      || 'changedRegion',
-  DETECT_AUTO_DYNAMIC:            process.env.DETECT_AUTO_DYNAMIC          !== 'false',
-  AUTO_DYNAMIC_OBSERVATION_MS:    parseInt(process.env.AUTO_DYNAMIC_OBSERVATION_MS  || '3000', 10),
-  AUTO_DYNAMIC_OVERLAP_THRESHOLD: parseFloat(process.env.AUTO_DYNAMIC_OVERLAP_THRESHOLD || '0.3'),
-  // Pauses CSS animations during trigger execution to reduce mutation noise
-  FREEZE_CSS_DURING_TRIGGERS:     process.env.FREEZE_CSS_TRIGGERS          === 'true',
   AUTH_DETECTION_ENABLED:         process.env.AUTH_DETECTION_ENABLED       !== 'false',
   AUTH_SCORE_THRESHOLD:           parseInt(process.env.AUTH_SCORE_THRESHOLD || '5', 10),
   AUTH_MAYBE_THRESHOLD:           parseInt(process.env.AUTH_MAYBE_THRESHOLD || '3', 10),
@@ -96,12 +81,6 @@ const CONFIG = {
     debugFilter:                              process.env.DEBUG_LABEL_FILTER     === 'true',
   },
   MAX_PARALLEL_PREFLIGHT_CHECKS:  parseInt(process.env.MAX_PARALLEL_PREFLIGHT_CHECKS || '8', 10),
-  // Trigger grouping: candidates are de-duped by structural signature before execution
-  MAX_TRIGGER_GROUPS_PER_PAGE:    parseInt(process.env.MAX_TRIGGER_GROUPS  || '12', 10),
-  MAX_TRIGGER_REPS_PER_GROUP:     parseInt(process.env.MAX_TRIGGER_REPS    || '3',  10),
-  // 'on_delta' (default) only screenshots triggers that produce meaningful DOM changes
-  TRIGGER_SCREENSHOT_POLICY:      process.env.TRIGGER_SCREENSHOT_POLICY    || 'on_delta',
-  TRIGGER_MIN_DELTA_SCORE:        parseInt(process.env.TRIGGER_MIN_DELTA   || '1',  10),
   // addInitScript-based nav defense — patches pushState/location.assign/etc. to
   // block SPA navigation after the analysis lock is activated
   NAV_DEFENSE_ENABLED:            process.env.NAV_DEFENSE_ENABLED          !== 'false',
@@ -146,20 +125,15 @@ export async function runAnalysis({
   pageOutDir       = null,
   storageStatePath = null,
   // ── Async worker count overrides (null → fall back to CONFIG / env defaults) ─
-  // maxParallelTriggers:       concurrent trigger workers for this page
   // maxParallelPreflightChecks: concurrent preflight HTTP checks for this page
-  maxParallelTriggers       = null,
   maxParallelPreflightChecks = null,
 }) {
   // Resolve effective worker counts: request-level override > env default
-  const effectiveMaxTriggerWorkers  = maxParallelTriggers       ?? CONFIG.MAX_PARALLEL_TRIGGER_WORKERS;
   const effectiveMaxPreflightChecks = maxParallelPreflightChecks ?? CONFIG.MAX_PARALLEL_PREFLIGHT_CHECKS;
   const outDir        = pageOutDir ?? jobOutputDir(jobId);
-  const trigResultDir = path.join(outDir, 'trigger-results');
   const startedAt     = new Date().toISOString();
 
-  await fs.mkdir(outDir,        { recursive: true });
-  await fs.mkdir(trigResultDir, { recursive: true });
+  await fs.mkdir(outDir, { recursive: true });
 
   const rootHost    = new URL(originalUrl).hostname;
   const requestHost = new URL(requestUrl).hostname;
@@ -294,13 +268,11 @@ export async function runAnalysis({
     let postAuthDomProbeResult    = null;
 
     const baseCtx  = await createFreshContext(browser, { storageState: storageStatePath });
-    await baseCtx.addInitScript(MUTATION_TRACKER_SCRIPT);
     // Nav defense starts in ALLOW mode — SPA can redirect freely during initial load
     if (navDefenseEnabled) await installNavigationDefense(baseCtx);
 
     const basePage = await baseCtx.newPage();
     await navigateTo(basePage, requestUrl);
-    await installMutationTracker(basePage);
 
     if (postAuthMode) {
       console.log('[post-auth] storageState active — waiting for URL to stabilize before analysis …');
@@ -332,9 +304,6 @@ export async function runAnalysis({
           analysisContextReused = true;
           finalEffectiveAnalysisUrl = basePage.url();
           console.log(`[post-auth] re-entry complete — final URL: ${finalEffectiveAnalysisUrl}`);
-          await installMutationTracker(basePage).catch((err) => {
-            console.log(`[post-auth] mutation tracker re-install failed (${err.message})`);
-          });
         } catch (reentryErr) {
           console.log(`[post-auth] second-pass re-entry failed (${reentryErr.message}) — continuing with current page`);
         }
@@ -391,9 +360,6 @@ export async function runAnalysis({
         } catch (navErr) {
           console.log(`[render-readiness] re-navigate failed (${navErr.message}) — continuing`);
         }
-        await installMutationTracker(basePage).catch((err) => {
-          console.log(`[render-readiness] tracker re-install failed (${err.message})`);
-        });
         console.log(`[render-readiness] stable context at: ${basePage.url()}`);
       } else {
         console.log('[render-readiness] skipping re-navigate (post-auth second-pass already performed)');
@@ -449,11 +415,9 @@ export async function runAnalysis({
           `[intro-overlay] dismiss 완료 — action=${dismissResult.action}` +
           ` waited=${dismissResult.waitedMs}ms hidden=${dismissResult.hidden}`
         );
-        // 인트로 제거 직후 하이드레이션이 끝날 시간을 주고 mutation tracker 도
-        // 리셋해서 수화로 인한 움직임이 trigger 탐색 noise 로 잘리지 않도록 한다.
+        // 인트로 제거 직후 하이드레이션이 끝날 시간을 준다.
         await basePage.waitForTimeout(800).catch(() => {});
         await basePage.waitForLoadState('networkidle', { timeout: 3_000 }).catch(() => {});
-        await resetMutations(basePage).catch(() => {});
       } else {
         console.log('[intro-overlay] 감지되지 않음');
       }
@@ -472,12 +436,6 @@ export async function runAnalysis({
       await writeJson(path.join(outDir, 'frame-summary.json'), frameSummary);
     }
     console.log(`[frames] ${frameSummary.totalFrameCount} frame(s) (${frameSummary.crossOriginCount} cross-origin, ${frameSummary.sameOriginCount} same-origin)`);
-
-    // Reset mutation baseline after stabilization (exclude stabilizer noise from auto-dynamic window)
-    await resetMutations(basePage).catch(async (err) => {
-      console.log(`[phase1] resetMutations failed (${err.message}) — re-installing tracker`);
-      await installMutationTracker(basePage).catch(() => {});
-    });
 
     const baselinePng = path.join(outDir, 'baseline.png');
 
@@ -661,14 +619,12 @@ export async function runAnalysis({
       let retryCtx = null;
       try {
         retryCtx = await createFreshContext(browser, { storageState: storageStatePath });
-        await retryCtx.addInitScript(MUTATION_TRACKER_SCRIPT);
         if (navDefenseEnabled) {
           await installNavigationDefense(retryCtx);
         }
 
         const retryPage = await retryCtx.newPage();
         await navigateTo(retryPage, retryUrl);
-        await installMutationTracker(retryPage).catch(() => {});
 
         // Wait for URL to settle with a stricter quiet window
         const retryStability = await waitForPostAuthStability(retryPage, {
@@ -907,131 +863,18 @@ export async function runAnalysis({
       console.log(`[phase1] visibility-debug.json saved — ${visibilityMismatches.length} mismatch(es)`);
     }
 
-    console.log('[phase1] discovering trigger candidates …');
-
-    // ── AUTO-DYNAMIC DETECTION: observe passive mutations before candidate scan ───
-    // The observation window (default 3 s) runs on the already-open basePage.
-    // No user interaction happens during this window.  The mutation tracker
-    // records any DOM changes caused purely by time-driven page logic.
-    // Detected regions are excluded from trigger candidates and from trigger
-    // result newNodes so banner/carousel noise is suppressed throughout Phase 1.
-    console.log(`[phase1] observing for auto-dynamic regions (${CONFIG.AUTO_DYNAMIC_OBSERVATION_MS}ms) …`);
-    const autoDynamicRegions = await detectAutoDynamicRegions(basePage, {
-      observationMs: CONFIG.AUTO_DYNAMIC_OBSERVATION_MS,
-      enabled:       CONFIG.DETECT_AUTO_DYNAMIC,
-    });
-
-    const allCandidates = await findTriggerCandidates(
-      basePage, autoDynamicRegions, CONFIG.AUTO_DYNAMIC_OVERLAP_THRESHOLD);
-
-    // ── Tiered probe assignment + representative sampling ──────────────────────
-    // 1. Assign probe tier (deep / standard / lightweight) based on priority score
-    // 2. Group by structural signature; sample up to MAX_TRIGGER_REPS_PER_GROUP
-    //    representatives per group (auth-sensitive candidates are never dropped)
-    // 3. Apply absolute ceiling MAX_TRIGGERS after sampling
-    //
-    // This avoids running 30+ identical nav-bar buttons or repeated card buttons
-    // that all produce the same navigation-away result and waste 5–20 s each.
-    assignProbeTiers(allCandidates);
-    const sampledCandidates = groupAndSampleCandidates(allCandidates, {
-      maxGroups:   CONFIG.MAX_TRIGGER_GROUPS_PER_PAGE,
-      maxPerGroup: CONFIG.MAX_TRIGGER_REPS_PER_GROUP,
-    });
-    const candidates = sampledCandidates.slice(0, CONFIG.MAX_TRIGGERS);
-    const droppedByGroupSampling = allCandidates.length - sampledCandidates.length;
-
-    // Write auto-dynamic-regions.json (after findTriggerCandidates so
-    // excludedTriggerCount values are fully populated).
-    if (CONFIG.OUTPUT_MODE !== 'compact') {
-      await writeJson(path.join(outDir, 'auto-dynamic-regions.json'), {
-        detectionEnabled:  CONFIG.DETECT_AUTO_DYNAMIC,
-        observationMs:     CONFIG.AUTO_DYNAMIC_OBSERVATION_MS,
-        overlapThreshold:  CONFIG.AUTO_DYNAMIC_OVERLAP_THRESHOLD,
-        regionCount:       autoDynamicRegions.length,
-        regions:           autoDynamicRegions,
-      });
-    }
-    if (autoDynamicRegions.length) {
-      console.log(`[phase1] ${autoDynamicRegions.length} auto-dynamic region(s) excluded from trigger exploration`);
-    }
-    console.log(
-      `[phase1] ${allCandidates.length} raw candidates` +
-      ` | −${droppedByGroupSampling} group-sampled` +
-      ` | ${candidates.length} selected for exploration`
-    );
-    // trigger-candidates.json: written only in debug mode
-    if (CONFIG.OUTPUT_MODE !== 'compact') {
-      await writeJson(path.join(outDir, 'trigger-candidates.json'), allCandidates);
-    }
+    // ── Trigger exploration: DISABLED ─────────────────────────────────────────
+    // Per requirements, baseline analysis must proceed directly to the final
+    // report. No trigger candidates are discovered or executed; downstream
+    // counters and report fields use empty stubs.
     await baseCtx.close();
 
-    console.log(`[phase1] running trigger exploration … (workers=${effectiveMaxTriggerWorkers} mode=${CONFIG.TRIGGER_SCREENSHOT_MODE} screenshotPolicy=${CONFIG.TRIGGER_SCREENSHOT_POLICY})`);
-    const { results: triggerResults, metrics: triggerMetrics } = await runTriggersParallel(
-      browser, requestUrl, candidates, outDir, {
-        maxWorkers:                      effectiveMaxTriggerWorkers,
-        screenshotMode:                  CONFIG.TRIGGER_SCREENSHOT_MODE,
-        screenshotPolicy:                CONFIG.TRIGGER_SCREENSHOT_POLICY,
-        triggerMinDeltaScore:            CONFIG.TRIGGER_MIN_DELTA_SCORE,
-        fallbackToFullPageOnClipFailure: true,
-        autoDynamicRegions,
-        autoDynamicOverlapThreshold:     CONFIG.AUTO_DYNAMIC_OVERLAP_THRESHOLD,
-        freezeCss:                       CONFIG.FREEZE_CSS_DURING_TRIGGERS,
-        authDetectionEnabled:            CONFIG.AUTH_DETECTION_ENABLED,
-        authScoreThreshold:              CONFIG.AUTH_SCORE_THRESHOLD,
-        authMaybeThreshold:              CONFIG.AUTH_MAYBE_THRESHOLD,
-        storageStatePath,
-        skipDiffDebug:                   CONFIG.OUTPUT_MODE === 'compact',
-      });
-
-    // Write per-trigger JSON artifacts only when the trigger produced an annotated screenshot.
-    // Only fields relevant to the annotated output are kept — internal scoring, raw mutation
-    // arrays, and intermediate node lists are stripped to keep the file lean.
-    const compactTriggerNode = (n) => ({
-      nodeId:                  n.nodeId,
-      tagName:                 n.tagName,
-      ...(n.id                 ? { id: n.id }         : {}),
-      ...(n.classList?.length  ? { classList: n.classList } : {}),
-      ...(n.text               ? { text: n.text }     : {}),
-      ...(n.role               ? { role: n.role }     : {}),
-      ...(n.type               ? { type: n.type }     : {}),
-      ...(n.href               ? { href: n.href }     : {}),
-      selectorHint:            n.selectorHint,
-      group:                   n.group   ?? null,
-      bbox:                    n.bbox,
-      functionalCategory:      n.functionalCategory,
-      functionalCategoryCode:  n.functionalCategoryCode,
-      labelColor:              n.labelColor,
-    });
-
-    const compactTriggerResult = (r) => ({
-      triggerId:           r.triggerId,
-      action:              r.action,
-      status:              r.status,
-      probeMode:           r.probeMode,
-      // What was clicked/hovered to produce this result
-      target: r.target ? {
-        ...(r.target.tagName      ? { tagName:      r.target.tagName }      : {}),
-        ...(r.target.text         ? { text:         r.target.text }         : {}),
-        ...(r.target.role         ? { role:         r.target.role }         : {}),
-        ...(r.target.selectorHint ? { selectorHint: r.target.selectorHint } : {}),
-        ...(r.target.group        ? { group:        r.target.group }        : {}),
-        ...(r.target.bbox         ? { bbox:         r.target.bbox }         : {}),
-      } : null,
-      annotatedScreenshot: r.annotatedScreenshot,
-      afterScreenshot:     r.afterScreenshot,
-      mutationCount:       r.mutationCount,
-      deltaLabelNodesCount: r.deltaLabelNodesCount,
-      newRegions:          r.newRegions,
-      deltaLabelNodes:     (r.deltaLabelNodes ?? []).map(compactTriggerNode),
-      summary:             r.summary,
-      durationMs:          r.durationMs,
-      startedAt:           r.startedAt,
-    });
-
-    await Promise.all(
-      triggerResults
-        .filter((r) => r.annotatedScreenshot != null)
-        .map((r) => writeJson(path.join(trigResultDir, `${r.triggerId}.json`), compactTriggerResult(r))));
+    const allCandidates = [];
+    const triggerResults = [];
+    const triggerMetrics = {
+      workers: 0, totalMs: 0, contextCreateMs: 0, navigateMs: 0,
+      runTriggerMs: 0, perTriggerMs: [],
+    };
 
     let executedCount = 0, changedCount = 0, navigatedAwayCount = 0;
     let navigatedToLoginSameHostCount = 0;
@@ -1092,10 +935,8 @@ export async function runAnalysis({
       // Auth detection summary
       authSensitiveTriggerCount,        // candidates tagged with authSensitiveHint
       authDetectedTriggerCount,         // triggers where auth was positively detected
-      autoDynamicRegionCount:           autoDynamicRegions.length,
       triggerPerformance:               triggerMetrics,
       // ── Async worker counts used for this page ────────────────────────────
-      maxParallelTriggers:              effectiveMaxTriggerWorkers,
       maxParallelPreflightChecks:       effectiveMaxPreflightChecks,
       // Initial render stabilization summary
       initialStabilization: {
@@ -1710,6 +1551,19 @@ export async function runAnalysis({
       : finalReport;
 
     await writeJson(path.join(outDir, 'final-report.json'), reportToWrite);
+
+    // ── M2: AI scenario-brief 산출물 분리 ────────────────────────────────
+    // compact final-report 보다 한 단계 더 줄인 brief 를 별도 파일로 작성한다.
+    // AI 시나리오 생성기는 final-report 전체 대신 이 brief 만 읽도록 권장.
+    if (CONFIG.OUTPUT_MODE === 'compact') {
+      try {
+        const brief = buildScenarioBrief(reportToWrite);
+        await writeJson(path.join(outDir, 'scenario-brief.json'), brief);
+      } catch (e) {
+        console.warn(`[runAnalysis] scenario-brief 생성 실패: ${e.message}`);
+      }
+    }
+
     console.log(`[runAnalysis] done → ${outDir}  outputMode=${CONFIG.OUTPUT_MODE}`);
 
     return {

@@ -3,7 +3,7 @@ import { join }                  from 'node:path';
 import { randomUUID }            from 'node:crypto';
 
 import { validateSuite }         from '../qa/validator.js';
-import { resolveDefaults }       from './defaultsResolver.js';
+import { resolveDefaults, applySelection } from './defaultsResolver.js';
 import { loadScenarios, loadAnalysisReport } from './scenarioLoader.js';
 import { launchBrowser, createScenarioContext } from './buildExecutionContext.js';
 import { runScenario }           from './runScenario.js';
@@ -21,7 +21,7 @@ function makeLogger() {
   return { log, lines };
 }
 
-export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, headless, stopOnFailure, maxParallelScenarios, record = true } = {}) {
+export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, headless, stopOnFailure, maxParallelScenarios, record = true, runType, selection } = {}) {
   const { log, lines: executionLog } = makeLogger();
 
   // 1. Validate
@@ -43,10 +43,18 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     headless:             headless             ?? undefined,
     stopOnFailure:        stopOnFailure        ?? undefined,
     maxParallelScenarios: maxParallelScenarios ?? undefined,
+    runType:              runType              ?? undefined,
   });
-  const scenarios = loadScenarios(suite, scenarioIds);
+  // M3: scenarioIds 명시 → 그것만, 아니면 selection / runType 기반 필터
+  let scenarios;
+  if (Array.isArray(scenarioIds) && scenarioIds.length > 0) {
+    scenarios = loadScenarios(suite, scenarioIds);
+  } else {
+    const all = loadScenarios(suite, null);
+    scenarios = applySelection(all, selection ?? suite?.selection ?? {}, suiteDefaults.runType);
+  }
   if (scenarios.length === 0) throw new Error('스위트에서 매칭되는 시나리오를 찾을 수 없습니다.');
-  log(`실행할 시나리오: ${scenarios.length}개  [${scenarios.map(s => s.scenarioId).join(', ')}]`);
+  log(`runType=${suiteDefaults.runType ?? '-'}  실행할 시나리오: ${scenarios.length}개  [${scenarios.map(s => s.scenarioId).join(', ')}]`);
 
   // 3. Load analysis report
   let analysis = analysisReport ?? null;

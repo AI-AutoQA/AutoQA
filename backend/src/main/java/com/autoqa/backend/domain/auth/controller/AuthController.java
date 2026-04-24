@@ -11,10 +11,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequiredArgsConstructor
@@ -33,5 +30,20 @@ public class AuthController {
         response.addCookie(CookieUtil.createCookie("refresh", jwtDto.refreshToken(), cookieProperties.getMaxAge()));
 
         return ResponseEntity.ok(ApiResponse.ok(new JwtResponse(jwtDto.accessToken())));
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<ApiResponse<Void>> logout(
+        @RequestHeader(value = "Authorization", required = false) String authorization,
+        @CookieValue(value = "refresh", required = false) String refreshToken,
+        HttpServletResponse response) {
+
+        String accessToken = (authorization != null && authorization.startsWith("Bearer "))
+            ? authorization.split(" ")[1] : null;
+
+        authService.logout(accessToken, refreshToken);
+        response.addCookie(CookieUtil.createCookie("refresh", null, cookieProperties.getDeleteAge()));
+
+        return ResponseEntity.ok(ApiResponse.ok(null));
     }
 }

@@ -1,5 +1,6 @@
 package com.autoqa.backend.domain.auth.jwt;
 
+import com.autoqa.backend.domain.auth.repository.AccessTokenRepository;
 import com.autoqa.backend.domain.auth.security.CustomUserDetails;
 import com.autoqa.backend.domain.auth.util.ResponseUtil;
 import io.jsonwebtoken.Claims;
@@ -24,7 +25,7 @@ import java.io.IOException;
 public class JwtFilter extends OncePerRequestFilter {
 
     private final JwtUtil jwtUtil;
-//    private final AccessTokenRepository accessTokenRepository;
+    private final AccessTokenRepository accessTokenRepository;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
@@ -38,11 +39,11 @@ public class JwtFilter extends OncePerRequestFilter {
 
         String accessToken = authorization.split(" ")[1];
 
-//        if (accessTokenRepository.isBlacklisted(accessToken)) {
-//            log.error("Blacklisted access token.");
-//            ResponseUtil.setResponse(response, HttpStatus.UNAUTHORIZED, false, "Invalid access token.");
-//            return;
-//        }
+        if (accessTokenRepository.isBlacklisted(accessToken)) {
+            log.error("Blacklisted access token.");
+            ResponseUtil.setResponse(response, HttpStatus.UNAUTHORIZED, false, "Invalid access token.");
+            return;
+        }
 
         Claims claims;
         try {

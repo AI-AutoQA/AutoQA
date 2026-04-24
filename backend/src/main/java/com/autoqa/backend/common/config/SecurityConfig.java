@@ -3,6 +3,7 @@ package com.autoqa.backend.common.config;
 import com.autoqa.backend.common.config.property.CorsConfigProperties;
 import com.autoqa.backend.domain.auth.jwt.JwtFilter;
 import com.autoqa.backend.domain.auth.jwt.JwtUtil;
+import com.autoqa.backend.domain.auth.repository.AccessTokenRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -34,7 +35,7 @@ public class SecurityConfig {
     };
     private final CorsConfigProperties corsConfigProperties;
     private final JwtUtil jwtUtil;
-//    private final AccessTokenRepository accessTokenRepository;
+    private final AccessTokenRepository accessTokenRepository;
 
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -59,7 +60,7 @@ public class SecurityConfig {
                 .requestMatchers(AUTH_WHITELIST).permitAll()
                 .anyRequest().authenticated()
             )
-            .addFilterBefore(new JwtFilter(jwtUtil), UsernamePasswordAuthenticationFilter.class);
+            .addFilterBefore(new JwtFilter(jwtUtil, accessTokenRepository), UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }

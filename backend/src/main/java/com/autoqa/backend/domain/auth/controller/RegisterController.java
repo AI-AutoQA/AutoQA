@@ -41,7 +41,7 @@ public class RegisterController {
     }
 
     @GetMapping("/username/{username}/available")
-    public ResponseEntity<ApiResponse<Void>> sendVerificationCode(
+    public ResponseEntity<ApiResponse<Void>> checkUsernameAvailable(
         @PathVariable @Valid @NotBlank @AlphaNumeric String username) {
         registerService.checkUsername(username);
         return ResponseEntity.ok(ApiResponse.ok(null));

@@ -55,7 +55,7 @@ public class JwtFilter extends OncePerRequestFilter {
                 return;
             }
             log.error("Access token expired.");
-            ResponseUtil.setResponse(response, HttpStatus.UNAUTHORIZED, false, "REISSUE_NEED");
+            ResponseUtil.setResponse(response, HttpStatus.UNAUTHORIZED, false, "NEED_REISSUE");
             return;
         } catch (JwtException e) {
             log.error("Invalid access token.");

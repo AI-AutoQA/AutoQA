@@ -1,5 +1,6 @@
 package com.autoqa.backend.domain.auth.service;
 
+import com.autoqa.backend.common.exception.CustomException;
 import com.autoqa.backend.domain.auth.dto.JwtDto;
 import com.autoqa.backend.domain.auth.dto.request.LoginRequest;
 import com.autoqa.backend.domain.auth.jwt.JwtUtil;
@@ -7,9 +8,11 @@ import com.autoqa.backend.domain.auth.repository.AccessTokenRepository;
 import com.autoqa.backend.domain.auth.repository.RefreshTokenRepository;
 import com.autoqa.backend.domain.auth.security.CustomUserDetails;
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -72,5 +75,39 @@ public class AuthService {
                 log.warn("Failed to delete refresh token during logout: {}", e.getMessage());
             }
         }
+    }
+
+    public JwtDto reissue(String refreshToken) {
+
+        Claims claims = null;
+        try {
+            claims = jwtUtil.extractAllClaims(refreshToken);
+        } catch (JwtException e) {
+            log.error("refresh token error");
+            throw new CustomException(HttpStatus.UNAUTHORIZED, "잘못된 리프레시 토큰입니다.");
+        }
+
+        String username = claims.get("username", String.class);
+        String category = claims.get("category", String.class);
+        Long userId = claims.get("userId", Long.class);
+        String identifier = claims.get("identifier", String.class);
+
+        if (!"refresh".equals(category)) {
+            log.error("Invalid refresh token");
+            throw new CustomException(HttpStatus.UNAUTHORIZED, "잘못된 리프레시 토큰입니다.");
+        }
+
+        if (!refreshTokenRepository.exists(username, identifier, refreshToken)) {
+            log.error("Refresh token not found in Redis. username={}", username);
+            throw new CustomException(HttpStatus.UNAUTHORIZED, "잘못된 리프레시 토큰입니다.");
+        }
+
+        refreshTokenRepository.delete(username, identifier);
+
+        String newAccess = jwtUtil.createAccessToken(username, userId);
+        String newRefresh = jwtUtil.createRefreshToken(username, userId);
+        refreshTokenRepository.save(username, jwtUtil.getIdentifier(newRefresh), newRefresh);
+
+        return new JwtDto(newAccess, newRefresh);
     }
 }

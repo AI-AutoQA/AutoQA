@@ -24,12 +24,13 @@ public class RefreshTokenRepositoryRedis implements RefreshTokenRepository {
         redisTemplate.opsForValue().set(key, refreshToken, jwtProperties.getRefreshTokenValidity(), TimeUnit.MILLISECONDS);
     }
 
-    //    @Override
-//    public boolean exists(String email, String identifier, String refreshToken) {
-//        String key = KEY_PREFIX + email + ":" + identifier;
-//        String value = redisTemplate.opsForValue().get(key);
-//        return refreshToken.equals(value);
-//    }
+    @Override
+    public boolean exists(String username, String identifier, String refreshToken) {
+        String key = KEY_PREFIX + username + ":" + identifier;
+        String value = redisTemplate.opsForValue().get(key);
+        return refreshToken.equals(value);
+    }
+
     @Override
     public void delete(String username, String identifier) {
         String key = KEY_PREFIX + username + ":" + identifier;

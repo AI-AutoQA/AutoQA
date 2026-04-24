@@ -46,4 +46,15 @@ public class AuthController {
 
         return ResponseEntity.ok(ApiResponse.ok(null));
     }
+
+    @PostMapping("/reissue")
+    public ResponseEntity<ApiResponse<JwtResponse>> reissue(@CookieValue("refresh") String refreshToken, HttpServletResponse response) {
+
+        JwtDto jwtDto = authService.reissue(refreshToken);
+
+        response.setHeader("Authorization", "Bearer " + jwtDto.accessToken());
+        response.addCookie(CookieUtil.createCookie("refresh", jwtDto.refreshToken(), cookieProperties.getMaxAge()));
+
+        return ResponseEntity.ok(ApiResponse.ok(new JwtResponse(jwtDto.accessToken())));
+    }
 }

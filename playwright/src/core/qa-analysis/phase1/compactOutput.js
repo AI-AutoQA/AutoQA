@@ -324,6 +324,48 @@ function buildWarnings({ analysisQualityNote, evaluateDegradation, screenshotDom
 
 // ── Metrics ───────────────────────────────────────────────────────────────────
 
+/**
+ * Build the page-readiness section for the compact report.
+ *
+ * Currently only surfaces the intro-overlay descriptor produced by
+ * introOverlayDetector. Adding more readiness signals later (e.g. heavy
+ * lazy-loaded hero images, pending CAPTCHAs) should be done here so AI
+ * scenario consumers have a single, stable place to look.
+ *
+ * @param {object|null|undefined} introOverlay
+ * @returns {object}
+ */
+function buildPageReadiness(introOverlay) {
+  if (!introOverlay || !introOverlay.present) {
+    return {
+      introOverlay: { present: false },
+      requiresWaitBeforeAssertions: false,
+    };
+  }
+  return {
+    introOverlay: {
+      present:           true,
+      type:              introOverlay.type ?? null,
+      src:               introOverlay.src ?? null,
+      coverage:          introOverlay.coverage ?? null,
+      durationSec:       introOverlay.durationSec ?? null,
+      autoplay:          introOverlay.autoplay ?? null,
+      loop:              introOverlay.loop ?? null,
+      hasEndedListener:  introOverlay.hasEndedListener ?? null,
+      skipHints:         introOverlay.skipHints ?? [],
+      recommendedAction: introOverlay.recommendedAction ?? 'wait-ended',
+      recommendedWaitMs: introOverlay.recommendedWaitMs ?? null,
+      // Free-form note for AI consumers — explains what to do.
+      note:
+        'Page mounts a full-screen intro overlay during initial load. ' +
+        'QA scenarios for this page MUST start with a step that waits for ' +
+        'the intro to clear (e.g. wait_intro / click skip button) before ' +
+        'asserting anything in the DOM, otherwise the DOM will look empty.',
+    },
+    requiresWaitBeforeAssertions: true,
+  };
+}
+
 function buildMetrics({
   rawNodeCount,
   compactElementCount,
@@ -396,6 +438,7 @@ export function buildCompactReport({
   analysisRetrySucceeded,
   liteExtractionUsed,
   stabResult,
+  introOverlay,
 
   // Phase 3 data
   queueItems,
@@ -465,6 +508,13 @@ export function buildCompactReport({
         baselineAnnotated: toRelPath('outputs', jobDirName, 'baseline-annotated.png'),
       },
     },
+
+    // ── Page readiness signals (intro overlays, splash screens) ─────────────
+    // QA scenario generators MUST consult this before emitting steps. If
+    // `introOverlay.present` is true, the very first step of every scenario
+    // for this page should wait for the intro to clear (action: wait_intro)
+    // before any assertion is attempted, otherwise the DOM will look empty.
+    pageReadiness: buildPageReadiness(introOverlay),
 
     // ── Meaningful layout regions (grouped) ──────────────────────────────────
     regions: compactRegions,

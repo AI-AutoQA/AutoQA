@@ -24,7 +24,22 @@ export async function launchBrowser(defaults) {
   return chromium.launch({
     headless: defaults.headless ?? true,
     executablePath,
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      // Allow muted/unmuted videos to autoplay without user gesture.
+      // Required for sites (e.g. kakaocorp) whose intro/loading state
+      // transitions on <video> 'ended' — in headless Chromium muted
+      // autoplay is silently blocked otherwise, freezing the intro.
+      '--autoplay-policy=no-user-gesture-required',
+      // Provide a fake media stream / output so codec init never blocks.
+      '--use-fake-ui-for-media-stream',
+      // Disable backgrounding throttles so timers / RAF still fire when
+      // the headless tab is technically hidden.
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+    ],
   });
 }
 

@@ -116,6 +116,8 @@ export async function stabilizePage(page, opts = {}) {
     coverageThreshold = 0.30,
     minZIndex         = 50,
     maxBlockers       = 6,
+    pauseMedia        = true,   // QA 실행 중에는 false 로 넘겨서 인트로 비디오가 hydration 트리거를 잃지 않게 해야 함
+    skipSelectors     = [],     // dismiss 을 건너뛸 selector 목록 (예: QA 자체 배너)
   } = opts;
 
   const report = {
@@ -159,16 +161,22 @@ export async function stabilizePage(page, opts = {}) {
     // Run before overlay detection so video controls do not appear as dismiss
     // buttons and so continuous playback does not cause mutation noise during
     // the subsequent auto-dynamic observation window.
-    const mediaPaused = await _pauseMedia(page);
-    report.pausedMediaCount = mediaPaused;
-    if (mediaPaused > 0) {
-      console.log(`[stabilize]  paused ${mediaPaused} autoplay media element(s)`);
-      report.actions.push({
-        stage:     3,
-        type:      'pause_media',
-        count:     mediaPaused,
-        succeeded: true,
-      });
+    //
+    // CAVEAT — some sites (e.g. kakaocorp) gate UI hydration on the loading
+    // <video> playing through to its 'ended' event. Pausing it then freezes
+    // the page in pre-hydration state. Disable via `pauseMedia: false`.
+    if (pauseMedia) {
+      const mediaPaused = await _pauseMedia(page);
+      report.pausedMediaCount = mediaPaused;
+      if (mediaPaused > 0) {
+        console.log(`[stabilize]  paused ${mediaPaused} autoplay media element(s)`);
+        report.actions.push({
+          stage:     3,
+          type:      'pause_media',
+          count:     mediaPaused,
+          succeeded: true,
+        });
+      }
     }
 
     // ── Detection: find blocking overlays ───────────────────────────────────
@@ -179,6 +187,7 @@ export async function stabilizePage(page, opts = {}) {
       BLOCKER_KW_SRC,
       DISMISS_CONTAINS_SRC,
       RISKY_TEXT_SRC,
+      skipSelectors,
     };
     
     // Initial detection
@@ -340,6 +349,7 @@ async function _detectBlockersAndButtons(page, params) {
     BLOCKER_KW_SRC,
     DISMISS_CONTAINS_SRC,
     RISKY_TEXT_SRC,
+    skipSelectors,
   }) => {
     const BLOCKER_KW_RE       = new RegExp(BLOCKER_KW_SRC,       'i');
     const DISMISS_CONTAINS_RE = new RegExp(DISMISS_CONTAINS_SRC, 'i');
@@ -434,6 +444,20 @@ async function _detectBlockersAndButtons(page, params) {
     for (const el of document.querySelectorAll('*')) {
       if (el === document.body || el === document.documentElement) continue;
       if (processedEls.has(el)) continue;
+
+      // Skip QA's own injected UI (focus banner, overlays we created).
+      const idAttr = el.id || '';
+      if (idAttr.startsWith('__qa_')) continue;
+
+      // Honor caller-provided skip selectors (e.g. previously dismissed
+      // elements that keep coming back). Best-effort matches() check.
+      if (skipSelectors && skipSelectors.length > 0) {
+        let skip = false;
+        for (const sel of skipSelectors) {
+          try { if (el.matches(sel)) { skip = true; break; } } catch { /* ignore */ }
+        }
+        if (skip) continue;
+      }
 
       const style = window.getComputedStyle(el);
       const pos   = style.position;

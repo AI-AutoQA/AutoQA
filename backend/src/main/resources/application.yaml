@@ -11,6 +11,24 @@ spring:
         dialect: org.hibernate.dialect.PostgreSQLDialect
         format_sql: false
 
+  mail:
+    host: smtp.gmail.com
+    port: 587
+    username: ${MAIL_USERNAME}
+    password: ${MAIL_PASSWORD}
+    default-encoding: UTF-8
+    properties:
+      mail:
+        smtp:
+          auth: true
+          timeout: 5000
+          connectiontimeout: 5000
+          writetimeout: 5000
+          starttls:
+            enable: true
+            required: true
+        debug: true
+
 server:
   port: 8080
 
@@ -37,3 +55,15 @@ minio:
   access-key: ${MINIO_ACCESS_KEY:minioadmin}
   secret-key: ${MINIO_SECRET_KEY:minioadmin1234}
   bucket: ${MINIO_BUCKET:autoqa-results}
+
+#  이메일 설정
+email:
+  code:
+    expired-time: 300000   # 5분(ms) - 인증 코드 유효 시간
+  token:
+    expired-time: 1800000  # 30분(ms) - 이메일 인증 토큰 유효 시간
+
+# cookie 설정
+cookie:
+  delete-age: 0
+  max-age: 1209600

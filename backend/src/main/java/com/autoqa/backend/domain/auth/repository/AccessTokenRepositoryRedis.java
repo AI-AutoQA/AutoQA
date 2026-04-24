@@ -5,6 +5,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 @Repository
@@ -27,15 +28,15 @@ public class AccessTokenRepositoryRedis implements AccessTokenRepository {
         return redisTemplate.hasKey(LOGOUT_PREFIX + accessToken);
     }
 
-//    @Override
-//    public void saveInvalidationTime(String email, long invalidatedAtMs) {
-//        redisTemplate.opsForValue().set(EXPIRED_PREFIX + email, String.valueOf(invalidatedAtMs),
-//            jwtProperties.getAccessTokenValidity(), TimeUnit.MILLISECONDS);
-//    }
-//
-//    @Override
-//    public Optional<Long> findInvalidationTime(String email) {
-//        String value = redisTemplate.opsForValue().get(EXPIRED_PREFIX + email);
-//        return Optional.ofNullable(value).map(Long::parseLong);
-//    }
+    @Override
+    public void saveInvalidationTime(String email, long invalidatedAtMs) {
+        redisTemplate.opsForValue().set(EXPIRED_PREFIX + email, String.valueOf(invalidatedAtMs),
+            jwtProperties.getAccessTokenValidity(), TimeUnit.MILLISECONDS);
+    }
+
+    @Override
+    public Optional<Long> findInvalidationTime(String email) {
+        String value = redisTemplate.opsForValue().get(EXPIRED_PREFIX + email);
+        return Optional.ofNullable(value).map(Long::parseLong);
+    }
 }

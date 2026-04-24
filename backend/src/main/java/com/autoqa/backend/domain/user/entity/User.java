@@ -38,4 +38,8 @@ public class User extends BaseTimeEntity {
         this.passwordHash = passwordHash;
         this.status = status;
     }
+
+    public void updatePassword(String encodedPassword) {
+        this.passwordHash = encodedPassword;
+    }
 }

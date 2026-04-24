@@ -6,7 +6,9 @@ import com.autoqa.backend.common.util.MailClient;
 import com.autoqa.backend.domain.auth.dto.EmailVerifyConfirmDto;
 import com.autoqa.backend.domain.auth.dto.EmailVerifyDto;
 import com.autoqa.backend.domain.auth.dto.response.EmailVerifyConfirmResponse;
+import com.autoqa.backend.domain.auth.enums.EmailVerifyPurpose;
 import com.autoqa.backend.domain.auth.repository.EmailVerifyRepository;
+import com.autoqa.backend.domain.user.entity.User;
 import com.autoqa.backend.domain.user.enums.UserStatus;
 import com.autoqa.backend.domain.user.repository.UserJpaRepository;
 import com.aventrix.jnanoid.jnanoid.NanoIdUtils;
@@ -34,15 +36,16 @@ public class EmailService {
     public void sendVerificationCode(EmailVerifyDto dto) {
 
         String email = dto.email();
-        validateUser(email);
+        EmailVerifyPurpose purpose = dto.purpose();
+        validateUser(email, purpose);
 
         char[] availableChar = new char[]{'2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'};
         String code = NanoIdUtils.randomNanoId(new SecureRandom(), availableChar, 6);
 
-        String prefix = dto.purpose().getPrefix() + ":" + email;
+        String prefix = purpose.getPrefix() + ":" + email;
         emailVerifyRepository.saveVerificationCode(prefix, code);
 
-        String subject = dto.purpose().getSubject();
+        String subject = purpose.getSubject();
 
         Context context = new Context();
         context.setVariable("code", code);
@@ -51,16 +54,25 @@ public class EmailService {
         mailClient.sendEmail(email, subject, htmlContent);
     }
 
-    private void validateUser(String email) {
-        userJpaRepository.findByEmail(email)
-            .ifPresent(u -> {
-                if (u.getStatus() == UserStatus.DELETED) {
-                    log.error("This account has been withdrawn. email={}", email);
-                    throw new CustomException(HttpStatus.FORBIDDEN, "탈퇴한 이메일입니다.");
-                }
+    private void validateUser(String email, EmailVerifyPurpose purpose) {
+        User user = userJpaRepository.findByEmail(email).orElse(null);
+
+        if (user != null && user.getStatus() == UserStatus.DELETED) {
+            log.error("This account has been withdrawn. email={}", email);
+            throw new CustomException(HttpStatus.FORBIDDEN, "탈퇴한 이메일입니다.");
+        }
+
+        if (purpose == EmailVerifyPurpose.REGISTER) {
+            if (user != null) {
                 log.error("Email already in use. email={}", email);
                 throw new CustomException(HttpStatus.CONFLICT, "이미 가입한 이메일입니다.");
-            });
+            }
+        } else {
+            if (user == null) {
+                log.error("Email not found. email={}", email);
+                throw new CustomException(HttpStatus.NOT_FOUND, "가입되지 않은 이메일입니다.");
+            }
+        }
     }
 
     public EmailVerifyConfirmResponse verifyEmail(EmailVerifyConfirmDto dto) {

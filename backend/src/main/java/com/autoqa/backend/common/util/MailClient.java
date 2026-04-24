@@ -9,9 +9,6 @@ import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.thymeleaf.TemplateEngine;
-import org.thymeleaf.context.Context;
-
-import java.util.Map;
 
 @Slf4j
 @Component
@@ -23,14 +20,6 @@ public class MailClient {
 
     @Async
     public void sendEmail(String toEmail, String subject, String body) {
-        send(toEmail, subject, body);
-    }
-
-    @Async
-    public void sendTemplateEmail(String toEmail, String subject, String templateName, Map<String, Object> variables) {
-        Context context = new Context();
-        context.setVariables(variables);
-        String body = templateEngine.process(templateName, context);
         send(toEmail, subject, body);
     }
 

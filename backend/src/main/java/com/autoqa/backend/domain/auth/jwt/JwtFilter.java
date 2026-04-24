@@ -72,16 +72,16 @@ public class JwtFilter extends OncePerRequestFilter {
         String username = claims.get("username", String.class);
         Long userId = claims.get("userId", Long.class);
 
-//        long issuedAtMs = claims.getIssuedAt().getTime();
-//        boolean invalidated = accessTokenRepository.findInvalidationTime(username)
-//            .map(invalidatedAtMs -> issuedAtMs < invalidatedAtMs)
-//            .orElse(false);
-//
-//        if (invalidated) {
-//            log.error("Access token invalidated. username={}", username);
-//            ResponseUtil.setResponse(response, HttpStatus.UNAUTHORIZED, false, "Invalid access token.");
-//            return;
-//        }
+        long issuedAtMs = claims.getIssuedAt().getTime();
+        boolean invalidated = accessTokenRepository.findInvalidationTime(username)
+            .map(invalidatedAtMs -> issuedAtMs < invalidatedAtMs)
+            .orElse(false);
+
+        if (invalidated) {
+            log.error("Access token invalidated. username={}", username);
+            ResponseUtil.setResponse(response, HttpStatus.UNAUTHORIZED, false, "Invalid access token.");
+            return;
+        }
 
         CustomUserDetails customUserDetails = CustomUserDetails.forJwt(username, userId);
         Authentication authToken = new UsernamePasswordAuthenticationToken(customUserDetails, null, customUserDetails.getAuthorities());

@@ -1,0 +1,53 @@
+package com.autoqa.backend.domain.auth.controller;
+
+import com.autoqa.backend.common.ApiResponse;
+import com.autoqa.backend.domain.auth.dto.EmailVerifyConfirmDto;
+import com.autoqa.backend.domain.auth.dto.EmailVerifyDto;
+import com.autoqa.backend.domain.auth.dto.request.EmailVerifyConfirmRequest;
+import com.autoqa.backend.domain.auth.dto.request.EmailVerifyRequest;
+import com.autoqa.backend.domain.auth.dto.response.EmailVerifyConfirmResponse;
+import com.autoqa.backend.domain.auth.enums.EmailVerifyPurpose;
+import com.autoqa.backend.domain.auth.service.EmailService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/api/auth/account-recovery")
+public class AccountRecoveryController {
+
+    private final EmailService emailService;
+
+    @PostMapping("/username/email-verifications")
+    public ResponseEntity<ApiResponse<Void>> sendVerificationCodeForUsername(@Valid @RequestBody EmailVerifyRequest request) {
+        EmailVerifyDto dto = new EmailVerifyDto(EmailVerifyPurpose.FIND_ID, request.email());
+        emailService.sendVerificationCode(dto);
+        return ResponseEntity.ok(ApiResponse.ok(null));
+    }
+
+    @PostMapping("/username/email-verifications/confirm")
+    public ResponseEntity<ApiResponse<EmailVerifyConfirmResponse>> verifyEmailForUsername(@Valid @RequestBody EmailVerifyConfirmRequest request) {
+        EmailVerifyConfirmDto dto = new EmailVerifyConfirmDto(EmailVerifyPurpose.FIND_ID, request.email(), request.code());
+        EmailVerifyConfirmResponse response = emailService.verifyEmail(dto);
+        return ResponseEntity.ok(ApiResponse.ok(response));
+    }
+
+    @PostMapping("/password/email-verifications")
+    public ResponseEntity<ApiResponse<Void>> sendVerificationCodeForPassword(@Valid @RequestBody EmailVerifyRequest request) {
+        EmailVerifyDto dto = new EmailVerifyDto(EmailVerifyPurpose.PASSWORD_RESET, request.email());
+        emailService.sendVerificationCode(dto);
+        return ResponseEntity.ok(ApiResponse.ok(null));
+    }
+
+    @PostMapping("/password/email-verifications/confirm")
+    public ResponseEntity<ApiResponse<EmailVerifyConfirmResponse>> verifyEmailForPassword(@Valid @RequestBody EmailVerifyConfirmRequest request) {
+        EmailVerifyConfirmDto dto = new EmailVerifyConfirmDto(EmailVerifyPurpose.PASSWORD_RESET, request.email(), request.code());
+        EmailVerifyConfirmResponse response = emailService.verifyEmail(dto);
+        return ResponseEntity.ok(ApiResponse.ok(response));
+    }
+}

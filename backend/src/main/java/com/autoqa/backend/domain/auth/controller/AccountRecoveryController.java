@@ -1,11 +1,13 @@
 package com.autoqa.backend.domain.auth.controller;
 
 import com.autoqa.backend.common.ApiResponse;
+import com.autoqa.backend.domain.auth.dto.EmailTokenDto;
 import com.autoqa.backend.domain.auth.dto.EmailVerifyConfirmDto;
 import com.autoqa.backend.domain.auth.dto.EmailVerifyDto;
 import com.autoqa.backend.domain.auth.dto.request.EmailVerifyConfirmRequest;
 import com.autoqa.backend.domain.auth.dto.request.EmailVerifyRequest;
 import com.autoqa.backend.domain.auth.dto.request.FindUsernameRequest;
+import com.autoqa.backend.domain.auth.dto.request.ResetPasswordRequest;
 import com.autoqa.backend.domain.auth.dto.response.EmailVerifyConfirmResponse;
 import com.autoqa.backend.domain.auth.dto.response.FindUsernameResponse;
 import com.autoqa.backend.domain.auth.enums.EmailVerifyPurpose;
@@ -44,7 +46,7 @@ public class AccountRecoveryController {
     @PostMapping("/username")
     public ResponseEntity<ApiResponse<FindUsernameResponse>> findUsername(
         @Valid @RequestBody FindUsernameRequest request) {
-        String username = accountRecoveryService.findUsername(request);
+        String username = accountRecoveryService.findUsername(new EmailTokenDto(null, request.email(), request.token()));
         return ResponseEntity.ok(ApiResponse.ok(new FindUsernameResponse(username)));
     }
 
@@ -60,5 +62,11 @@ public class AccountRecoveryController {
         EmailVerifyConfirmDto dto = new EmailVerifyConfirmDto(EmailVerifyPurpose.PASSWORD_RESET, request.email(), request.code());
         EmailVerifyConfirmResponse response = emailService.verifyEmail(dto);
         return ResponseEntity.ok(ApiResponse.ok(response));
+    }
+
+    @PostMapping("password/reset")
+    public ResponseEntity<ApiResponse<Void>> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+        accountRecoveryService.resetPassword(new EmailTokenDto(request.username(), request.email(), request.token()));
+        return ResponseEntity.ok(ApiResponse.ok(null));
     }
 }

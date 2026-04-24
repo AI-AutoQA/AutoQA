@@ -8,5 +8,5 @@ public interface RefreshTokenRepository {
 
     void delete(String username, String identifier);
 
-//    void deleteAll(String email);
+    void deleteAll(String email);
 }

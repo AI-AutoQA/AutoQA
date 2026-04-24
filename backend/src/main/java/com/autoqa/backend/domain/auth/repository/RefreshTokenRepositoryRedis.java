@@ -3,6 +3,8 @@ package com.autoqa.backend.domain.auth.repository;
 import com.autoqa.backend.common.config.property.JwtProperties;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.Cursor;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -36,16 +38,17 @@ public class RefreshTokenRepositoryRedis implements RefreshTokenRepository {
         String key = KEY_PREFIX + username + ":" + identifier;
         redisTemplate.delete(key);
     }
-//    @Override
-//    public void deleteAll(String email) {
-//        String pattern = KEY_PREFIX + email + ":*";
-//        ScanOptions options = ScanOptions.scanOptions().match(pattern).count(100).build();
-//
-//        try (Cursor<String> cursor = redisTemplate.scan(options)) {
-//            while (cursor.hasNext()) {
-//                redisTemplate.unlink(cursor.next());
-//            }
-//        }
-//    }
+
+    @Override
+    public void deleteAll(String email) {
+        String pattern = KEY_PREFIX + email + ":*";
+        ScanOptions options = ScanOptions.scanOptions().match(pattern).count(100).build();
+
+        try (Cursor<String> cursor = redisTemplate.scan(options)) {
+            while (cursor.hasNext()) {
+                redisTemplate.unlink(cursor.next());
+            }
+        }
+    }
 }
 

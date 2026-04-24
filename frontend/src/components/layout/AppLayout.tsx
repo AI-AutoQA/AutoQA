@@ -1,4 +1,7 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { useState } from 'react'
+import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { authApi } from '@/api/authApi'
+import { useAuthStore } from '@/store/authStore'
 
 const navItems = [
   { to: '/main', label: '메인' },
@@ -7,6 +10,24 @@ const navItems = [
 ]
 
 export default function AppLayout() {
+  const navigate = useNavigate()
+  const clearAuth = useAuthStore((s) => s.clearAuth)
+  const [loggingOut, setLoggingOut] = useState(false)
+
+  const handleLogout = async () => {
+    if (loggingOut) return
+    setLoggingOut(true)
+    try {
+      await authApi.logout()
+    } catch {
+      // 서버 실패여도 로컬 세션은 정리
+    } finally {
+      clearAuth()
+      setLoggingOut(false)
+      navigate('/login')
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50">
       <header className="h-16 bg-white border-b border-slate-200 shadow-sm sticky top-0 z-40">
@@ -67,6 +88,14 @@ export default function AppLayout() {
                 />
               </svg>
             </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={loggingOut}
+              className="px-3 py-1.5 rounded-lg text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors disabled:opacity-50"
+            >
+              {loggingOut ? '로그아웃 중…' : '로그아웃'}
+            </button>
           </div>
         </div>
       </header>

@@ -2,10 +2,13 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import Button from '@/components/common/Button'
 import Input from '@/components/common/Input'
+import { authApi } from '@/api/authApi'
+import { useAuthStore } from '@/store/authStore'
 
 export default function LoginPage() {
   const navigate = useNavigate()
-  const [form, setForm] = useState({ email: '', password: '' })
+  const setAccessToken = useAuthStore((s) => s.setAccessToken)
+  const [form, setForm] = useState({ username: '', password: '' })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -14,10 +17,15 @@ export default function LoginPage() {
     setError('')
     setLoading(true)
     try {
-      // TODO: 로그인 API 연동
+      const data = await authApi.login(form.username, form.password)
+      setAccessToken(data.accessToken)
       navigate('/main')
-    } catch {
-      setError('이메일 또는 비밀번호가 올바르지 않습니다.')
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : '아이디 또는 비밀번호가 올바르지 않습니다.',
+      )
     } finally {
       setLoading(false)
     }
@@ -37,13 +45,13 @@ export default function LoginPage() {
       )}
 
       <Input
-        label="이메일"
-        type="email"
-        placeholder="name@example.com"
-        value={form.email}
-        onChange={(e) => setForm({ ...form, email: e.target.value })}
+        label="아이디"
+        type="text"
+        placeholder="아이디를 입력하세요"
+        value={form.username}
+        onChange={(e) => setForm({ ...form, username: e.target.value })}
         required
-        autoComplete="email"
+        autoComplete="username"
       />
 
       <div className="flex flex-col gap-1">

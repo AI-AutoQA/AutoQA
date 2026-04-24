@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import Button from '@/components/common/Button'
 import Input from '@/components/common/Input'
 import { authApi } from '@/api/authApi'
+import { useAuthStore } from '@/store/authStore'
 
 const USERNAME_REGEX = /^[A-Za-z][A-Za-z0-9]*$/
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -17,6 +18,7 @@ function passwordHasTwoKinds(pw: string) {
 
 export default function SignupPage() {
   const navigate = useNavigate()
+  const setAccessToken = useAuthStore((s) => s.setAccessToken)
   const [form, setForm] = useState({
     email: '',
     code: '',
@@ -153,7 +155,7 @@ export default function SignupPage() {
         token: emailToken,
       })
       if (data?.accessToken) {
-        localStorage.setItem('accessToken', data.accessToken)
+        setAccessToken(data.accessToken)
         navigate('/main')
       } else {
         navigate('/login')

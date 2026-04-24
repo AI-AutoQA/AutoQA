@@ -1,21 +1,6 @@
-import axios from 'axios'
+import axios, { AxiosInstance, InternalAxiosRequestConfig } from 'axios'
 import type { ApiResponse } from '@/types'
-
-const authClient = axios.create({
-  baseURL: '/api/auth',
-  headers: {
-    'Content-Type': 'application/json',
-  },
-})
-
-authClient.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    const message =
-      error.response?.data?.message || error.message || 'Unknown error'
-    return Promise.reject(new Error(message))
-  },
-)
+import { useAuthStore } from '@/store/authStore'
 
 export interface SignupRequest {
   username: string
@@ -25,7 +10,7 @@ export interface SignupRequest {
   token: string
 }
 
-export interface SignupResponseData {
+export interface AccessTokenData {
   accessToken: string
 }
 
@@ -33,7 +18,93 @@ export interface EmailVerifyConfirmData {
   token: string
 }
 
+const AUTH_SKIP_REISSUE = /\/(login|logout|signup|reissue)/
+
+async function rawReissueCall(): Promise<string> {
+  const res = await axios.post<ApiResponse<AccessTokenData>>(
+    '/api/auth/reissue',
+    null,
+    { withCredentials: true },
+  )
+  const token = res.data?.data?.accessToken
+  if (!token) throw new Error('토큰 재발급에 실패했습니다.')
+  return token
+}
+
+let refreshPromise: Promise<string> | null = null
+
+export function attachAuthInterceptors(client: AxiosInstance) {
+  client.interceptors.request.use((config) => {
+    const token = useAuthStore.getState().accessToken
+    if (token && config.headers) {
+      config.headers.Authorization = `Bearer ${token}`
+    }
+    return config
+  })
+
+  client.interceptors.response.use(
+    (response) => response,
+    async (error) => {
+      const config = error.config as
+        | (InternalAxiosRequestConfig & { _retry?: boolean })
+        | undefined
+      const status = error.response?.status
+      const backendMessage = error.response?.data?.message
+      const currentToken = useAuthStore.getState().accessToken
+
+      const shouldTryReissue =
+        status === 401 &&
+        config &&
+        !config._retry &&
+        !!currentToken &&
+        !AUTH_SKIP_REISSUE.test(config.url ?? '')
+
+      if (!shouldTryReissue) {
+        return Promise.reject(
+          new Error(backendMessage || error.message || 'Unknown error'),
+        )
+      }
+
+      config._retry = true
+      try {
+        if (!refreshPromise) {
+          refreshPromise = rawReissueCall().finally(() => {
+            refreshPromise = null
+          })
+        }
+        const newToken = await refreshPromise
+        useAuthStore.getState().setAccessToken(newToken)
+        if (config.headers) config.headers.Authorization = `Bearer ${newToken}`
+        return client.request(config)
+      } catch {
+        useAuthStore.getState().clearAuth()
+        return Promise.reject(
+          new Error(backendMessage || '세션이 만료되었습니다. 다시 로그인해주세요.'),
+        )
+      }
+    },
+  )
+}
+
+const authClient = axios.create({
+  baseURL: '/api/auth',
+  headers: { 'Content-Type': 'application/json' },
+  withCredentials: true,
+})
+
+attachAuthInterceptors(authClient)
+
 export const authApi = {
+  login: (username: string, password: string) =>
+    authClient
+      .post<ApiResponse<AccessTokenData>>('/login', { username, password })
+      .then((r) => r.data.data),
+
+  logout: () =>
+    authClient.post<ApiResponse<null>>('/logout').then((r) => r.data),
+
+  reissue: () => rawReissueCall(),
+
   requestEmailVerification: (email: string) =>
     authClient
       .post<ApiResponse<null>>('/signup/email-verifications', { email })
@@ -54,6 +125,6 @@ export const authApi = {
 
   signup: (data: SignupRequest) =>
     authClient
-      .post<ApiResponse<SignupResponseData | null>>('/signup', data)
+      .post<ApiResponse<AccessTokenData | null>>('/signup', data)
       .then((r) => r.data.data),
 }

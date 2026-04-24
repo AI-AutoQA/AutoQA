@@ -12,7 +12,7 @@
  * - Credentials are validated for type but never echoed back in any response,
  *   log line, or output artifact (only host name and outcome are recorded).
  * - crawlOptions are bounded to prevent resource exhaustion (maxPages ≤ 200,
- *   maxDepth ≤ 20, maxParallelTriggers ≤ 8).
+ *   maxDepth ≤ 20, maxParallelPages ≤ 8).
  *
  * Request body:
  * {
@@ -30,7 +30,7 @@
  *   "crawlOptions": {                               // optional
  *     "maxPages":            20,   // default 20, max 200
  *     "maxDepth":            5,    // default 5,  max 20
- *     "maxParallelTriggers": 4     // default 4,  max 8
+ *     "maxParallelPages":    3     // default 3,  max 8
  *   }
  * }
  *
@@ -152,7 +152,7 @@ router.post('/crawl', async (req, res) => {
       return res.status(400).json({ error: '"crawlOptions" must be an object' });
     }
 
-    const { maxPages, maxDepth, maxParallelPages, maxParallelTriggers } = crawlOptions;
+    const { maxPages, maxDepth, maxParallelPages } = crawlOptions;
 
     if (maxPages !== undefined) {
       if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 200) {
@@ -173,13 +173,6 @@ router.post('/crawl', async (req, res) => {
         return res.status(400).json({ error: '"crawlOptions.maxParallelPages" must be an integer between 1 and 8' });
       }
       safeCrawlOptions.maxParallelPages = maxParallelPages;
-    }
-
-    if (maxParallelTriggers !== undefined) {
-      if (!Number.isInteger(maxParallelTriggers) || maxParallelTriggers < 1 || maxParallelTriggers > 8) {
-        return res.status(400).json({ error: '"crawlOptions.maxParallelTriggers" must be an integer between 1 and 8' });
-      }
-      safeCrawlOptions.maxParallelTriggers = maxParallelTriggers;
     }
   }
 

@@ -13,6 +13,7 @@ import com.autoqa.backend.domain.auth.dto.response.FindUsernameResponse;
 import com.autoqa.backend.domain.auth.enums.EmailVerifyPurpose;
 import com.autoqa.backend.domain.auth.service.AccountRecoveryService;
 import com.autoqa.backend.domain.auth.service.EmailService;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -24,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/auth/account-recovery")
+@Tag(name = "Auth - Account Recovery", description = "아이디찾기, 비밀번호 초기화 API")
 public class AccountRecoveryController {
 
     private final EmailService emailService;

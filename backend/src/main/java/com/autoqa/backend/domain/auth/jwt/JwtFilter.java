@@ -65,7 +65,7 @@ public class JwtFilter extends OncePerRequestFilter {
 
         if (!"access".equals(claims.get("category", String.class))) {
             log.error("Not an access token.");
-            response.sendError(HttpStatus.UNAUTHORIZED.value(), "Not an access token.");
+            ResponseUtil.setResponse(response, HttpStatus.UNAUTHORIZED, false, "Not an access token.");
             return;
         }
 

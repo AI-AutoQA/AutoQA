@@ -29,14 +29,14 @@ public class AccessTokenRepositoryRedis implements AccessTokenRepository {
     }
 
     @Override
-    public void saveInvalidationTime(String email, long invalidatedAtMs) {
-        redisTemplate.opsForValue().set(EXPIRED_PREFIX + email, String.valueOf(invalidatedAtMs),
+    public void saveInvalidationTime(String username, long invalidatedAtMs) {
+        redisTemplate.opsForValue().set(EXPIRED_PREFIX + username, String.valueOf(invalidatedAtMs),
             jwtProperties.getAccessTokenValidity(), TimeUnit.MILLISECONDS);
     }
 
     @Override
-    public Optional<Long> findInvalidationTime(String email) {
-        String value = redisTemplate.opsForValue().get(EXPIRED_PREFIX + email);
+    public Optional<Long> findInvalidationTime(String username) {
+        String value = redisTemplate.opsForValue().get(EXPIRED_PREFIX + username);
         return Optional.ofNullable(value).map(Long::parseLong);
     }
 }

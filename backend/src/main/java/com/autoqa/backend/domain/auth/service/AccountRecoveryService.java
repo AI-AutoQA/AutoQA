@@ -64,8 +64,10 @@ public class AccountRecoveryService {
 
         emailVerifyRepository.deleteVerificationToken(prefix);
         long changedAtMs = System.currentTimeMillis();
-        refreshTokenRepository.deleteAll(dto.username());
-        accessTokenRepository.saveInvalidationTime(email, changedAtMs);
+
+        String username = dto.username();
+        refreshTokenRepository.deleteAll(username);
+        accessTokenRepository.saveInvalidationTime(username, changedAtMs);
     }
 
     private User validateTokenAndUser(EmailTokenDto dto, String prefix, String email) {

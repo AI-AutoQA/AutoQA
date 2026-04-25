@@ -9,8 +9,8 @@ public interface AccessTokenRepository {
 
     boolean isBlacklisted(String accessToken);
 
-    // 패스워드 변경 / 유저 삭제 - 이메일 단위 시각 기반
-    void saveInvalidationTime(String email, long invalidatedAtMs);
+    // 패스워드 변경 / 유저 삭제
+    void saveInvalidationTime(String username, long invalidatedAtMs);
 
-    Optional<Long> findInvalidationTime(String email);
+    Optional<Long> findInvalidationTime(String username);
 }

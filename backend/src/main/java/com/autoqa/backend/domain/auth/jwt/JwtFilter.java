@@ -65,7 +65,7 @@ public class JwtFilter extends OncePerRequestFilter {
 
         if (!"access".equals(claims.get("category", String.class))) {
             log.error("Not an access token.");
-            response.sendError(HttpStatus.UNAUTHORIZED.value(), "Not an access token.");
+            ResponseUtil.setResponse(response, HttpStatus.UNAUTHORIZED, false, "Not an access token.");
             return;
         }
 
@@ -95,8 +95,8 @@ public class JwtFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
 
         return path.startsWith("/api/auth/") ||
-            path.startsWith("/api/swagger-ui") ||
-            path.startsWith("/api/api-docs") ||
+            path.startsWith("/swagger-ui") ||
+            path.startsWith("/api-docs") ||
             path.equals("/error") ||
             path.equals("/favicon.ico") ||
             path.equals("/health");

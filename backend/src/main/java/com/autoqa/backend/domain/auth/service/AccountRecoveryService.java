@@ -53,7 +53,7 @@ public class AccountRecoveryService {
         User user = validateTokenAndUser(dto, prefix, email);
 
         char[] availableChar = new char[]{'2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'M', 'N', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'};
-        String newPassword = NanoIdUtils.randomNanoId(new SecureRandom(), availableChar, 12);
+        String newPassword = "R4" + NanoIdUtils.randomNanoId(new SecureRandom(), availableChar, 10);
         user.updatePassword(passwordEncoder.encode(newPassword));
 
         String subject = "[AutoQA] 임시 비밀번호가 발급되었습니다.";
@@ -64,8 +64,10 @@ public class AccountRecoveryService {
 
         emailVerifyRepository.deleteVerificationToken(prefix);
         long changedAtMs = System.currentTimeMillis();
-        refreshTokenRepository.deleteAll(email);
-        accessTokenRepository.saveInvalidationTime(email, changedAtMs);
+
+        String username = dto.username();
+        refreshTokenRepository.deleteAll(username);
+        accessTokenRepository.saveInvalidationTime(username, changedAtMs);
     }
 
     private User validateTokenAndUser(EmailTokenDto dto, String prefix, String email) {

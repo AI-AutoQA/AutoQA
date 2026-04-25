@@ -7,6 +7,7 @@ import com.autoqa.backend.domain.auth.dto.request.LoginRequest;
 import com.autoqa.backend.domain.auth.dto.response.JwtResponse;
 import com.autoqa.backend.domain.auth.service.AuthService;
 import com.autoqa.backend.domain.auth.util.CookieUtil;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -16,6 +17,7 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/auth")
+@Tag(name = "Auth", description = "로그인 관련 API")
 public class AuthController {
 
     private final AuthService authService;

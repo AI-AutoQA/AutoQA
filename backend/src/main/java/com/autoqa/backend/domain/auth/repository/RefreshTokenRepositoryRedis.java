@@ -40,8 +40,8 @@ public class RefreshTokenRepositoryRedis implements RefreshTokenRepository {
     }
 
     @Override
-    public void deleteAll(String email) {
-        String pattern = KEY_PREFIX + email + ":*";
+    public void deleteAll(String username) {
+        String pattern = KEY_PREFIX + username + ":*";
         ScanOptions options = ScanOptions.scanOptions().match(pattern).count(100).build();
 
         try (Cursor<String> cursor = redisTemplate.scan(options)) {

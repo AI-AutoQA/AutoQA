@@ -95,8 +95,8 @@ public class JwtFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
 
         return path.startsWith("/api/auth/") ||
-            path.startsWith("/api/swagger-ui") ||
-            path.startsWith("/api/api-docs") ||
+            path.startsWith("/swagger-ui") ||
+            path.startsWith("/api-docs") ||
             path.equals("/error") ||
             path.equals("/favicon.ico") ||
             path.equals("/health");

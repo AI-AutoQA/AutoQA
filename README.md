@@ -14,7 +14,11 @@ AutoQA는 사용자가 테스트 대상 URL과 시나리오를 입력하면, AI�
 ├── frontend/       React 18 + TypeScript + Vite + TailwindCSS + Zustand
 ├── playwright/     Node.js + Express — SQS 소비, Playwright 테스트 실행
 ├── ai/             FastAPI (Python 3.12) — 스크립트 생성 및 결과 분석
-├── infra/          docker-compose, LocalStack, MinIO 설정
+├── infra/
+│   ├── docker-compose.yml        ← 로컈 개발용 (PostgreSQL, Redis, LocalStack, MinIO)
+│   ├── ec2-setup/                ← 프로덕션 EC2 설정 (setup.sh, nginx.conf, docker-compose)
+│   ├── terraform/main/           ← AWS 리소스 (VPC, RDS, SQS, S3, ECR, ECS, IAM)
+│   └── SETUP-GUIDE.md            ← 프로덕션 인프라 구축 가이드
 ├── docs/           로컬 실행, API, 이벤트, 데모 시나리오 문서
 └── .gitlab/        MR 템플릿
 ```
@@ -29,7 +33,9 @@ AutoQA는 사용자가 테스트 대상 URL과 시나리오를 입력하면, AI�
 | **frontend** | 대시보드, 프로젝트/잡 관리 UI, 실시간 로그 콘솔 |
 | **playwright** | SQS long-polling으로 잡 수신 → Playwright 브라우저 테스트 실행 |
 | **ai** | testType·scenarioPrompt 기반 Playwright 스크립트 생성, 결과 분석 |
-| **infra** | PostgreSQL, Redis, LocalStack(SQS/SNS), MinIO 로컬 구동 |
+| **infra/docker-compose** | 로컈 개발용 인프라 (PostgreSQL, Redis, LocalStack, MinIO) |
+| **infra/ec2-setup** | 프로덕션 EC2: Backend/Frontend/Redis/Jenkins 컨테이너 + Nginx |
+| **infra/terraform** | AWS 클라우드: VPC, RDS, SQS, S3, ECR, ECS Fargate, IAM |
 
 ---
 
@@ -61,11 +67,23 @@ docker compose up --build
 
 ---
 
+## 프로덕션 배포
+
+[infra/SETUP-GUIDE.md](infra/SETUP-GUIDE.md) 상세 가이드 오켈
+
+**프로덕션 구조**:
+- 외부 EC2: Backend + Frontend + Redis + Jenkins (Docker 컨테이너)
+- AWS: VPC, RDS PostgreSQL 15, SQS, S3, ECR, ECS Fargate (Playwright Worker)
+- GCP: AI 서버 (Cloud Run)
+
+---
+
 ## 문서 목록
 
 | 문서 | 내용 |
 |---|---|
 | [docs/local-run.md](docs/local-run.md) | 로컬 개발 환경 구성 및 실행 방법 |
+| [docs/jenkins-setup.md](docs/jenkins-setup.md) | Jenkins CI/CD 파이프라인 설정 가이드 |
 | [docs/api-overview.md](docs/api-overview.md) | REST API 엔드포인트 목록 |
 | [docs/realtime-events.md](docs/realtime-events.md) | Redis Pub/Sub & WebSocket 이벤트 명세 |
 | [docs/demo-scenario.md](docs/demo-scenario.md) | 데모 시연 시나리오 |

@@ -91,9 +91,18 @@ ws.onmessage = (event) => {
 
 ---
 
-## SQS 잡 메시지
+## SQS 메시지
 
-Backend가 테스트 잡 생성 시 `autoqa-jobs` 큐에 발행합니다.
+AutoQA는 작업 유형에 따라 두 개의 큐를 사용합니다.
+
+| 큐 | 로컈 (LocalStack) | 프로덕션 (AWS) | 역할 |
+|---|---|---|---|
+| 분석 큐 | `qa-analysis-queue` | `autoqa-analyze-queue` | Backend → AI 서버 테스트 분석 요청 |
+| 실행 큐 | `qa-execute-queue` | `autoqa-execute-queue` | AI 서버 → Playwright Worker 실행 요청 |
+
+### 분석 큐 메시지 형식
+
+Backend가 테스트 잡 생성 시 분석 큐에 발행합니다.
 
 ```json
 {
@@ -134,6 +143,6 @@ Worker가 Redis에 발행하는 `message` 필드는 아래 접두어를 가집�
 | `[START]` | 잡 시작 |
 | `[AI]` | AI 스크립트 생성 단계 |
 | `[PLAYWRIGHT]` | 브라우저 실행/테스트 단계 |
-| `[MINIO]` | 결과 업로드 단계 |
+| `[S3]` | 결과 업로드 단계 |
 | `[DONE]` | 잡 완료 |
 | `[ERROR]` | 오류 발생 |

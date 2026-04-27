@@ -90,15 +90,20 @@ uvicorn app.main:app --reload --port 8000
 
 ---
 
-## LocalStack SQS/SNS 확인
+## LocalStack SQS 확인
 
 ```bash
 # 큐 목록 확인
 aws --endpoint-url=http://localhost:4566 sqs list-queues --region ap-northeast-2
 
-# 메시지 수신 테스트
+# 분석 요청 큐 테스트
 aws --endpoint-url=http://localhost:4566 sqs receive-message \
-  --queue-url http://localhost:4566/000000000000/autoqa-jobs \
+  --queue-url http://localhost:4566/000000000000/qa-analysis-queue \
+  --region ap-northeast-2
+
+# 실행 요청 큐 테스트
+aws --endpoint-url=http://localhost:4566 sqs receive-message \
+  --queue-url http://localhost:4566/000000000000/qa-execute-queue \
   --region ap-northeast-2
 ```
 

@@ -34,6 +34,11 @@ public class QaSqsPublisher {
         publish(analysisQueueUrl, message);
     }
 
+    // SCENARIO_GENERATE: AI 시나리오 생성 서버 consume
+    public void publishAnalyze(Object message) {
+        publish(analysisQueueUrl, message);
+    }
+
     // QA_EXECUTE: Node 실행 서버 consume
     public void publishExecute(Object message) {
         publish(executeQueueUrl, message);

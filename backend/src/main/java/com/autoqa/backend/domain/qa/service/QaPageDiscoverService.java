@@ -10,7 +10,6 @@ import org.springframework.stereotype.Service;
 import com.autoqa.backend.domain.qa.dto.event.QaEvent;
 import com.autoqa.backend.domain.qa.dto.message.PageDiscoverMessage;
 import com.autoqa.backend.domain.qa.dto.response.PageDiscoverResponse;
-import com.autoqa.backend.domain.qa.enums.DiscoverStatus;
 import com.autoqa.backend.infrastructure.aws.QaSqsPublisher;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
 import com.autoqa.backend.infrastructure.redis.QaRedisPublisher;
@@ -21,8 +20,8 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * 페이지 탐색 서비스.
- * UUID를 생성하여 Redis에 파이프라인 상태 저장 후 SQS에 PAGE_DISCOVER 발행.
- * 실제 BFS 탐색은 외부 서버가 수행하며, 완료 시 QaRedisSubscriber가 Redis 상태 갱신.
+ * UUID 생성 후 Redis에 파이프라인 상태 저장 → SQS PAGE_DISCOVER 발행.
+ * 외부 페이지 탐색 서버가 BFS 수행 후 PAGE_DISCOVER_DONE 이벤트로 결과 전달.
  */
 @Slf4j
 @Service
@@ -33,42 +32,41 @@ public class QaPageDiscoverService {
     private final QaSqsPublisher sqsPublisher;
     private final QaRedisPublisher redisPublisher;
 
-    public PageDiscoverResponse discover(String targetUrl) {
+    public PageDiscoverResponse discover(String pageUrl) {
         String reportId = UUID.randomUUID().toString();
         LocalDateTime now = LocalDateTime.now();
 
         QaPipelineState state = QaPipelineState.builder()
                 .reportId(reportId)
-                .targetUrl(targetUrl)
+                .pageUrl(pageUrl)
                 .createdAt(now)
                 .build();
         redisStateService.save(state);
 
-        publishEvent(reportId, "PAGE_DISCOVER_STARTED", reportId, "페이지 탐색 요청 시작",
-                Map.of("targetUrl", targetUrl));
+        publishEvent(reportId, "PAGE_DISCOVER_STARTED", "페이지 탐색 요청 시작",
+                Map.of("pageUrl", pageUrl));
 
         PageDiscoverMessage msg = PageDiscoverMessage.builder()
                 .reportId(reportId)
-                .targetUrl(targetUrl)
+                .pageUrl(pageUrl)
                 .build();
         sqsPublisher.publishPageDiscover(msg);
-        log.info("PAGE_DISCOVER published to SQS: reportId={}, targetUrl={}", reportId, targetUrl);
+        log.info("PAGE_DISCOVER published to SQS: reportId={}, pageUrl={}", reportId, pageUrl);
 
         return PageDiscoverResponse.builder()
                 .reportId(reportId)
-                .targetUrl(targetUrl)
-                .discoverStatus(DiscoverStatus.RUNNING)
+                .pageUrl(pageUrl)
+                .status("RUNNING")
                 .discoveredPageCount(0)
                 .pages(List.of())
                 .createdAt(now)
                 .build();
     }
 
-    private void publishEvent(String reportId, String eventType, String reportIdData,
-                              String message, Object data) {
+    private void publishEvent(String reportId, String eventType, String message, Object data) {
         QaEvent event = QaEvent.builder()
                 .eventType(eventType)
-                .reportId(reportIdData)
+                .reportId(reportId)
                 .message(message)
                 .data(data)
                 .build();

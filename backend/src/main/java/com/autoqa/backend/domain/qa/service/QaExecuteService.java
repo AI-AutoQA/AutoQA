@@ -22,10 +22,9 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * QA 실행 서비스.
- * Redis 파이프라인 상태에서 jobId를 읽고, qa:{jobId} 에서 시나리오 목록을 가져와
- * scenario 단위로 QA_EXECUTE SQS 메시지 발행. DB 조회/저장 없음.
- * 실행 완료 후 Node 서버가 /api/qa/execute/callback 을 호출하면 DB에 저장.
- * 이벤트 채널: qa:report:{reportId}:execute
+ * Redis 파이프라인 상태에서 jobId 조회 → qa:{jobId}에서 시나리오 목록 읽기 →
+ * 시나리오 단위로 QA_EXECUTE SQS 메시지 발행 (pageIndex + scenarioIndex 포함).
+ * Node 실행 서버가 컨슘 후 실행, 결과는 /api/qa/execute/callback으로 전달.
  */
 @Slf4j
 @Service
@@ -75,29 +74,16 @@ public class QaExecuteService {
                 QaExecuteMessage msg = QaExecuteMessage.builder()
                         .jobId(jobId)
                         .reportId(reportId)
-                        .scenarioIndex(item.getIndex())
+                        .pageIndex(item.getPageIndex())
+                        .scenarioIndex(item.getScenarioIndex())
                         .testBrowser(testBrowser)
                         .build();
                 try {
                     sqsPublisher.publishExecute(msg);
                     queued++;
                 } catch (Exception e) {
-                    log.error("Failed to publish QA_EXECUTE for scenarioIndex={}: {}", item.getIndex(), e.getMessage());
-                }
-            }
-        } else {
-            for (int i = 0; i < scenarioCount; i++) {
-                QaExecuteMessage msg = QaExecuteMessage.builder()
-                        .jobId(jobId)
-                        .reportId(reportId)
-                        .scenarioIndex(i)
-                        .testBrowser(testBrowser)
-                        .build();
-                try {
-                    sqsPublisher.publishExecute(msg);
-                    queued++;
-                } catch (Exception e) {
-                    log.error("Failed to publish QA_EXECUTE for scenarioIndex={}: {}", i, e.getMessage());
+                    log.error("Failed to publish QA_EXECUTE for pageIndex={}, scenarioIndex={}: {}",
+                            item.getPageIndex(), item.getScenarioIndex(), e.getMessage());
                 }
             }
         }
@@ -113,8 +99,7 @@ public class QaExecuteService {
                 .build();
     }
 
-    private void publishEvent(String reportId, String jobId, String eventType,
-                              String message, Object data) {
+    private void publishEvent(String reportId, String jobId, String eventType, String message, Object data) {
         QaEvent event = QaEvent.builder()
                 .eventType(eventType)
                 .reportId(reportId)

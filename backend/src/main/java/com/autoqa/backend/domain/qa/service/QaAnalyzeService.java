@@ -18,9 +18,8 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * 시나리오 생성 서비스.
- * Redis 파이프라인 상태에서 s3Url을 확인하고 시나리오 생성 서버를 호출.
- * 완료 시 Redis 상태에 jobId 저장. DB 조회/저장 없음.
- * 이벤트 채널: qa:report:{reportId}:scenario-generate
+ * Redis 파이프라인 상태에 jobId/s3Url 저장 후 외부 AI 서버 호출.
+ * jobId는 DB에 저장되지 않고 Redis에서만 유지 (qa:{jobId} 조회용).
  */
 @Slf4j
 @Service
@@ -80,8 +79,7 @@ public class QaAnalyzeService {
         }
     }
 
-    private void publishEvent(String reportId, String jobId, String eventType,
-                              String message, Object data) {
+    private void publishEvent(String reportId, String jobId, String eventType, String message, Object data) {
         QaEvent event = QaEvent.builder()
                 .eventType(eventType)
                 .reportId(reportId)

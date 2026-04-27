@@ -22,6 +22,12 @@ export interface UsernameRecoveryData {
   username: string
 }
 
+export interface PasswordResetRequest {
+  username: string
+  email: string
+  token: string
+}
+
 const AUTH_SKIP_REISSUE = /\/(login|logout|signup|reissue)/
 
 async function rawReissueCall(): Promise<string> {
@@ -157,4 +163,25 @@ export const authApi = {
         token,
       })
       .then((r) => r.data.data),
+
+  requestPasswordEmailVerification: (email: string) =>
+    authClient
+      .post<ApiResponse<null>>(
+        '/account-recovery/password/email-verifications',
+        { email },
+      )
+      .then((r) => r.data),
+
+  confirmPasswordEmailVerification: (email: string, code: string) =>
+    authClient
+      .post<ApiResponse<EmailVerifyConfirmData>>(
+        '/account-recovery/password/email-verifications/confirm',
+        { email, code },
+      )
+      .then((r) => r.data.data),
+
+  resetPassword: (data: PasswordResetRequest) =>
+    authClient
+      .post<ApiResponse<null>>('/account-recovery/password/reset', data)
+      .then((r) => r.data),
 }

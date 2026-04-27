@@ -1,15 +1,13 @@
 package com.autoqa.backend.domain.qa.entity;
 
-import com.autoqa.backend.domain.qa.enums.StepStatus;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
-import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "qa_steps")
+@Table(name = "qa_step")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @AllArgsConstructor
@@ -18,45 +16,46 @@ public class QaStep {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "step_id")
     private Long id;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "scenario_id", nullable = false)
     private QaScenario scenario;
 
-    @Column
+    @Column(name = "step_name", length = 255, nullable = false)
+    private String stepName;
+
+    // ERD 외 필드, 시나리오 내 스텝 순서 보장용
+    @Column(name = "step_order", nullable = false)
     private Integer stepOrder;
 
-    @Column(length = 100)
-    private String action;
+    @Column(name = "action_type", length = 30, nullable = false)
+    private String actionType;
 
-    @Column(length = 500)
+    // ERD 외 필드, 클릭/입력 대상 셀렉터
+    @Column(columnDefinition = "TEXT")
     private String target;
 
-    @Column(columnDefinition = "TEXT")
+    // ERD 외 필드, 기대 결과
+    @Column(name = "expected_result", columnDefinition = "TEXT")
     private String expectedResult;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20)
+    @Column(length = 30, nullable = false)
+    private String status;
+
+    @Column(length = 255, nullable = false)
     @Builder.Default
-    private StepStatus status = StepStatus.PENDING;
+    private String log = "";
 
-    @Column(columnDefinition = "TEXT")
-    private String errorMessage;
+    @Column(name = "image_url", length = 255, nullable = false)
+    private String imageUrl;
 
-    @Column
+    // ERD 외 필드, 스텝 소요 시간
+    @Column(name = "duration_ms")
     private Long durationMs;
 
     @CreationTimestamp
-    @Column(updatable = false)
+    @Column(name = "created_at", updatable = false, nullable = false)
     private LocalDateTime createdAt;
-
-    @UpdateTimestamp
-    private LocalDateTime updatedAt;
-
-    public void complete(StepStatus status, String errorMessage, Long durationMs) {
-        this.status = status;
-        this.errorMessage = errorMessage;
-        this.durationMs = durationMs;
-    }
 }

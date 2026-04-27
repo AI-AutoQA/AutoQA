@@ -2,12 +2,9 @@ package com.autoqa.backend.domain.qa.entity;
 
 import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
-
-import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "qa_pages")
+@Table(name = "qa_page")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @AllArgsConstructor
@@ -16,16 +13,22 @@ public class QaPage {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "page_id")
     private Long id;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "report_id", nullable = false)
     private QaReport report;
 
-    @Column(nullable = false)
+    @Column(name = "page_url", columnDefinition = "TEXT", nullable = false)
     private String pageUrl;
 
-    @CreationTimestamp
-    @Column(updatable = false)
-    private LocalDateTime createdAt;
+    @Column(length = 30, nullable = false)
+    private String status;
+
+    @Column(name = "image_url", length = 255, nullable = false)
+    private String imageUrl;
+
+    @Column(name = "page_report", columnDefinition = "json")
+    private String pageReport;
 }

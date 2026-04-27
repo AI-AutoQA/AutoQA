@@ -64,6 +64,19 @@ public class QaRedisStateService {
         save(state);
     }
 
+    public void updateStatus(String reportId, String status) {
+        QaPipelineState state = getOrThrow(reportId);
+        state.setStatus(status);
+        save(state);
+    }
+
+    public void markFailed(String reportId, String failureReason) {
+        QaPipelineState state = getOrThrow(reportId);
+        state.setStatus("FAILED");
+        state.setFailureReason(failureReason);
+        save(state);
+    }
+
     public void delete(String reportId) {
         stringRedisTemplate.delete(KEY_PREFIX + reportId);
         log.debug("Pipeline state deleted: reportId={}", reportId);

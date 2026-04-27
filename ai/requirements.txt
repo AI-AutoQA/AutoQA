@@ -14,3 +14,12 @@ torch>=2.2.0
 transformers>=4.47.0
 peft>=0.14.0
 accelerate>=0.26.0
+bitsandbytes>=0.43.0
+
+# ── test_server.py (GGUF 백엔드) 전용 ───────────────────────────────────────
+# CUDA 가속으로 빌드하려면:
+#   set CMAKE_ARGS=-DGGML_CUDA=on
+#   pip install llama-cpp-python --upgrade --force-reinstall --no-cache-dir
+llama-cpp-python>=0.3.2
+psutil>=5.9.0
+nvidia-ml-py>=12.0.0   # _mem_snapshot() 의 GPU 측정 (선택)

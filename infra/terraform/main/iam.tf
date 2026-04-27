@@ -44,7 +44,6 @@ resource "aws_iam_role_policy" "ecs_worker_task" {
         Action = ["secretsmanager:GetSecretValue"]
         Resource = [
           aws_secretsmanager_secret.db.arn,
-          aws_secretsmanager_secret.redis.arn,
           aws_secretsmanager_secret.gcp_ai.arn,
         ]
       },
@@ -114,7 +113,6 @@ resource "aws_iam_user_policy" "ec2_app" {
         Action = ["secretsmanager:GetSecretValue"]
         Resource = [
           aws_secretsmanager_secret.db.arn,
-          aws_secretsmanager_secret.redis.arn,
           aws_secretsmanager_secret.gcp_ai.arn,
         ]
       },
@@ -144,7 +142,7 @@ resource "aws_iam_access_key" "ec2_app" {
   # https://developer.hashicorp.com/terraform/language/backend/s3
 }
 
-# ── IAM User: ec2-jenkins (CI/CD — ECR push + ECS deploy) ─────────────────
+# ── IAM User: ec2-jenkins (CI/CD — Playwright ECR push + ECS deploy) ──────
 resource "aws_iam_user" "ec2_jenkins" {
   name = "${var.project}-ec2-jenkins"
   tags = { Name = "${var.project}-ec2-jenkins", Purpose = "Jenkins CI/CD on external EC2" }
@@ -157,6 +155,7 @@ resource "aws_iam_user_policy" "ec2_jenkins" {
     Version = "2012-10-17"
     Statement = [
       {
+        # Playwright 이미지를 ECR에 push (backend/frontend는 로컬 빌드이므로 불필요)
         Sid    = "ECRPush"
         Effect = "Allow"
         Action = [
@@ -174,6 +173,7 @@ resource "aws_iam_user_policy" "ec2_jenkins" {
         Resource = "*"
       },
       {
+        # Playwright 이미지 push 후 ECS 서비스 롤링 업데이트
         Sid    = "ECSdeploy"
         Effect = "Allow"
         Action = [

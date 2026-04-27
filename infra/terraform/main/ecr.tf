@@ -1,11 +1,13 @@
 # ──────────────────────────────────────────────────────────────────────────
 # ECR (Elastic Container Registry)
-# 컨테이너 이미지 저장소 3개: backend / playwright / ai
+# 컨테이너 이미지 저장소 2개: playwright / ai
+#
+# ※ backend / frontend는 외부 EC2에서 로컈 빌드 후 직접 docker run 사용 (ECR 미사용)
 # Lifecycle: untagged 7일 삭제, 태그된 이미지는 10개까지 보관
 # ──────────────────────────────────────────────────────────────────────────
 
 locals {
-  ecr_repos = ["backend", "playwright", "ai"]
+  ecr_repos = ["playwright", "ai"]
 }
 
 resource "aws_ecr_repository" "main" {
@@ -35,7 +37,7 @@ resource "aws_ecr_lifecycle_policy" "main" {
     rules = [
       {
         rulePriority = 1
-        description  = "sha- 또는 v 접두사 태그: 최신 10개만 유지"
+        description  = "Keep latest 10 tagged images (sha- or v prefix)"
         selection = {
           tagStatus     = "tagged"
           tagPrefixList = ["sha-", "v"]
@@ -46,7 +48,7 @@ resource "aws_ecr_lifecycle_policy" "main" {
       },
       {
         rulePriority = 2
-        description  = "untagged 이미지: 7일 후 삭제"
+        description  = "Delete untagged images after 7 days"
         selection = {
           tagStatus   = "untagged"
           countType   = "sinceImagePushed"

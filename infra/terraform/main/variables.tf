@@ -58,22 +58,23 @@ variable "db_password" {
   sensitive   = true
 }
 
-variable "db_instance_class" {
-  description = "RDS 인스턴스 타입 (데모: db.t4g.small)"
+variable "redis_password" {
+  description = "EC2 Docker Redis 비밀번호 (ECS Worker 환경변수로 전달됩니다)"
   type        = string
-  default     = "db.t4g.small"
+  sensitive   = true
+  default     = ""
 }
 
-# ── ElastiCache Redis ──────────────────────────────────────────────────────
-variable "redis_node_type" {
-  description = "ElastiCache 노드 타입 (데모: cache.t4g.micro)"
+variable "db_instance_class" {
+  description = "RDS 인스턴스 타입 (데모: db.t4g.micro)"
   type        = string
-  default     = "cache.t4g.micro"
+  default     = "db.t4g.micro"
 }
+
 
 # ── ECS Playwright Worker ──────────────────────────────────────────────────
 variable "worker_image_tag" {
-  description = "ECR 이미지 태그. 첫 배포 시 'latest' 사용 가능. 이후 Jenkins가 갱신합니다."
+  description = "ECR 이미지 태그. 첫 배포 시 'latest' 사용 가능. 이후는 Jenkins가 갱신합니다."
   type        = string
   default     = "latest"
 }
@@ -81,13 +82,13 @@ variable "worker_image_tag" {
 variable "worker_cpu" {
   description = "ECS Task CPU 단위 (1024 = 1 vCPU)"
   type        = number
-  default     = 2048
+  default     = 4096
 }
 
 variable "worker_memory" {
   description = "ECS Task 메모리 (MB)"
   type        = number
-  default     = 4096
+  default     = 16384
 }
 
 variable "worker_max_count" {

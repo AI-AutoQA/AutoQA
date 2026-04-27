@@ -36,17 +36,20 @@ resource "aws_db_instance" "main" {
   vpc_security_group_ids = [aws_security_group.rds.id]
   parameter_group_name   = aws_db_parameter_group.main.name
 
-  # 자동 백업 (7일 보관, 새벽 3시)
-  backup_retention_period = 7
+  # 외부 EC2(VPC 외부)에서 접근 가능하도록 공인 DNS 엔드포인트 부여
+  # 실제 접근 허용 여부는 Security Group(ext_ec2_eip)으로 제어
+  publicly_accessible = true
+
+  # 자동 백업 (1일 보관, 데모 최소화)
+  backup_retention_period = 1
   backup_window           = "03:00-04:00"
   maintenance_window      = "Mon:04:00-Mon:05:00"
 
-  # 실수로 삭제되지 않도록 보호 (terraform destroy 시에도 에러)
-  deletion_protection = true
+  # 데모: 삭제 보호 비활성화 (terraform destroy 정상 동작)
+  deletion_protection = false
 
-  # 삭제 전 최종 스냅샷 생성
-  skip_final_snapshot       = false
-  final_snapshot_identifier = "${var.project}-postgres-final"
+  # 데모: 최종 스냅샷 건너뜀 (snapshot already exists from prior destroy)
+  skip_final_snapshot = true
 
   # 데모: 단일 AZ (운영 전환 시 true로 변경 권장)
   multi_az = false
@@ -57,8 +60,8 @@ resource "aws_db_instance" "main" {
 # DB 접속 정보를 Secrets Manager에 자동 저장
 resource "aws_secretsmanager_secret" "db" {
   name                    = "${var.project}/prod/rds/master"
-  description             = "AutoQA RDS PostgreSQL 접속 정보"
-  recovery_window_in_days = 7   # 삭제 후 7일간 복구 가능
+  description             = "AutoQA RDS PostgreSQL connection info"
+  recovery_window_in_days = 0
   tags                    = { Name = "${var.project}-rds-secret" }
 }
 
@@ -79,7 +82,7 @@ resource "aws_secretsmanager_secret_version" "db" {
 # GCP AI API 키 저장 공간 (값은 GCP 콘솔에서 수동으로 업데이트)
 resource "aws_secretsmanager_secret" "gcp_ai" {
   name                    = "${var.project}/prod/gcp/ai-api-key"
-  description             = "GCP AI 서버 API 키 (GCP 콘솔에서 값 수동 입력 필요)"
-  recovery_window_in_days = 7
+  description             = "GCP AI server API key (update value manually via GCP console)"
+  recovery_window_in_days = 0
   tags                    = { Name = "${var.project}-gcp-ai-secret" }
 }

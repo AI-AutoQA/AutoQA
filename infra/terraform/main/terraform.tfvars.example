@@ -13,7 +13,13 @@ ext_ec2_eip = "1.2.3.4"
 # RDS
 db_name     = "autoqa"
 db_username = "autoqa"
-db_password = "CHANGE_ME_STRONG_PASSWORD_16CHARS"   # 16자 이상 권장
+db_password    = "CHANGE_ME_STRONG_PASSWORD_16CHARS"   # 16자 이상 권장
+redis_password = ""   # EC2 Docker Redis 비밀번호 (비워두면 인증 없음, 운영 시 설정 권장)
 
 # 알람 이메일 (생략 가능)
 alert_email = "ops@example.com"
+
+# Playwright Worker (ECS Fargate)
+# worker_cpu    = 4096    # 4 vCPU (기본값)
+# worker_memory = 16384   # 16 GB (기본값)
+# worker_max_count = 4    # 최대 동시 실행 수 (기본값)

@@ -3,8 +3,8 @@
 #
 # 구조:
 #   Public  Subnet (2AZ) ← NAT Gateway, 인터넷 진입점
-#   Private Subnet (2AZ) ← ECS Playwright Worker (인터넷 직접 노출 없음)
-#   DB      Subnet (2AZ) ← RDS, ElastiCache (인터넷 단절)
+#   Private Subnet (2AZ) ← ECS Playwright Worker (인터넷 직접 노애 없음)
+#   DB      Subnet (2AZ) ← RDS (인터넷 단절)
 # ──────────────────────────────────────────────────────────────────────────
 
 locals {
@@ -45,7 +45,7 @@ resource "aws_subnet" "private" {
   tags = { Name = "${var.project}-private-${count.index + 1}" }
 }
 
-# DB: 10.0.21.0/24, 10.0.22.0/24 (RDS / ElastiCache)
+# DB: 10.0.21.0/24, 10.0.22.0/24 (RDS)
 resource "aws_subnet" "db" {
   count             = 2
   vpc_id            = aws_vpc.main.id
@@ -62,6 +62,7 @@ resource "aws_internet_gateway" "main" {
 }
 
 # ── NAT Gateway (Private → 인터넷, 1개로 비용 최소화) ────────────────────
+# Worker EC2(Private)가 SQS/S3/ECR/Secrets Manager 접근 및 Playwright 외부 URL 호출 시 필요
 resource "aws_eip" "nat" {
   domain     = "vpc"
   depends_on = [aws_internet_gateway.main]
@@ -70,7 +71,7 @@ resource "aws_eip" "nat" {
 
 resource "aws_nat_gateway" "main" {
   allocation_id = aws_eip.nat.id
-  subnet_id     = aws_subnet.public[0].id   # Public 서브넷 첫 번째 AZ
+  subnet_id     = aws_subnet.public[0].id
 
   tags       = { Name = "${var.project}-nat" }
   depends_on = [aws_internet_gateway.main]

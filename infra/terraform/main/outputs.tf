@@ -19,15 +19,15 @@ output "db_subnet_ids" {
   value       = aws_subnet.db[*].id
 }
 
-# ── 데이터베이스 ──────────────────────────────────────────────────────────
+output "nat_eip" {
+  description = "NAT Gateway EIP (EC2 UFW Redis 허용 시 이 IP만 화이트리스트에 추가)"
+  value       = aws_eip.nat.public_ip
+}
+
+# ── 데이터베이스 ───────────────────────────────────────────────────────────────────
 output "rds_endpoint" {
   description = "RDS PostgreSQL 접속 호스트 (포트: 5432)"
   value       = aws_db_instance.main.address
-}
-
-output "redis_endpoint" {
-  description = "ElastiCache Redis 기본 엔드포인트 (포트: 6379, TLS 사용)"
-  value       = aws_elasticache_replication_group.main.primary_endpoint_address
 }
 
 # ── 큐 ────────────────────────────────────────────────────────────────────
@@ -53,11 +53,7 @@ output "artifacts_bucket" {
 }
 
 # ── 컨테이너 레지스트리 ───────────────────────────────────────────────────
-output "ecr_backend_url" {
-  description = "Backend ECR 리포지토리 URL"
-  value       = aws_ecr_repository.main["backend"].repository_url
-}
-
+# backend/frontend는 EC2 로컬 빌드이므로 ECR 없음
 output "ecr_playwright_url" {
   description = "Playwright Worker ECR 리포지토리 URL"
   value       = aws_ecr_repository.main["playwright"].repository_url
@@ -68,7 +64,7 @@ output "ecr_ai_url" {
   value       = aws_ecr_repository.main["ai"].repository_url
 }
 
-# ── ECS ───────────────────────────────────────────────────────────────────
+# ── ECS ───────────────────────────────────────────────────────────────────────
 output "ecs_cluster_name" {
   description = "ECS 클러스터 이름 (Jenkins 배포 시 사용)"
   value       = aws_ecs_cluster.main.name

@@ -16,25 +16,25 @@
 # ── 로그 그룹 (외부 EC2 CloudWatch Agent가 전송하는 대상) ─────────────────
 resource "aws_cloudwatch_log_group" "ec2_nginx" {
   name              = "/autoqa/ec2/nginx"
-  retention_in_days = 30
+  retention_in_days = 7
   tags              = { Name = "${var.project}-ec2-nginx-logs" }
 }
 
 resource "aws_cloudwatch_log_group" "ec2_backend" {
   name              = "/autoqa/ec2/backend"
-  retention_in_days = 30
+  retention_in_days = 7
   tags              = { Name = "${var.project}-ec2-backend-logs" }
 }
 
 resource "aws_cloudwatch_log_group" "ec2_jenkins" {
   name              = "/autoqa/ec2/jenkins"
-  retention_in_days = 30
+  retention_in_days = 7
   tags              = { Name = "${var.project}-ec2-jenkins-logs" }
 }
 
 resource "aws_cloudwatch_log_group" "ec2_system" {
   name              = "/autoqa/ec2/system"
-  retention_in_days = 14
+  retention_in_days = 7
   tags              = { Name = "${var.project}-ec2-system-logs" }
 }
 

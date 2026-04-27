@@ -124,7 +124,9 @@ export const authApi = {
 
   checkUsername: (username: string) =>
     authClient
-      .post<ApiResponse<null>>('/signup/check-username', { username })
+      .get<ApiResponse<null>>(
+        `/signup/username/${encodeURIComponent(username)}/available`,
+      )
       .then((r) => r.data),
 
   signup: (data: SignupRequest) =>

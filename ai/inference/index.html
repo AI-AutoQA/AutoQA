@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoQA — QA 시나리오 생성기 (Vertex 추론)</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #0f1117; color: #e2e8f0; min-height: 100vh;
+      display: flex; flex-direction: column; align-items: center; padding: 32px 16px;
+    }
+    .container { width: 100%; max-width: 960px; display: flex; flex-direction: column; gap: 20px; }
+    header h1 { font-size: 1.6rem; font-weight: 700; color: #fff; }
+    header p  { margin-top: 6px; font-size: 0.9rem; color: #94a3b8; }
+
+    .server-config {
+      background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+      padding: 14px 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    }
+    .server-config label { font-size: 0.85rem; color: #cbd5e1; min-width: 90px; }
+    .server-config input {
+      flex: 1; min-width: 280px; background: #0f172a; border: 1px solid #334155;
+      border-radius: 6px; padding: 8px 10px; color: #e2e8f0; font-size: 0.85rem;
+      font-family: ui-monospace, monospace;
+    }
+    .server-config .status-dot {
+      width: 10px; height: 10px; border-radius: 50%; background: #64748b;
+    }
+    .server-config .status-dot.ok   { background: #22c55e; box-shadow: 0 0 6px #22c55e; }
+    .server-config .status-dot.bad  { background: #ef4444; }
+
+    .drop-zone {
+      border: 2px dashed #334155; border-radius: 12px; padding: 30px 24px;
+      text-align: center; cursor: pointer; transition: 0.2s; background: #1e2430;
+    }
+    .drop-zone:hover, .drop-zone.drag-over { border-color: #6366f1; background: #1e2440; }
+    .drop-zone p { font-size: 0.9rem; color: #94a3b8; }
+    .drop-zone span { color: #818cf8; text-decoration: underline; }
+    input[type=file] { display: none; }
+
+    .pending-list { display: flex; flex-direction: column; gap: 8px; }
+    .pending-item {
+      display: flex; align-items: center; gap: 10px;
+      background: #1e293b; border: 1px solid #334155; border-radius: 8px;
+      padding: 10px 14px; font-size: 0.85rem;
+    }
+    .pending-item .name { color: #e2e8f0; font-weight: 500; flex: 1; }
+    .pending-item .size { color: #64748b; }
+    .pending-item .remove { cursor: pointer; color: #ef4444; font-size: 1rem; }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      gap: 8px; padding: 11px 22px; border: none; border-radius: 8px;
+      font-size: 0.92rem; font-weight: 600; cursor: pointer;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+    .btn-primary   { background: #6366f1; color: #fff; width: 100%; }
+    .btn-primary:hover:not(:disabled) { background: #4f46e5; }
+    .btn-secondary { background: #1e293b; color: #e2e8f0; border: 1px solid #334155; padding: 7px 14px; font-size: 0.82rem; }
+    .btn-secondary:hover:not(:disabled) { background: #273449; }
+
+    .jobs-section h2 {
+      font-size: 1rem; font-weight: 600; color: #e2e8f0;
+      margin-bottom: 12px; display: flex; align-items: center; gap: 8px;
+    }
+    .jobs-section h2 .count {
+      font-size: 0.75rem; padding: 2px 8px; border-radius: 99px;
+      background: #334155; color: #cbd5e1; font-weight: 500;
+    }
+    .jobs-list { display: flex; flex-direction: column; gap: 10px; }
+    .job-card { background: #1e2430; border: 1px solid #1e293b; border-radius: 10px; padding: 14px 16px; }
+    .job-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .job-name { font-weight: 600; color: #e2e8f0; font-size: 0.92rem; flex: 1; min-width: 200px; }
+    .job-id   { font-family: ui-monospace, monospace; font-size: 0.72rem; color: #64748b; }
+    .badge { font-size: 0.72rem; padding: 3px 10px; border-radius: 99px; font-weight: 500; }
+    .badge.queued    { background: #1e293b; color: #94a3b8; }
+    .badge.running   { background: #1e3a5f; color: #93c5fd; }
+    .badge.completed { background: #14532d; color: #86efac; }
+    .badge.failed    { background: #450a0a; color: #fca5a5; }
+    .badge .spinner-mini {
+      display: inline-block; width: 8px; height: 8px;
+      border: 1.5px solid #1e293b; border-top-color: #93c5fd;
+      border-radius: 50%; margin-right: 4px; vertical-align: middle;
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .job-meta { margin-top: 8px; font-size: 0.78rem; color: #64748b; display: flex; gap: 14px; flex-wrap: wrap; }
+    .job-error { margin-top: 8px; padding: 8px 10px; background: #2d1010; border-radius: 6px; color: #fca5a5; font-size: 0.78rem; word-break: break-word; }
+    .job-result { margin-top: 10px; max-height: 300px; overflow: auto; background: #0d1117; border: 1px solid #1e293b; border-radius: 8px; padding: 12px; font-size: 0.78rem; color: #c9d1d9; font-family: ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; }
+    .job-actions { display: flex; gap: 6px; align-items: center; }
+    .empty { text-align: center; padding: 32px 16px; color: #64748b; font-size: 0.88rem; background: #1e2430; border-radius: 10px; }
+    .error-box {
+      display: none; background: #450a0a; border: 1px solid #7f1d1d;
+      border-radius: 10px; padding: 12px 16px; color: #fca5a5; font-size: 0.85rem;
+    }
+    .error-box.visible { display: block; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>AutoQA 시나리오 생성기</h1>
+    <p>로컬 브라우저 → Vertex GPU VM 추론. site-summary.json 1개 + scenario-brief.json 여러 개 업로드 시, brief 마다 1 작업이 큐에 등록됩니다.</p>
+  </header>
+
+  <div class="server-config">
+    <label for="serverUrl">서버 URL</label>
+    <input id="serverUrl" type="text" placeholder="http://VM-EXTERNAL-IP:8001" />
+    <span class="status-dot" id="statusDot" title="health 체크"></span>
+    <button class="btn btn-secondary" id="checkBtn">상태 확인</button>
+  </div>
+
+  <div class="drop-zone" id="summaryZone">
+    <p><strong>site-summary.json</strong> (1개) <span>클릭하여 선택</span></p>
+    <input type="file" id="summaryInput" accept=".json" />
+  </div>
+  <div class="pending-list" id="summaryPending"></div>
+
+  <div class="drop-zone" id="dropZone">
+    <p><strong>scenario-brief.json</strong> (여러 개 가능) — 드래그 또는 <span>클릭하여 선택</span></p>
+    <input type="file" id="fileInput" accept=".json" multiple />
+  </div>
+  <div class="pending-list" id="pendingList"></div>
+
+  <button class="btn btn-primary" id="submitBtn" disabled>작업 다수 등록</button>
+  <div class="error-box" id="errorBox"></div>
+
+  <div class="jobs-section">
+    <h2>작업 목록 <span class="count" id="jobsCount">0</span></h2>
+    <div class="jobs-list" id="jobsList">
+      <div class="empty">아직 등록된 작업이 없습니다.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const SERVER_KEY = 'autoqa_server_url';
+  const serverInput = document.getElementById('serverUrl');
+  const statusDot   = document.getElementById('statusDot');
+  const checkBtn    = document.getElementById('checkBtn');
+  const dropZone    = document.getElementById('dropZone');
+  const fileInput   = document.getElementById('fileInput');
+  const pendingList = document.getElementById('pendingList');
+  const summaryZone = document.getElementById('summaryZone');
+  const summaryInput = document.getElementById('summaryInput');
+  const summaryPending = document.getElementById('summaryPending');
+  const submitBtn   = document.getElementById('submitBtn');
+  const errorBox    = document.getElementById('errorBox');
+  const jobsList    = document.getElementById('jobsList');
+  const jobsCount   = document.getElementById('jobsCount');
+
+  serverInput.value = localStorage.getItem(SERVER_KEY) || 'http://localhost:8001';
+  serverInput.addEventListener('change', () => {
+    localStorage.setItem(SERVER_KEY, serverInput.value.trim());
+    checkHealth();
+  });
+
+  function getServer() {
+    let v = serverInput.value.trim().replace(/\/+$/, '');
+    if (!v) return '';
+    // protocol 누락 시 http:// 자동 보정 (한/영 IME 잔재 garbage 입력 방지)
+    if (!/^https?:\/\//i.test(v)) v = 'http://' + v.replace(/^[^a-z0-9]+/i, '');
+    return v;
+  }
+
+  let pendingFiles = [];
+  let summaryFile  = null;
+  const expandedResults = new Set();
+
+  function formatBytes(b) {
+    if (b < 1024) return b + ' B';
+    if (b < 1024*1024) return (b/1024).toFixed(1)+' KB';
+    return (b/1024/1024).toFixed(2)+' MB';
+  }
+  function showError(msg) {
+    errorBox.textContent = msg;
+    errorBox.classList.add('visible');
+    setTimeout(()=>errorBox.classList.remove('visible'), 6000);
+  }
+  function renderPending() {
+    pendingList.innerHTML = '';
+    pendingFiles.forEach((f, idx) => {
+      const item = document.createElement('div');
+      item.className = 'pending-item';
+      item.innerHTML = `<span>📄</span><span class="name">${f.name}</span><span class="size">${formatBytes(f.size)}</span><span class="remove" data-idx="${idx}" title="제거">✕</span>`;
+      pendingList.appendChild(item);
+    });
+    updateSubmitBtn();
+  }
+  function renderSummary() {
+    summaryPending.innerHTML = '';
+    if (summaryFile) {
+      const item = document.createElement('div');
+      item.className = 'pending-item';
+      item.innerHTML = `<span>📄</span><span class="name">${summaryFile.name}</span><span class="size">${formatBytes(summaryFile.size)}</span><span class="remove" data-summary="1" title="제거">✕</span>`;
+      summaryPending.appendChild(item);
+    }
+    updateSubmitBtn();
+  }
+  function updateSubmitBtn() {
+    const ready = !!summaryFile && pendingFiles.length>0 && getServer();
+    submitBtn.disabled = !ready;
+    if (!getServer()) submitBtn.textContent = '서버 URL을 입력하세요';
+    else if (!summaryFile) submitBtn.textContent = 'site-summary 를 먼저 선택하세요';
+    else if (!pendingFiles.length) submitBtn.textContent = 'scenario-brief 파일을 추가하세요';
+    else submitBtn.textContent = `${pendingFiles.length}개 brief 작업 등록`;
+  }
+  function addFiles(files) {
+    for (const f of files) {
+      if (!f.name.endsWith('.json')) { showError(`'${f.name}' 은 JSON 파일이 아닙니다.`); continue; }
+      pendingFiles.push(f);
+    }
+    renderPending();
+  }
+  function setSummary(file) {
+    if (!file) return;
+    if (!file.name.endsWith('.json')) { showError(`'${file.name}' 은 JSON 파일이 아닙니다.`); return; }
+    summaryFile = file;
+    renderSummary();
+  }
+  dropZone.addEventListener('dragover', e=>{e.preventDefault();dropZone.classList.add('drag-over');});
+  dropZone.addEventListener('dragleave', ()=>dropZone.classList.remove('drag-over'));
+  dropZone.addEventListener('drop', e=>{e.preventDefault();dropZone.classList.remove('drag-over');addFiles(e.dataTransfer.files);});
+  dropZone.addEventListener('click', ()=>fileInput.click());
+  fileInput.addEventListener('change', ()=>{addFiles(fileInput.files);fileInput.value='';});
+  pendingList.addEventListener('click', e=>{ if (e.target.classList.contains('remove')) { pendingFiles.splice(parseInt(e.target.dataset.idx,10),1); renderPending(); } });
+  summaryZone.addEventListener('click', ()=>summaryInput.click());
+  summaryZone.addEventListener('dragover', e=>{e.preventDefault();summaryZone.classList.add('drag-over');});
+  summaryZone.addEventListener('dragleave', ()=>summaryZone.classList.remove('drag-over'));
+  summaryZone.addEventListener('drop', e=>{e.preventDefault();summaryZone.classList.remove('drag-over');if(e.dataTransfer.files.length)setSummary(e.dataTransfer.files[0]);});
+  summaryInput.addEventListener('change', ()=>{if(summaryInput.files.length)setSummary(summaryInput.files[0]);summaryInput.value='';});
+  summaryPending.addEventListener('click', e=>{ if (e.target.dataset.summary==='1') { summaryFile=null; renderSummary(); } });
+
+  async function checkHealth() {
+    statusDot.className = 'status-dot';
+    const url = getServer();
+    if (!url) { statusDot.title='URL 미입력'; return; }
+    try {
+      const res = await fetch(url+'/health', { method: 'GET' });
+      if (res.ok) {
+        const j = await res.json();
+        statusDot.className = 'status-dot ' + (j.model_loaded ? 'ok' : 'bad');
+        statusDot.title = j.model_loaded ? '모델 로드 완료' : '서버 reachable but 모델 미로드';
+      } else {
+        statusDot.className = 'status-dot bad';
+        statusDot.title = `HTTP ${res.status}`;
+      }
+    } catch (e) {
+      statusDot.className = 'status-dot bad';
+      statusDot.title = '연결 실패: ' + e.message;
+    }
+  }
+  checkBtn.addEventListener('click', checkHealth);
+  if (getServer()) checkHealth();
+
+  submitBtn.addEventListener('click', async () => {
+    if (!summaryFile || !pendingFiles.length || !getServer()) return;
+    submitBtn.disabled = true;
+    const form = new FormData();
+    form.append('site_summary', summaryFile);
+    pendingFiles.forEach(f=>form.append('scenario_briefs', f));
+    try {
+      const res = await fetch(getServer()+'/jobs', { method:'POST', body: form });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (data.errors?.length) showError(data.errors.map(e=>`${e.filename}: ${e.error}`).join('\n'));
+      pendingFiles = []; renderPending();
+      refreshJobs();
+    } catch (e) {
+      showError('등록 실패: '+e.message);
+      submitBtn.disabled = false;
+    }
+  });
+
+  function statusBadge(s) {
+    const labels = { queued:'대기 중', running:'진행 중', completed:'완료', failed:'실패' };
+    const sp = s==='running' ? '<span class="spinner-mini"></span>' : '';
+    return `<span class="badge ${s}">${sp}${labels[s]||s}</span>`;
+  }
+  let lastKey = '';
+  function structKey(jobs) {
+    return JSON.stringify(jobs.map(j=>[j.id,j.filename,j.status,j.hasResult,j.error,j.startedAt,j.finishedAt,expandedResults.has(j.id)]));
+  }
+  function renderJobs(jobs) {
+    jobsCount.textContent = jobs.length;
+    if (!jobs.length) {
+      if (lastKey!=='__empty__') { jobsList.innerHTML = '<div class="empty">아직 등록된 작업이 없습니다.</div>'; lastKey='__empty__'; }
+      return;
+    }
+    const k = structKey(jobs);
+    if (k !== lastKey) {
+      jobsList.innerHTML = jobs.map(j=>{
+        const exp = expandedResults.has(j.id);
+        let actions = '';
+        if (j.status==='completed' && j.hasResult) {
+          actions = `<button class="btn btn-secondary" data-action="toggle" data-id="${j.id}">${exp?'결과 숨기기':'결과 보기'}</button>
+                     <button class="btn btn-secondary" data-action="download" data-id="${j.id}" data-name="${j.filename}">⬇ 다운로드</button>`;
+        }
+        return `<div class="job-card" data-job-id="${j.id}">
+          <div class="job-row">
+            <div class="job-name">${j.filename}</div>
+            <span class="job-id">#${j.id}</span>
+            <span>${statusBadge(j.status)}</span>
+            <div class="job-actions">${actions}</div>
+          </div>
+          <div class="job-meta"></div>
+          ${j.error?`<div class="job-error">${j.error}</div>`:''}
+          ${exp && j.hasResult?`<div class="job-result" id="result-${j.id}">불러오는 중...</div>`:''}
+        </div>`;
+      }).join('');
+      lastKey = k;
+      expandedResults.forEach(id=>loadResultPreview(id));
+    }
+    jobs.forEach(j=>{
+      const card = jobsList.querySelector(`.job-card[data-job-id="${j.id}"]`);
+      if (!card) return;
+      const meta = [
+        `등록: ${j.createdAt||'-'}`,
+        j.startedAt?`시작: ${j.startedAt}`:null,
+        j.finishedAt?`종료: ${j.finishedAt}`:null,
+        j.status==='running'?`생성: ${j.progress.chars}자 / ${j.progress.elapsed}s`:null,
+      ].filter(Boolean).join(' · ');
+      const m = card.querySelector('.job-meta');
+      if (m && m.textContent !== meta) m.textContent = meta;
+    });
+  }
+  async function loadResultPreview(id) {
+    const el = document.getElementById('result-'+id);
+    if (!el || el.dataset.loaded==='1') return;
+    try {
+      const res = await fetch(getServer()+`/jobs/${id}/result`);
+      const data = await res.json();
+      el.textContent = JSON.stringify(data, null, 2);
+      el.dataset.loaded = '1';
+    } catch (e) { el.textContent = '결과 로드 실패: '+e.message; }
+  }
+  jobsList.addEventListener('click', async e=>{
+    const a = e.target.dataset.action; const id = e.target.dataset.id;
+    if (!a) return;
+    if (a==='toggle') {
+      if (expandedResults.has(id)) expandedResults.delete(id); else expandedResults.add(id);
+      refreshJobs();
+    } else if (a==='download') {
+      const name = e.target.dataset.name || 'result';
+      try {
+        const res = await fetch(getServer()+`/jobs/${id}/result`);
+        const data = await res.json();
+        const blob = new Blob([JSON.stringify(data,null,2)], {type:'application/json'});
+        const u = URL.createObjectURL(blob);
+        const a2 = document.createElement('a');
+        a2.href = u; a2.download = `${name.replace(/\.json$/,'')}_qa_scenarios.json`; a2.click();
+        URL.revokeObjectURL(u);
+      } catch (e2) { showError('다운로드 실패: '+e2.message); }
+    }
+  });
+  async function refreshJobs() {
+    if (!getServer()) return;
+    try {
+      const res = await fetch(getServer()+'/jobs');
+      const data = await res.json();
+      renderJobs(data.jobs||[]);
+    } catch {}
+  }
+  refreshJobs();
+  setInterval(refreshJobs, 2000);
+  setInterval(checkHealth, 30000);
+</script>
+</body>
+</html>

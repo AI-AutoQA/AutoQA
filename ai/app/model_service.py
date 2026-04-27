@@ -18,8 +18,10 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-MODELS_DIR     = Path(__file__).parent.parent / "models"
-BASE_MODEL_ID  = os.getenv("BASE_MODEL_ID", "google/gemma-3-4b-it")
+_DEFAULT_MODELS_DIR = Path(__file__).parent.parent / "models"
+_env_models_dir     = os.getenv("MODELS_DIR")
+MODELS_DIR     = (Path(__file__).parent.parent / _env_models_dir).resolve() if _env_models_dir else _DEFAULT_MODELS_DIR
+BASE_MODEL_ID  = os.getenv("BASE_MODEL_ID", "google/gemma-4-E4B-it")
 MAX_NEW_TOKENS = int(os.getenv("MAX_NEW_TOKENS", "2048"))
 DEVICE_MAP     = os.getenv("DEVICE_MAP", "auto")
 
@@ -112,29 +114,25 @@ def generate_qa_from_analysis(
         return result, "template-fallback", True
 
 
+_USER_PROMPT_TEMPLATE = (
+    "다음은 웹페이지 자동 분석 결과 JSON이다. "
+    "이 JSON을 분석하여 실제 실행 가능한 QA 테스트 시나리오를 생성하라.\n\n"
+    "{analysis}\n\n"
+    "아래 JSON 형식으로만 응답하라. JSON 외 다른 텍스트는 출력하지 마라.\n"
+    '{{"scenarios": [{{"id": "scenario_1", "type": "smoke|regression|functional", '
+    '"title": "시나리오 제목", "priority": "high|medium|low", '
+    '"steps": [{{"step": 1, "action": "수행할 동작", "expected": "기대 결과"}}]}}]}}'
+)
+
+
 def _build_qa_prompt(analysis: dict[str, Any]) -> str:
+    """tokenizer.apply_chat_template 을 사용해 모델 버전에 맞는 포맷으로 변환한다."""
     analysis_str = json.dumps(analysis, ensure_ascii=False)
-    return (
-        "<start_of_turn>user\n"
-        "다음은 웹페이지 자동 분석 결과 JSON이다. "
-        "이 JSON을 분석하여 실제 실행 가능한 QA 테스트 시나리오를 생성하라.\n\n"
-        f"{analysis_str}\n\n"
-        "아래 JSON 형식으로만 응답하라. JSON 외 다른 텍스트는 출력하지 마라.\n"
-        "{\n"
-        '  "scenarios": [\n'
-        "    {\n"
-        '      "id": "scenario_1",\n'
-        '      "type": "smoke|regression|functional",\n'
-        '      "title": "시나리오 제목",\n'
-        '      "priority": "high|medium|low",\n'
-        '      "steps": [\n'
-        '        {"step": 1, "action": "수행할 동작", "expected": "기대 결과"}\n'
-        "      ]\n"
-        "    }\n"
-        "  ]\n"
-        "}"
-        "<end_of_turn>\n"
-        "<start_of_turn>model\n"
+    messages = [{"role": "user", "content": _USER_PROMPT_TEMPLATE.format(analysis=analysis_str)}]
+    return _tokenizer.apply_chat_template(
+        messages,
+        tokenize=False,
+        add_generation_prompt=True,
     )
 
 

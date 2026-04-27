@@ -18,8 +18,47 @@ public class ExecuteCallbackRequest {
     @JsonProperty("job_id")
     private String jobId;
 
-    @NotNull(message = "scenarios는 필수입니다")
-    private List<ScenarioResult> scenarios;
+    // 리포트 단위 집계 (Node 서버가 계산하여 전달)
+    private String summary;
+
+    @JsonProperty("total_scenarios")
+    private Integer totalScenarios;
+
+    @JsonProperty("success_count")
+    private Integer successCount;
+
+    @JsonProperty("fail_count")
+    private Integer failCount;
+
+    private Integer duration;
+
+    @JsonProperty("test_browser")
+    private String testBrowser;
+
+    @JsonProperty("report_json")
+    private String reportJson;
+
+    private String graph;
+
+    @NotNull(message = "pages는 필수입니다")
+    private List<PageResult> pages;
+
+    @Getter
+    public static class PageResult {
+
+        @JsonProperty("page_index")
+        private Integer pageIndex;
+
+        private String status;
+
+        @JsonProperty("image_url")
+        private String imageUrl;
+
+        @JsonProperty("page_report")
+        private String pageReport;
+
+        private List<ScenarioResult> scenarios;
+    }
 
     @Getter
     public static class ScenarioResult {
@@ -27,10 +66,21 @@ public class ExecuteCallbackRequest {
         @JsonProperty("scenario_index")
         private Integer scenarioIndex;
 
-        @JsonProperty("scenario_title")
-        private String scenarioTitle;
+        @JsonProperty("scenario_name")
+        private String scenarioName;
+
+        @JsonProperty("video_url")
+        private String videoUrl;
+
+        private String summary;
 
         private String status;
+
+        @JsonProperty("success_count")
+        private Integer successCount;
+
+        @JsonProperty("fail_count")
+        private Integer failCount;
 
         private List<StepResult> steps;
     }
@@ -41,7 +91,12 @@ public class ExecuteCallbackRequest {
         @JsonProperty("step_order")
         private Integer stepOrder;
 
-        private String action;
+        @JsonProperty("step_name")
+        private String stepName;
+
+        @JsonProperty("action_type")
+        private String actionType;
+
         private String target;
 
         @JsonProperty("expected_result")
@@ -49,8 +104,10 @@ public class ExecuteCallbackRequest {
 
         private String status;
 
-        @JsonProperty("error_message")
-        private String errorMessage;
+        private String log;
+
+        @JsonProperty("image_url")
+        private String imageUrl;
 
         @JsonProperty("duration_ms")
         private Long durationMs;

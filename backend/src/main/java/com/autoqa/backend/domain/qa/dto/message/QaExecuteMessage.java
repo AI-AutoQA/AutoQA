@@ -12,6 +12,7 @@ public class QaExecuteMessage {
 
     private String jobId;
     private String reportId;
+    private Integer pageIndex;
     private Integer scenarioIndex;
     private String testBrowser;
 }

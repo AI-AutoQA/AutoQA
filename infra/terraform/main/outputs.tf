@@ -105,3 +105,19 @@ output "sns_alerts_arn" {
   description = "CloudWatch 알람 수신 SNS Topic ARN"
   value       = aws_sns_topic.alerts.arn
 }
+
+# ── AI EC2 ────────────────────────────────────────────────────────────────
+output "ai_instance_id" {
+  description = "AI EC2 인스턴스 ID (Lambda 환경변수로 사용)"
+  value       = aws_instance.ai.id
+}
+
+output "ai_ec2_public_ip" {
+  description = "AI EC2 공인 IP (Spot 종료 후 재할당 시 변경될 수 있음)"
+  value       = aws_instance.ai.public_ip
+}
+
+output "ai_queue_url" {
+  description = "AI SQS 큐 URL (Backend에서 job 투입 시 사용)"
+  value       = aws_sqs_queue.ai.url
+}

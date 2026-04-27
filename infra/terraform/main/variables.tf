@@ -103,3 +103,29 @@ variable "alert_email" {
   type        = string
   default     = ""
 }
+
+# ── AI EC2 (g5.xlarge Spot, A10G 24GB) ────────────────────────────────────
+variable "ai_ec2_ami" {
+  description = <<-EOT
+    AI EC2에 사용할 Deep Learning AMI ID (CUDA 사전 설치).
+    ap-northeast-2 최신 AMI 확인:
+      aws ec2 describe-images \
+        --owners amazon \
+        --filters "Name=name,Values=Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04)*" \
+        --query 'sort_by(Images, &CreationDate)[-1].ImageId' \
+        --output text \
+        --region ap-northeast-2
+  EOT
+  type        = string
+  # 기본값 없음 — terraform.tfvars 에 반드시 설정 필요
+}
+
+variable "ai_spot_max_price" {
+  description = <<-EOT
+    g5.xlarge Spot 최대 입찰 가격 ($/hr).
+    On-demand: ~$1.006, Spot 평균: ~$0.45
+    On-demand 가격으로 설정 시 거의 강제 종료되지 않음.
+  EOT
+  type        = string
+  default     = "1.006"
+}

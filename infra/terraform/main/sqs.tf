@@ -1,9 +1,11 @@
 # ──────────────────────────────────────────────────────────────────────────
-# SQS 큐 3개
+# SQS 큐 4개
 #
-# analyze-queue : 웹 분석 작업 (Playwright가 소비)
-# execute-queue : QA 실행 작업 (Playwright가 소비)
-# dlq           : 5회 이상 실패한 메시지 보관 (수동 재처리용)
+# analyze-queue : 웹 분석 작업 (Playwright Worker가 소비)
+# execute-queue : QA 실행 작업 (Playwright Worker가 소비)
+# ai-queue      : AI 추론 작업 (AI EC2 SQS Worker가 소비)
+#                 AI EC2 Stopped 상태일 때 Backend가 여기에 투입
+# dlq           : 3~5회 이상 실패한 메시지 보관 (수동 재처리용)
 # ──────────────────────────────────────────────────────────────────────────
 
 # DLQ (Dead Letter Queue): 재처리 실패 메시지 보관
@@ -16,7 +18,7 @@ resource "aws_sqs_queue" "dlq" {
   tags = { Name = "${var.project}-dlq" }
 }
 
-# 분석 작업 큐
+# 분석 작업 큐 (Playwright Worker)
 resource "aws_sqs_queue" "analyze" {
   name = "${var.project}-analyze-queue"
 
@@ -37,7 +39,7 @@ resource "aws_sqs_queue" "analyze" {
   tags = { Name = "${var.project}-analyze-queue" }
 }
 
-# 실행 작업 큐 (분석보다 오래 걸릴 수 있음)
+# 실행 작업 큐 (Playwright Worker)
 resource "aws_sqs_queue" "execute" {
   name = "${var.project}-execute-queue"
 
@@ -53,15 +55,33 @@ resource "aws_sqs_queue" "execute" {
   tags = { Name = "${var.project}-execute-queue" }
 }
 
-# DLQ가 analyze/execute 큐로부터만 메시지를 받도록 제한
+# AI 추론 작업 큐
+# Backend가 AI EC2 Stopped 상태일 때 job을 여기에 투입
+# AI EC2가 Start되면 이 큐를 폴링하여 처리
+# Lambda가 이 큐에 메시지가 쌓이면 AI EC2를 자동 Start
+resource "aws_sqs_queue" "ai" {
+  name = "${var.project}-ai-queue"
+
+  # AI 추론 최대 10분 + 여유
+  visibility_timeout_seconds = 720
+  message_retention_seconds  = 86400
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dlq.arn
+    maxReceiveCount     = 3
+  })
+
+  # DLQ RedriveAllowPolicy가 먼저 업데이트된 후 생성되어야 함
+  depends_on = [aws_sqs_queue_redrive_allow_policy.dlq]
+
+  tags = { Name = "${var.project}-ai-queue" }
+}
+
+# DLQ가 모든 큐로부터 메시지를 받을 수 있도록 허용
 resource "aws_sqs_queue_redrive_allow_policy" "dlq" {
   queue_url = aws_sqs_queue.dlq.id
 
   redrive_allow_policy = jsonencode({
-    redrivePermission = "byQueue"
-    sourceQueueArns = [
-      aws_sqs_queue.analyze.arn,
-      aws_sqs_queue.execute.arn,
-    ]
+    redrivePermission = "allowAll"
   })
 }

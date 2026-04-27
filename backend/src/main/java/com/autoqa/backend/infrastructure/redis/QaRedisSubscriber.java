@@ -3,11 +3,13 @@ package com.autoqa.backend.infrastructure.redis;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.springframework.context.ApplicationContext;
 import org.springframework.data.redis.connection.Message;
 import org.springframework.data.redis.connection.MessageListener;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
 
+import com.autoqa.backend.domain.qa.service.QaPipelineOrchestrator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -15,19 +17,23 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * qa:* 채널 구독 후 STOMP /topic/qa/... 로 릴레이.
+ * qa:* 채널 구독 후 STOMP /topic/qa/... 로 릴레이 + 오케스트레이션 트리거.
  *
  * 채널 → STOMP 매핑:
  *   qa:report:{reportId}:page-discover          → /topic/qa/report/{reportId}/page-discover
  *   qa:report:{reportId}:page-element-discover  → /topic/qa/report/{reportId}/page-element-discover
- *   qa:{jobId}:analyze                          → /topic/qa/{jobId}/analyze
- *   qa:{jobId}:execute                          → /topic/qa/{jobId}/execute
+ *   qa:report:{reportId}:scenario-generate      → /topic/qa/report/{reportId}/scenario-generate
+ *   qa:report:{reportId}:execute                → /topic/qa/report/{reportId}/execute
  *
  * Redis 상태 갱신:
  *   PAGE_DISCOVER_DONE          → qa:pipeline:{reportId}.pages 갱신
  *   PAGE_ELEMENT_DISCOVER_DONE  → qa:pipeline:{reportId}.s3Url 갱신
  *
- * DB 저장은 Node 실행 서버의 /api/qa/execute/callback 호출 시 수행.
+ * 오케스트레이션 (자동 다음 단계 진행):
+ *   PAGE_DISCOVER_DONE          → 요소 탐색 자동 트리거
+ *   PAGE_ELEMENT_DISCOVER_DONE  → 시나리오 생성 자동 트리거
+ *   SCENARIO_GENERATE_DONE      → READY_TO_EXECUTE 상태로 전이 (사용자 액션 대기)
+ *   *_FAILED                    → FAILED 상태로 전이
  */
 @Slf4j
 @Component
@@ -37,6 +43,8 @@ public class QaRedisSubscriber implements MessageListener {
     private final SimpMessagingTemplate messagingTemplate;
     private final QaRedisStateService redisStateService;
     private final ObjectMapper objectMapper;
+    // 순환 의존 방지: ApplicationContext에서 lazy 조회
+    private final ApplicationContext applicationContext;
 
     @Override
     public void onMessage(Message message, byte[] pattern) {
@@ -58,28 +66,32 @@ public class QaRedisSubscriber implements MessageListener {
         try {
             JsonNode node = objectMapper.readTree(body);
             String eventType = node.path("eventType").asText("");
+            String reportId = node.path("reportId").asText(null);
 
             switch (eventType) {
-                case "PAGE_DISCOVER_DONE" -> handlePageDiscoverDone(node);
-                case "PAGE_ELEMENT_DISCOVER_DONE" -> handleElementDiscoverDone(node);
+                case "PAGE_DISCOVER_DONE" -> handlePageDiscoverDone(node, reportId);
+                case "PAGE_ELEMENT_DISCOVER_DONE" -> handleElementDiscoverDone(node, reportId);
+                case "SCENARIO_GENERATE_DONE" -> handleScenarioGenerateDone(reportId);
+                case "PAGE_DISCOVER_FAILED",
+                     "PAGE_ELEMENT_DISCOVER_FAILED",
+                     "SCENARIO_GENERATE_FAILED" -> handleFailed(node, reportId, eventType);
             }
         } catch (Exception e) {
             log.warn("QA event parse error on channel {}: {}", channel, e.getMessage());
         }
     }
 
-    private void handlePageDiscoverDone(JsonNode node) {
-        String reportId = node.path("reportId").asText(null);
+    private void handlePageDiscoverDone(JsonNode node, String reportId) {
         if (reportId == null || reportId.isBlank()) return;
 
         JsonNode pagesNode = node.path("data").path("pages");
-        if (!pagesNode.isArray()) return;
-
         List<QaPipelineState.PageInfo> pages = new ArrayList<>();
-        for (JsonNode pageNode : pagesNode) {
-            String pageUrl = pageNode.path("pageUrl").asText(null);
-            if (pageUrl != null && !pageUrl.isBlank()) {
-                pages.add(QaPipelineState.PageInfo.builder().pageUrl(pageUrl).build());
+        if (pagesNode.isArray()) {
+            for (JsonNode pageNode : pagesNode) {
+                String pageUrl = pageNode.path("pageUrl").asText(null);
+                if (pageUrl != null && !pageUrl.isBlank()) {
+                    pages.add(QaPipelineState.PageInfo.builder().pageUrl(pageUrl).build());
+                }
             }
         }
 
@@ -89,10 +101,11 @@ public class QaRedisSubscriber implements MessageListener {
         } catch (Exception e) {
             log.warn("Failed to update pipeline pages for reportId={}: {}", reportId, e.getMessage());
         }
+
+        getOrchestrator().onPageDiscoverDone(reportId, pages);
     }
 
-    private void handleElementDiscoverDone(JsonNode node) {
-        String reportId = node.path("reportId").asText(null);
+    private void handleElementDiscoverDone(JsonNode node, String reportId) {
         String s3Url = node.path("data").path("s3_url").asText(null);
         if (reportId == null || s3Url == null) return;
 
@@ -102,12 +115,27 @@ public class QaRedisSubscriber implements MessageListener {
         } catch (Exception e) {
             log.warn("Failed to update pipeline s3Url for reportId={}: {}", reportId, e.getMessage());
         }
+
+        getOrchestrator().onElementDiscoverDone(reportId, s3Url);
+    }
+
+    private void handleScenarioGenerateDone(String reportId) {
+        if (reportId == null || reportId.isBlank()) return;
+        getOrchestrator().onScenarioGenerateDone(reportId);
+    }
+
+    private void handleFailed(JsonNode node, String reportId, String eventType) {
+        if (reportId == null || reportId.isBlank()) return;
+        String reason = node.path("data").path("errorMessage").asText("");
+        getOrchestrator().onPipelineFailed(reportId, eventType, reason);
+    }
+
+    private QaPipelineOrchestrator getOrchestrator() {
+        return applicationContext.getBean(QaPipelineOrchestrator.class);
     }
 
     /**
      * Redis 채널명 → STOMP destination 변환.
-     * qa:report:{reportId}:{suffix}  →  /topic/qa/report/{reportId}/{suffix}
-     * qa:{jobId}:{suffix}            →  /topic/qa/{jobId}/{suffix}
      */
     private String resolveStompDestination(String channel) {
         if (!channel.startsWith("qa:")) {

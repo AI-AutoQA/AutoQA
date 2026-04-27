@@ -66,7 +66,7 @@ public class AccountRecoveryController {
         return ResponseEntity.ok(ApiResponse.ok(response));
     }
 
-    @PostMapping("password/reset")
+    @PostMapping("/password/reset")
     public ResponseEntity<ApiResponse<Void>> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
         accountRecoveryService.resetPassword(new EmailTokenDto(request.username(), request.email(), request.token()));
         return ResponseEntity.ok(ApiResponse.ok(null));

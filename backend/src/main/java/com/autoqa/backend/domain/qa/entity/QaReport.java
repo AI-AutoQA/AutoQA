@@ -1,16 +1,13 @@
 package com.autoqa.backend.domain.qa.entity;
 
-import com.autoqa.backend.domain.qa.enums.DiscoverStatus;
-import com.autoqa.backend.domain.qa.enums.ElementDiscoverStatus;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
-import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "qa_reports")
+@Table(name = "qa_report")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @AllArgsConstructor
@@ -18,54 +15,40 @@ import java.time.LocalDateTime;
 public class QaReport {
 
     @Id
+    @Column(name = "report_id", length = 36)
     private String id;
 
-    @Column(nullable = false)
-    private String targetUrl;
+    @Column(name = "user_id", nullable = false)
+    private Long userId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20)
-    @Builder.Default
-    private DiscoverStatus discoverStatus = DiscoverStatus.PENDING;
+    @Column(columnDefinition = "TEXT", nullable = false)
+    private String summary;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20)
-    @Builder.Default
-    private ElementDiscoverStatus elementDiscoverStatus = ElementDiscoverStatus.NONE;
+    @Column(name = "total_scenarios", nullable = false)
+    private Integer totalScenarios;
 
-    // element discover 완료 후 설정되는 S3 결과 URL (report 단위 단일 파일)
+    @Column(name = "success_count", nullable = false)
+    private Integer successCount;
+
+    @Column(name = "fail_count")
+    private Integer failCount;
+
     @Column
-    private String s3Url;
+    private Integer duration;
 
-    // analyze 단계에서 외부 시나리오 생성 서버로부터 할당받은 job_id
-    @Column(length = 100)
-    private String jobId;
+    @Column(name = "test_browser", length = 255)
+    private String testBrowser;
+
+    @Column(name = "page_url", length = 255, nullable = false)
+    private String pageUrl;
+
+    @Column(name = "report_json", columnDefinition = "json")
+    private String reportJson;
+
+    @Column(columnDefinition = "json")
+    private String graph;
 
     @CreationTimestamp
-    @Column(updatable = false)
+    @Column(name = "created_at", updatable = false, nullable = false)
     private LocalDateTime createdAt;
-
-    @UpdateTimestamp
-    private LocalDateTime updatedAt;
-
-    public void updateDiscoverStatus(DiscoverStatus status) {
-        this.discoverStatus = status;
-    }
-
-    public void updateElementDiscoverStatus(ElementDiscoverStatus status) {
-        this.elementDiscoverStatus = status;
-    }
-
-    public void completeElementDiscover(String s3Url) {
-        this.elementDiscoverStatus = ElementDiscoverStatus.DONE;
-        this.s3Url = s3Url;
-    }
-
-    public void failElementDiscover() {
-        this.elementDiscoverStatus = ElementDiscoverStatus.FAILED;
-    }
-
-    public void assignJobId(String jobId) {
-        this.jobId = jobId;
-    }
 }

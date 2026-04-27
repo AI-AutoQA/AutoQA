@@ -10,6 +10,8 @@ import java.util.Map;
 /**
  * Redis qa:{job_id} 키에 시나리오 생성 서버가 저장하는 데이터 구조.
  * 외부 서버가 저장하므로 unknown 필드는 무시.
+ *
+ * 새 ERD에 따라 시나리오는 page_id에 매달리므로 각 시나리오에 page_index 포함.
  */
 @Data
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -31,8 +33,15 @@ public class QaRedisScenarioData {
     @Data
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class ScenarioItem {
-        private int index;
-        private String title;
-        private List<Map<String, String>> steps;
+
+        @JsonProperty("page_index")
+        private int pageIndex;
+
+        @JsonProperty("scenario_index")
+        private int scenarioIndex;
+
+        private String name;
+
+        private List<Map<String, Object>> steps;
     }
 }

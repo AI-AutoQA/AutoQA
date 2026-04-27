@@ -13,10 +13,6 @@ import com.autoqa.backend.domain.qa.entity.QaPage;
 import com.autoqa.backend.domain.qa.entity.QaReport;
 import com.autoqa.backend.domain.qa.entity.QaScenario;
 import com.autoqa.backend.domain.qa.entity.QaStep;
-import com.autoqa.backend.domain.qa.enums.DiscoverStatus;
-import com.autoqa.backend.domain.qa.enums.ElementDiscoverStatus;
-import com.autoqa.backend.domain.qa.enums.ScenarioStatus;
-import com.autoqa.backend.domain.qa.enums.StepStatus;
 import com.autoqa.backend.domain.qa.repository.QaPageRepository;
 import com.autoqa.backend.domain.qa.repository.QaReportRepository;
 import com.autoqa.backend.domain.qa.repository.QaScenarioRepository;
@@ -29,10 +25,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Node 실행 서버의 콜백 처리.
- * Redis 파이프라인 상태를 읽어 QaReport, QaPage, QaScenario, QaStep을
- * 한 트랜잭션에서 DB에 저장하고 Redis 상태를 삭제.
- * 완료 이벤트(EXECUTE_DONE)를 qa:report:{reportId}:execute 채널에 발행.
+ * Node 실행 서버 콜백 처리.
+ * 콜백 페이로드 + Redis 파이프라인 상태를 합쳐서
+ * QaReport, QaPage, QaScenario, QaStep을 한 트랜잭션으로 DB 저장.
  */
 @Slf4j
 @Service
@@ -57,63 +52,65 @@ public class QaResultCallbackService {
 
         QaPipelineState state = redisStateService.getOrThrow(reportId);
 
+        // 1. QaReport 저장 (집계 + 메타 데이터)
         QaReport report = QaReport.builder()
                 .id(reportId)
-                .targetUrl(state.getTargetUrl())
-                .discoverStatus(DiscoverStatus.DONE)
-                .elementDiscoverStatus(ElementDiscoverStatus.DONE)
-                .s3Url(state.getS3Url())
-                .jobId(req.getJobId())
+                .userId(state.getUserId())
+                .pageUrl(state.getPageUrl())
+                .summary(req.getSummary() != null ? req.getSummary() : "")
+                .totalScenarios(req.getTotalScenarios() != null ? req.getTotalScenarios() : 0)
+                .successCount(req.getSuccessCount() != null ? req.getSuccessCount() : 0)
+                .failCount(req.getFailCount())
+                .duration(req.getDuration())
+                .testBrowser(req.getTestBrowser())
+                .reportJson(req.getReportJson())
+                .graph(req.getGraph())
                 .build();
         reportRepository.save(report);
 
-        if (state.getPages() != null) {
-            for (QaPipelineState.PageInfo pageInfo : state.getPages()) {
+        // 2. 페이지 → 시나리오 → 스텝 저장
+        List<ExecuteCallbackRequest.PageResult> pageResults = req.getPages();
+        if (pageResults != null) {
+            for (ExecuteCallbackRequest.PageResult pageResult : pageResults) {
+                String pageUrl = resolvePageUrl(state, pageResult.getPageIndex());
+
                 QaPage page = QaPage.builder()
                         .report(report)
-                        .pageUrl(pageInfo.getPageUrl())
+                        .pageUrl(pageUrl)
+                        .status(pageResult.getStatus() != null ? pageResult.getStatus() : "DONE")
+                        .imageUrl(pageResult.getImageUrl() != null ? pageResult.getImageUrl() : "")
+                        .pageReport(pageResult.getPageReport())
                         .build();
                 pageRepository.save(page);
-            }
-        }
 
-        int successCount = 0;
-        int failedCount = 0;
+                if (pageResult.getScenarios() == null) continue;
 
-        List<ExecuteCallbackRequest.ScenarioResult> scenarioResults = req.getScenarios();
-        if (scenarioResults != null) {
-            for (ExecuteCallbackRequest.ScenarioResult sr : scenarioResults) {
-                ScenarioStatus scenarioStatus = "PASSED".equalsIgnoreCase(sr.getStatus())
-                        ? ScenarioStatus.PASSED : ScenarioStatus.FAILED;
+                for (ExecuteCallbackRequest.ScenarioResult scenarioResult : pageResult.getScenarios()) {
+                    QaScenario scenario = QaScenario.builder()
+                            .page(page)
+                            .scenarioName(scenarioResult.getScenarioName() != null ? scenarioResult.getScenarioName() : "")
+                            .scenarioIndex(scenarioResult.getScenarioIndex() != null ? scenarioResult.getScenarioIndex() : 0)
+                            .videoUrl(scenarioResult.getVideoUrl() != null ? scenarioResult.getVideoUrl() : "")
+                            .summary(scenarioResult.getSummary())
+                            .status(scenarioResult.getStatus())
+                            .successCount(scenarioResult.getSuccessCount() != null ? scenarioResult.getSuccessCount() : 0)
+                            .failCount(scenarioResult.getFailCount() != null ? scenarioResult.getFailCount() : 0)
+                            .build();
+                    scenarioRepository.save(scenario);
 
-                if (scenarioStatus == ScenarioStatus.PASSED) {
-                    successCount++;
-                } else {
-                    failedCount++;
-                }
+                    if (scenarioResult.getSteps() == null) continue;
 
-                QaScenario scenario = QaScenario.builder()
-                        .report(report)
-                        .jobId(req.getJobId())
-                        .scenarioTitle(sr.getScenarioTitle())
-                        .scenarioIndex(sr.getScenarioIndex())
-                        .status(scenarioStatus)
-                        .build();
-                scenarioRepository.save(scenario);
-
-                if (sr.getSteps() != null) {
-                    for (ExecuteCallbackRequest.StepResult stepResult : sr.getSteps()) {
-                        StepStatus stepStatus = "PASSED".equalsIgnoreCase(stepResult.getStatus())
-                                ? StepStatus.PASSED : StepStatus.FAILED;
-
+                    for (ExecuteCallbackRequest.StepResult stepResult : scenarioResult.getSteps()) {
                         QaStep step = QaStep.builder()
                                 .scenario(scenario)
-                                .stepOrder(stepResult.getStepOrder())
-                                .action(stepResult.getAction())
+                                .stepName(stepResult.getStepName() != null ? stepResult.getStepName() : "")
+                                .stepOrder(stepResult.getStepOrder() != null ? stepResult.getStepOrder() : 0)
+                                .actionType(stepResult.getActionType() != null ? stepResult.getActionType() : "")
                                 .target(stepResult.getTarget())
                                 .expectedResult(stepResult.getExpectedResult())
-                                .status(stepStatus)
-                                .errorMessage(stepResult.getErrorMessage())
+                                .status(stepResult.getStatus() != null ? stepResult.getStatus() : "")
+                                .log(stepResult.getLog() != null ? stepResult.getLog() : "")
+                                .imageUrl(stepResult.getImageUrl() != null ? stepResult.getImageUrl() : "")
                                 .durationMs(stepResult.getDurationMs())
                                 .build();
                         stepRepository.save(step);
@@ -122,12 +119,11 @@ public class QaResultCallbackService {
             }
         }
 
-        int scenarioCount = scenarioResults != null ? scenarioResults.size() : 0;
-
+        // 3. 완료 이벤트 WebSocket 전송
         Map<String, Object> data = new HashMap<>();
-        data.put("scenarioCount", scenarioCount);
-        data.put("successCount", successCount);
-        data.put("failedCount", failedCount);
+        data.put("scenarioCount", req.getTotalScenarios());
+        data.put("successCount", req.getSuccessCount());
+        data.put("failCount", req.getFailCount());
 
         QaEvent event = QaEvent.builder()
                 .eventType("EXECUTE_DONE")
@@ -138,9 +134,17 @@ public class QaResultCallbackService {
                 .build();
         redisPublisher.publishReportExecute(reportId, event);
 
+        // 4. Redis 파이프라인 상태 삭제
         redisStateService.delete(reportId);
 
-        log.info("QA execution saved to DB: reportId={}, jobId={}, scenarios={}, success={}, failed={}",
-                reportId, req.getJobId(), scenarioCount, successCount, failedCount);
+        log.info("QA execution saved to DB: reportId={}, jobId={}, total={}, success={}, fail={}",
+                reportId, req.getJobId(), req.getTotalScenarios(), req.getSuccessCount(), req.getFailCount());
+    }
+
+    private String resolvePageUrl(QaPipelineState state, Integer pageIndex) {
+        if (pageIndex == null || state.getPages() == null || pageIndex < 0 || pageIndex >= state.getPages().size()) {
+            return "";
+        }
+        return state.getPages().get(pageIndex).getPageUrl();
     }
 }

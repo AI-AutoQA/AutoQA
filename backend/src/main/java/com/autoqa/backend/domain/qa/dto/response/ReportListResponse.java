@@ -1,7 +1,5 @@
 package com.autoqa.backend.domain.qa.dto.response;
 
-import com.autoqa.backend.domain.qa.enums.DiscoverStatus;
-import com.autoqa.backend.domain.qa.enums.ElementDiscoverStatus;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Builder;
@@ -13,17 +11,32 @@ import java.time.LocalDateTime;
 @Builder
 public class ReportListResponse {
 
+    @JsonProperty("report_id")
     private String reportId;
-    private String targetUrl;
-    private DiscoverStatus discoverStatus;
-    private ElementDiscoverStatus elementDiscoverStatus;
 
-    @JsonProperty("job_id")
-    private String jobId;
+    @JsonProperty("user_id")
+    private Long userId;
 
-    @JsonProperty("s3_url")
-    private String s3Url;
+    @JsonProperty("page_url")
+    private String pageUrl;
+
+    private String summary;
+
+    @JsonProperty("total_scenarios")
+    private Integer totalScenarios;
+
+    @JsonProperty("success_count")
+    private Integer successCount;
+
+    @JsonProperty("fail_count")
+    private Integer failCount;
+
+    private Integer duration;
+
+    @JsonProperty("test_browser")
+    private String testBrowser;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
+    @JsonProperty("created_at")
     private LocalDateTime createdAt;
 }

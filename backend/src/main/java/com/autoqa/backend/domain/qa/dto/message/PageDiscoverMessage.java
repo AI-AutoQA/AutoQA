@@ -11,5 +11,5 @@ public class PageDiscoverMessage {
     private String jobType = "PAGE_DISCOVER";
 
     private String reportId;
-    private String targetUrl;
+    private String pageUrl;
 }

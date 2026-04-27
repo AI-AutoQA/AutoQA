@@ -7,9 +7,7 @@ import java.util.List;
 
 public interface QaScenarioRepository extends JpaRepository<QaScenario, Long> {
 
-    List<QaScenario> findByReportId(String reportId);
+    List<QaScenario> findByPageIdOrderByScenarioIndex(Long pageId);
 
-    List<QaScenario> findByJobId(String jobId);
-
-    List<QaScenario> findByReportIdOrderByScenarioIndex(String reportId);
+    List<QaScenario> findByPage_Report_IdOrderByPage_IdAscScenarioIndexAsc(String reportId);
 }

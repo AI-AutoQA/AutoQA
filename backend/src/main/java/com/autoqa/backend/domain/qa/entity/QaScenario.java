@@ -1,15 +1,13 @@
 package com.autoqa.backend.domain.qa.entity;
 
-import com.autoqa.backend.domain.qa.enums.ScenarioStatus;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.CreationTimestamp;
-import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.LocalDateTime;
 
 @Entity
-@Table(name = "qa_scenarios")
+@Table(name = "qa_scenario")
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @AllArgsConstructor
@@ -18,40 +16,38 @@ public class QaScenario {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "scenario_id")
     private Long id;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "report_id")
-    private QaReport report;
+    @JoinColumn(name = "page_id", nullable = false)
+    private QaPage page;
 
-    // analyze job_id (Redis 키 prefix에 해당)
-    @Column(length = 100)
-    private String jobId;
+    @Column(name = "scenario_name", length = 255, nullable = false)
+    private String scenarioName;
 
-    @Column(length = 255)
-    private String scenarioTitle;
-
-    // Redis scenario list 내 인덱스
-    @Column
+    // SQS 메시지 식별자 (ERD 외 필드, Spring 발행 시 필요)
+    @Column(name = "scenario_index", nullable = false)
     private Integer scenarioIndex;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20)
+    @Column(name = "video_url", columnDefinition = "TEXT", nullable = false)
+    private String videoUrl;
+
+    @Column(columnDefinition = "TEXT")
+    private String summary;
+
+    @Column(length = 30)
+    private String status;
+
+    @Column(name = "success_count", nullable = false)
     @Builder.Default
-    private ScenarioStatus status = ScenarioStatus.PENDING;
+    private Integer successCount = 0;
+
+    @Column(name = "fail_count", nullable = false)
+    @Builder.Default
+    private Integer failCount = 0;
 
     @CreationTimestamp
-    @Column(updatable = false)
+    @Column(name = "created_at", updatable = false, nullable = false)
     private LocalDateTime createdAt;
-
-    @UpdateTimestamp
-    private LocalDateTime updatedAt;
-
-    public void updateStatus(ScenarioStatus status) {
-        this.status = status;
-    }
-
-    public void updateTitle(String title) {
-        this.scenarioTitle = title;
-    }
 }

@@ -17,7 +17,6 @@ import com.autoqa.backend.domain.qa.entity.QaPage;
 import com.autoqa.backend.domain.qa.entity.QaReport;
 import com.autoqa.backend.domain.qa.entity.QaScenario;
 import com.autoqa.backend.domain.qa.entity.QaStep;
-import com.autoqa.backend.domain.qa.enums.ScenarioStatus;
 import com.autoqa.backend.domain.qa.repository.QaPageRepository;
 import com.autoqa.backend.domain.qa.repository.QaReportRepository;
 import com.autoqa.backend.domain.qa.repository.QaScenarioRepository;
@@ -42,15 +41,7 @@ public class QaQueryService {
 
     public List<ReportListResponse> listReports() {
         return reportRepository.findAll().stream()
-                .map(r -> ReportListResponse.builder()
-                        .reportId(r.getId())
-                        .targetUrl(r.getTargetUrl())
-                        .discoverStatus(r.getDiscoverStatus())
-                        .elementDiscoverStatus(r.getElementDiscoverStatus())
-                        .jobId(r.getJobId())
-                        .s3Url(r.getS3Url())
-                        .createdAt(r.getCreatedAt())
-                        .build())
+                .map(this::toReportListResponse)
                 .collect(Collectors.toList());
     }
 
@@ -58,20 +49,24 @@ public class QaQueryService {
         QaReport report = getReportOrThrow(reportId);
         List<QaPage> pages = pageRepository.findByReportId(reportId);
         List<PageItem> pageItems = pages.stream()
-                .map(p -> PageItem.builder().pageId(p.getId()).pageUrl(p.getPageUrl()).build())
+                .map(this::toPageItem)
                 .collect(Collectors.toList());
 
         return ReportDetailResponse.builder()
                 .reportId(report.getId())
-                .targetUrl(report.getTargetUrl())
-                .discoverStatus(report.getDiscoverStatus())
-                .elementDiscoverStatus(report.getElementDiscoverStatus())
-                .jobId(report.getJobId())
-                .s3Url(report.getS3Url())
+                .userId(report.getUserId())
+                .pageUrl(report.getPageUrl())
+                .summary(report.getSummary())
+                .totalScenarios(report.getTotalScenarios())
+                .successCount(report.getSuccessCount())
+                .failCount(report.getFailCount())
+                .duration(report.getDuration())
+                .testBrowser(report.getTestBrowser())
+                .reportJson(report.getReportJson())
+                .graph(report.getGraph())
                 .pageCount(pages.size())
                 .pages(pageItems)
                 .createdAt(report.getCreatedAt())
-                .updatedAt(report.getUpdatedAt())
                 .build();
     }
 
@@ -80,7 +75,7 @@ public class QaQueryService {
     public List<PageItem> listPagesByReport(String reportId) {
         getReportOrThrow(reportId);
         return pageRepository.findByReportId(reportId).stream()
-                .map(p -> PageItem.builder().pageId(p.getId()).pageUrl(p.getPageUrl()).build())
+                .map(this::toPageItem)
                 .collect(Collectors.toList());
     }
 
@@ -88,7 +83,7 @@ public class QaQueryService {
 
     public List<ScenarioResponse> listScenariosByReport(String reportId) {
         getReportOrThrow(reportId);
-        return scenarioRepository.findByReportIdOrderByScenarioIndex(reportId).stream()
+        return scenarioRepository.findByPage_Report_IdOrderByPage_IdAscScenarioIndexAsc(reportId).stream()
                 .map(this::toScenarioResponse)
                 .collect(Collectors.toList());
     }
@@ -96,7 +91,7 @@ public class QaQueryService {
     public List<ScenarioResponse> listScenariosByPage(Long pageId) {
         QaPage page = pageRepository.findById(pageId)
                 .orElseThrow(() -> new EntityNotFoundException("QaPage not found: " + pageId));
-        return scenarioRepository.findByReportIdOrderByScenarioIndex(page.getReport().getId()).stream()
+        return scenarioRepository.findByPageIdOrderByScenarioIndex(page.getId()).stream()
                 .map(this::toScenarioResponse)
                 .collect(Collectors.toList());
     }
@@ -108,20 +103,39 @@ public class QaQueryService {
     @Transactional
     public ScenarioResponse updateScenario(Long scenarioId, ScenarioUpdateRequest req) {
         QaScenario scenario = getScenarioOrThrow(scenarioId);
-        if (req.getScenarioTitle() != null) {
-            scenario.updateTitle(req.getScenarioTitle());
+        if (req.getScenarioName() != null) {
+            // 엔티티에 setter 없으므로 builder로 재생성하거나 별도 update 메서드 필요
+            QaScenario updated = QaScenario.builder()
+                    .id(scenario.getId())
+                    .page(scenario.getPage())
+                    .scenarioName(req.getScenarioName())
+                    .scenarioIndex(scenario.getScenarioIndex())
+                    .videoUrl(scenario.getVideoUrl())
+                    .summary(scenario.getSummary())
+                    .status(scenario.getStatus())
+                    .successCount(scenario.getSuccessCount())
+                    .failCount(scenario.getFailCount())
+                    .createdAt(scenario.getCreatedAt())
+                    .build();
+            return toScenarioResponse(scenarioRepository.save(updated));
         }
-        return toScenarioResponse(scenarioRepository.save(scenario));
+        return toScenarioResponse(scenario);
     }
 
     @Transactional
     public ScenarioResponse createScenario(String reportId, ScenarioCreateRequest req) {
-        QaReport report = getReportOrThrow(reportId);
+        getReportOrThrow(reportId);
+        QaPage page = pageRepository.findById(req.getPageId())
+                .orElseThrow(() -> new EntityNotFoundException("QaPage not found: " + req.getPageId()));
+        if (!page.getReport().getId().equals(reportId)) {
+            throw new IllegalArgumentException("page does not belong to report " + reportId);
+        }
+
         QaScenario scenario = QaScenario.builder()
-                .report(report)
-                .jobId(req.getJobId())
-                .scenarioTitle(req.getScenarioTitle())
-                .status(ScenarioStatus.PENDING)
+                .page(page)
+                .scenarioName(req.getScenarioName())
+                .scenarioIndex(req.getScenarioIndex() != null ? req.getScenarioIndex() : 0)
+                .videoUrl("")
                 .build();
         return toScenarioResponse(scenarioRepository.save(scenario));
     }
@@ -153,16 +167,43 @@ public class QaQueryService {
                 .orElseThrow(() -> new EntityNotFoundException("QaScenario not found: " + scenarioId));
     }
 
+    private ReportListResponse toReportListResponse(QaReport r) {
+        return ReportListResponse.builder()
+                .reportId(r.getId())
+                .userId(r.getUserId())
+                .pageUrl(r.getPageUrl())
+                .summary(r.getSummary())
+                .totalScenarios(r.getTotalScenarios())
+                .successCount(r.getSuccessCount())
+                .failCount(r.getFailCount())
+                .duration(r.getDuration())
+                .testBrowser(r.getTestBrowser())
+                .createdAt(r.getCreatedAt())
+                .build();
+    }
+
+    private PageItem toPageItem(QaPage p) {
+        return PageItem.builder()
+                .pageId(p.getId())
+                .pageUrl(p.getPageUrl())
+                .status(p.getStatus())
+                .imageUrl(p.getImageUrl())
+                .pageReport(p.getPageReport())
+                .build();
+    }
+
     private ScenarioResponse toScenarioResponse(QaScenario s) {
         return ScenarioResponse.builder()
                 .scenarioId(s.getId())
-                .reportId(s.getReport() != null ? s.getReport().getId() : null)
-                .jobId(s.getJobId())
-                .scenarioTitle(s.getScenarioTitle())
+                .pageId(s.getPage() != null ? s.getPage().getId() : null)
+                .scenarioName(s.getScenarioName())
                 .scenarioIndex(s.getScenarioIndex())
+                .videoUrl(s.getVideoUrl())
+                .summary(s.getSummary())
                 .status(s.getStatus())
+                .successCount(s.getSuccessCount())
+                .failCount(s.getFailCount())
                 .createdAt(s.getCreatedAt())
-                .updatedAt(s.getUpdatedAt())
                 .build();
     }
 
@@ -170,15 +211,16 @@ public class QaQueryService {
         return StepResponse.builder()
                 .stepId(s.getId())
                 .scenarioId(s.getScenario().getId())
+                .stepName(s.getStepName())
                 .stepOrder(s.getStepOrder())
-                .action(s.getAction())
+                .actionType(s.getActionType())
                 .target(s.getTarget())
                 .expectedResult(s.getExpectedResult())
                 .status(s.getStatus())
-                .errorMessage(s.getErrorMessage())
+                .log(s.getLog())
+                .imageUrl(s.getImageUrl())
                 .durationMs(s.getDurationMs())
                 .createdAt(s.getCreatedAt())
-                .updatedAt(s.getUpdatedAt())
                 .build();
     }
 }

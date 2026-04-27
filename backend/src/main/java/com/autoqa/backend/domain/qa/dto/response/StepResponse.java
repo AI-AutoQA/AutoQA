@@ -1,7 +1,7 @@
 package com.autoqa.backend.domain.qa.dto.response;
 
-import com.autoqa.backend.domain.qa.enums.StepStatus;
 import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Builder;
 import lombok.Getter;
 
@@ -11,19 +11,37 @@ import java.time.LocalDateTime;
 @Builder
 public class StepResponse {
 
+    @JsonProperty("step_id")
     private Long stepId;
+
+    @JsonProperty("scenario_id")
     private Long scenarioId;
+
+    @JsonProperty("step_name")
+    private String stepName;
+
+    @JsonProperty("step_order")
     private Integer stepOrder;
-    private String action;
+
+    @JsonProperty("action_type")
+    private String actionType;
+
     private String target;
+
+    @JsonProperty("expected_result")
     private String expectedResult;
-    private StepStatus status;
-    private String errorMessage;
+
+    private String status;
+
+    private String log;
+
+    @JsonProperty("image_url")
+    private String imageUrl;
+
+    @JsonProperty("duration_ms")
     private Long durationMs;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
+    @JsonProperty("created_at")
     private LocalDateTime createdAt;
-
-    @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
-    private LocalDateTime updatedAt;
 }

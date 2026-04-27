@@ -63,8 +63,8 @@ public class QaController {
     @PostMapping("/page/discover")
     public ResponseEntity<ApiResponse<PageDiscoverResponse>> discoverPages(
             @Valid @RequestBody PageDiscoverRequest request) {
-        log.info("POST /api/qa/page/discover - targetUrl={}", request.getTargetUrl());
-        PageDiscoverResponse result = pageDiscoverService.discover(request.getTargetUrl());
+        log.info("POST /api/qa/page/discover - pageUrl={}", request.getPageUrl());
+        PageDiscoverResponse result = pageDiscoverService.discover(request.getPageUrl());
         return ResponseEntity.ok(ApiResponse.ok(result));
     }
 

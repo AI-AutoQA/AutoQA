@@ -1,0 +1,160 @@
+// ============================================================
+// AutoQA — Playwright Worker CI/CD Pipeline
+//
+// 트리거: GitLab Webhook (Push to release-* 브랜치)
+// 동작:   playwright/ 변경 감지 → Docker 빌드 → ECR 푸시 → ECS 서비스 업데이트
+//
+// 구조: ECR에 이미지 push 후 ECS 서비스의 task definition을 갱신
+//       ECS가 자동으로 롤링 업데이트 (다음 Scale Out 시 새 이미지 적용)
+//       AWS profile: autoqa-jenkins (ec2-jenkins IAM user)
+// ============================================================
+pipeline {
+    agent any
+
+    environment {
+        AWS_REGION    = 'ap-northeast-2'
+        ECR_REGISTRY  = '592931548131.dkr.ecr.ap-northeast-2.amazonaws.com'
+        ECR_REPO      = 'autoqa/playwright'
+        IMAGE_TAG     = "${BUILD_NUMBER}"
+        ECS_CLUSTER   = 'autoqa-cluster'
+        ECS_SERVICE   = 'autoqa-worker'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('변경사항 감지') {
+            steps {
+                script {
+                    def changedFiles = sh(
+                        script: '''
+                            git diff --name-only HEAD~1 HEAD 2>/dev/null \
+                            || git diff --name-only HEAD 2>/dev/null \
+                            || echo "playwright/"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "변경된 파일 목록:\n${changedFiles}"
+
+                    if (!changedFiles.split('\n').any { it.startsWith('playwright/') }) {
+                        currentBuild.result = 'NOT_BUILT'
+                        error('playwright/ 변경사항 없음 — 빌드 스킵')
+                    }
+                }
+            }
+        }
+
+        stage('ECR 로그인') {
+            steps {
+                sh """
+                    aws ecr get-login-password \
+                        --region ${AWS_REGION} \
+                        --profile autoqa-jenkins \
+                    | docker login \
+                        --username AWS \
+                        --password-stdin ${ECR_REGISTRY}
+                """
+            }
+        }
+
+        stage('Docker 빌드') {
+            steps {
+                sh """
+                    docker build \
+                        -t ${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG} \
+                        -t ${ECR_REGISTRY}/${ECR_REPO}:latest \
+                        ./playwright
+                """
+            }
+        }
+
+        stage('ECR 푸시') {
+            steps {
+                sh """
+                    docker push ${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}
+                    docker push ${ECR_REGISTRY}/${ECR_REPO}:latest
+                """
+            }
+        }
+
+        stage('ECS Task Definition 갱신') {
+            steps {
+                // 현재 task definition을 가져와 새 이미지 태그로 교체 후 재등록
+                sh """
+                    TASK_DEF=\$(aws ecs describe-task-definition \
+                        --task-definition ${ECS_CLUSTER}-worker \
+                        --profile autoqa-jenkins \
+                        --region ${AWS_REGION} \
+                        --query 'taskDefinition' \
+                        --output json)
+
+                    NEW_TASK_DEF=\$(echo \$TASK_DEF | python3 -c "
+import json, sys
+td = json.load(sys.stdin)
+for c in td['containerDefinitions']:
+    if c['name'] == 'playwright-worker':
+        c['image'] = '${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}'
+for key in ['taskDefinitionArn','revision','status','requiresAttributes',
+            'compatibilities','registeredAt','registeredBy']:
+    td.pop(key, None)
+print(json.dumps(td))
+")
+
+                    NEW_TASK_ARN=\$(aws ecs register-task-definition \
+                        --cli-input-json "\$NEW_TASK_DEF" \
+                        --profile autoqa-jenkins \
+                        --region ${AWS_REGION} \
+                        --query 'taskDefinition.taskDefinitionArn' \
+                        --output text)
+
+                    echo "새 Task Definition: \$NEW_TASK_ARN"
+
+                    # 현재 실행 중인 태스크가 있으면 즉시 롤링 업데이트, 없으면 등록만
+                    DESIRED=\$(aws ecs describe-services \
+                        --cluster ${ECS_CLUSTER} \
+                        --services ${ECS_SERVICE} \
+                        --profile autoqa-jenkins \
+                        --region ${AWS_REGION} \
+                        --query 'services[0].desiredCount' \
+                        --output text)
+
+                    aws ecs update-service \
+                        --cluster ${ECS_CLUSTER} \
+                        --service ${ECS_SERVICE} \
+                        --task-definition \$NEW_TASK_ARN \
+                        --profile autoqa-jenkins \
+                        --region ${AWS_REGION}
+
+                    echo "ECS 서비스 업데이트 완료 (desired: \$DESIRED) — 다음 Scale Out 시 새 이미지 적용"
+                """
+            }
+        }
+
+        stage('이미지 정리') {
+            steps {
+                sh """
+                    docker rmi ${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG} || true
+                    docker image prune -f
+                """
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ Playwright Worker 배포 완료 — Build #${BUILD_NUMBER}"
+        }
+        failure {
+            echo "❌ Playwright Worker 배포 실패 — Build #${BUILD_NUMBER}"
+        }
+        aborted {
+            echo "⏭ Playwright 변경사항 없음 — 스킵"
+        }
+    }
+}

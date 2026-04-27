@@ -1,6 +1,8 @@
 package com.autoqa.backend.domain.user.service;
 
 import com.autoqa.backend.common.exception.CustomException;
+import com.autoqa.backend.domain.auth.dto.JwtDto;
+import com.autoqa.backend.domain.auth.jwt.JwtUtil;
 import com.autoqa.backend.domain.auth.repository.AccessTokenRepository;
 import com.autoqa.backend.domain.auth.repository.RefreshTokenRepository;
 import com.autoqa.backend.domain.user.dto.request.ChangePasswordRequest;
@@ -22,8 +24,9 @@ public class UserService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final AccessTokenRepository accessTokenRepository;
     private final PasswordEncoder passwordEncoder;
+    private final JwtUtil jwtUtil;
 
-    public void changePassword(Long userId, ChangePasswordRequest request) {
+    public JwtDto changePassword(Long userId, ChangePasswordRequest request) {
 
         String password = request.password();
         String newPassword = request.newPassword();
@@ -38,6 +41,14 @@ public class UserService {
         long changedAtMs = System.currentTimeMillis();
         refreshTokenRepository.deleteAll(user.getUsername());
         accessTokenRepository.saveInvalidationTime(user.getUsername(), changedAtMs);
+
+        String username = user.getUsername();
+        String newAccess = jwtUtil.createAccessToken(username, userId);
+        String newRefresh = jwtUtil.createRefreshToken(username, userId);
+        refreshTokenRepository.save(username, jwtUtil.getIdentifier(newRefresh), newRefresh);
+
+        return new JwtDto(newAccess, newRefresh);
+
     }
 
     public User findUser(Long userId) {

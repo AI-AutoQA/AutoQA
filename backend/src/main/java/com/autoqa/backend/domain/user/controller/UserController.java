@@ -1,10 +1,15 @@
 package com.autoqa.backend.domain.user.controller;
 
 import com.autoqa.backend.common.ApiResponse;
+import com.autoqa.backend.common.config.property.CookieProperties;
+import com.autoqa.backend.domain.auth.dto.JwtDto;
+import com.autoqa.backend.domain.auth.dto.response.JwtResponse;
 import com.autoqa.backend.domain.auth.security.CustomUserDetails;
+import com.autoqa.backend.domain.auth.util.CookieUtil;
 import com.autoqa.backend.domain.user.dto.request.ChangePasswordRequest;
 import com.autoqa.backend.domain.user.service.UserService;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -21,14 +26,19 @@ import org.springframework.web.bind.annotation.RestController;
 public class UserController {
 
     private final UserService userService;
+    private final CookieProperties cookieProperties;
 
     @PatchMapping("/me/password")
-    public ResponseEntity<ApiResponse<Void>> changePassword(
+    public ResponseEntity<ApiResponse<JwtResponse>> changePassword(
         @AuthenticationPrincipal CustomUserDetails userDetails,
-        @Valid @RequestBody ChangePasswordRequest request
+        @Valid @RequestBody ChangePasswordRequest request, HttpServletResponse response
     ) {
 
-        userService.changePassword(userDetails.getUserId(), request);
-        return ResponseEntity.ok(ApiResponse.ok(null));
+        JwtDto jwtDto = userService.changePassword(userDetails.getUserId(), request);
+
+        response.setHeader("Authorization", "Bearer " + jwtDto.accessToken());
+        response.addCookie(CookieUtil.createCookie("refresh", jwtDto.refreshToken(), cookieProperties.getMaxAge()));
+
+        return ResponseEntity.ok(ApiResponse.ok(new JwtResponse(jwtDto.accessToken())));
     }
 }

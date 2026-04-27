@@ -3,8 +3,7 @@ import AuthLayout from '@/components/layout/AuthLayout'
 import AppLayout from '@/components/layout/AppLayout'
 import LoginPage from '@/pages/auth/LoginPage'
 import SignupPage from '@/pages/auth/SignupPage'
-import ForgotPasswordPage from '@/pages/auth/ForgotPasswordPage'
-import ForgotIdPage from '@/pages/auth/ForgotIdPage'
+import AccountRecoveryPage from '@/pages/auth/AccountRecoveryPage'
 import MainPage from '@/pages/MainPage'
 import AnalysisPage from '@/pages/AnalysisPage'
 import QAScenarioPage from '@/pages/QAScenarioPage'
@@ -22,8 +21,8 @@ export default function App() {
         <Route element={<AuthLayout />}>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
-          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-          <Route path="/forgot-id" element={<ForgotIdPage />} />
+          <Route path="/forgot-id" element={<AccountRecoveryPage />} />
+          <Route path="/forgot-password" element={<AccountRecoveryPage />} />
         </Route>
 
         {/* App routes */}

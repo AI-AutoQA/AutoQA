@@ -18,6 +18,10 @@ export interface EmailVerifyConfirmData {
   token: string
 }
 
+export interface UsernameRecoveryData {
+  username: string
+}
+
 const AUTH_SKIP_REISSUE = /\/(login|logout|signup|reissue)/
 
 async function rawReissueCall(): Promise<string> {
@@ -126,5 +130,29 @@ export const authApi = {
   signup: (data: SignupRequest) =>
     authClient
       .post<ApiResponse<AccessTokenData | null>>('/signup', data)
+      .then((r) => r.data.data),
+
+  requestIdRecoveryEmailVerification: (email: string) =>
+    authClient
+      .post<ApiResponse<null>>(
+        '/account-recovery/username/email-verifications',
+        { email },
+      )
+      .then((r) => r.data),
+
+  confirmIdRecoveryEmailVerification: (email: string, code: string) =>
+    authClient
+      .post<ApiResponse<EmailVerifyConfirmData>>(
+        '/account-recovery/username/email-verifications/confirm',
+        { email, code },
+      )
+      .then((r) => r.data.data),
+
+  recoverUsername: (email: string, token: string) =>
+    authClient
+      .post<ApiResponse<UsernameRecoveryData>>('/account-recovery/username', {
+        email,
+        token,
+      })
       .then((r) => r.data.data),
 }

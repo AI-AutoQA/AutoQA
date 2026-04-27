@@ -24,10 +24,6 @@ aws:
   sns:
     topic-arn: arn:aws:sns:ap-northeast-2:000000000000:qa-complete-topic
 
-qa:
-  scenario-generator:
-    url: ${QA_SCENARIO_GENERATOR_URL:}
-
 jwt:
   secret: ssafy-a101-jwt-hjhan-longlong-verylong
   access-token-validity: 600000

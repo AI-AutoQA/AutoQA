@@ -34,6 +34,12 @@ public class QaPipelineState {
     // AI 시나리오 생성 작업 ID (Redis qa:{jobId} 조회용, DB 저장 X)
     private String jobId;
 
+    // 파이프라인 진행 단계 (오케스트레이션 상태 머신)
+    // PAGE_DISCOVERING → ELEMENT_DISCOVERING → SCENARIO_GENERATING → READY_TO_EXECUTE → EXECUTING → COMPLETED / FAILED
+    private String status;
+
+    private String failureReason;
+
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime createdAt;
 

@@ -46,6 +46,9 @@ public class QaExecuteService {
                     "No jobId found for reportId=" + reportId + ". Run analyze first.");
         }
 
+        state.setStatus("EXECUTING");
+        redisStateService.save(state);
+
         String redisKey = "qa:" + jobId;
         String redisData = stringRedisTemplate.opsForValue().get(redisKey);
 

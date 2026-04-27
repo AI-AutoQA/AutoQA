@@ -39,6 +39,7 @@ public class QaPageDiscoverService {
         QaPipelineState state = QaPipelineState.builder()
                 .reportId(reportId)
                 .pageUrl(pageUrl)
+                .status("PAGE_DISCOVERING")
                 .createdAt(now)
                 .build();
         redisStateService.save(state);

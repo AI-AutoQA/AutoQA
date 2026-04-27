@@ -1,0 +1,83 @@
+// ============================================================
+// AutoQA — Backend CI/CD Pipeline
+//
+// 트리거: GitLab Webhook (Push to release-* 브랜치)
+// 동작:   backend/ 변경 감지 → EC2에서 직접 Docker 빌드 → docker compose up
+//
+// ※ ECR 미사용 — Jenkins가 실행 중인 EC2에서 로컬 빌드 후 바로 실행
+// ============================================================
+pipeline {
+    agent any
+
+    environment {
+        IMAGE_NAME   = 'autoqa/backend'
+        IMAGE_TAG    = "${BUILD_NUMBER}"
+        COMPOSE_FILE = '/opt/autoqa/docker-compose.yml'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('변경사항 감지') {
+            steps {
+                script {
+                    def changedFiles = sh(
+                        script: '''
+                            git diff --name-only HEAD~1 HEAD 2>/dev/null \
+                            || git diff --name-only HEAD 2>/dev/null \
+                            || echo "backend/"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "변경된 파일 목록:\n${changedFiles}"
+
+                    if (!changedFiles.split('\n').any { it.startsWith('backend/') }) {
+                        currentBuild.result = 'NOT_BUILT'
+                        error('backend/ 변경사항 없음 — 빌드 스킵')
+                    }
+                }
+            }
+        }
+
+        stage('Docker 빌드') {
+            steps {
+                sh """
+                    docker build \
+                        -t ${IMAGE_NAME}:${IMAGE_TAG} \
+                        -t ${IMAGE_NAME}:latest \
+                        ./backend
+                """
+            }
+        }
+
+        stage('배포') {
+            steps {
+                sh """
+                    docker compose -f ${COMPOSE_FILE} up -d --no-deps --force-recreate backend
+                """
+            }
+        }
+
+        stage('이미지 정리') {
+            steps {
+                // latest 태그 외 이전 빌드 이미지 삭제
+                sh "docker image prune -f"
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ Backend 배포 완료 — Build #${BUILD_NUMBER}"
+        }
+        failure {
+            echo "❌ Backend 배포 실패 — Build #${BUILD_NUMBER}"
+        }
+    }
+}

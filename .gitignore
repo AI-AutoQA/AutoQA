@@ -105,6 +105,21 @@ ai/gemma4-*/
 infra/.env
 docker-compose.override.yml
 
+# ── Terraform ────────────────────────────────
+**/.terraform/
+**/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+!terraform.tfvars.example
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
 # ── Misc ─────────────────────────────────────
 *.bak
 *.tmp

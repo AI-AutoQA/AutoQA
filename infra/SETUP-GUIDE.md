@@ -1,0 +1,691 @@
+# AutoQA 인프라 구축 가이드 (초보자용)
+
+> **준비된 것**: EC2 PEM 키 ✅ | 도메인 + TLS(HTTPS) 인증 ✅
+>
+> **이 가이드의 목표**: AWS 클라우드 리소스를 생성하고, EC2 서버를 설정하여
+> AutoQA 서비스를 실제로 실행하는 것.
+
+---
+
+## 전체 흐름 한 눈에 보기
+
+```
+[내 노트북]                    [AWS 본 계정]               [외부 EC2]
+    │                              │                           │
+    ├─① 로컬 도구 설치             │                           │
+    │  (AWS CLI, Terraform)        │                           │
+    │                              │                           │
+    ├─② EC2 IP 확인 ─────────────────────────────────────────►│ SSH 접속
+    │                              │                           │ curl ifconfig.me
+    │                              │                           │
+    ├─③ Terraform 실행 ───────────►│ VPC, RDS, SQS,            │
+    │                              │ S3, ECR, ECS,             │
+    │                              │ IAM User 생성             │
+    │                              │                           │
+    ├─④ 출력값 저장                │ ◄── terraform output      │
+    │  (NAT EIP 포함)              │                           │
+    │                              │                           │
+    ├─⑤ EC2 초기화 ──────────────────────────────────────────►│ setup.sh 실행
+    │                              │                           │ (Docker, Nginx,
+    │                              │                           │  Redis 설치)
+    │                              │                           │
+    ├─⑥ AWS 자격증명 설정 ──────────────────────────────────►│ aws configure
+    │                              │                           │
+    ├─⑦ 인증서 배치 + Nginx ──────────────────────────────────►│ 도메인 연결
+    │                              │                           │
+    ├─⑧ 컨테이너 실행 ───────────────────────────────────────►│ docker compose up
+    │                              │                           │
+    ├─⑨ NAT EIP UFW 등록 ─────────────────────────────────────►│ UFW 6379 제한
+    │                              │                           │
+    └─⑩ 동작 확인                 │                           │
+```
+
+---
+
+## 소요 시간 예상
+
+| 단계 | 작업 | 예상 시간 |
+|---|---|---|
+| ① | 로컬 도구 설치 | 10~20분 |
+| ② | EC2 IP 확인 | 2분 |
+| ③ | Terraform 실행 | 10~15분 (RDS 생성 시간 포함) |
+| ④ | 출력값 저장 | 5분 |
+| ⑤ | EC2 초기화 | 10~15분 |
+| ⑥ | AWS 자격증명 설정 | 5분 |
+| ⑦ | 인증서 배치 + Nginx 설정 | 5분 |
+| ⑧ | 컨테이너 실행 | 10분 |
+| ⑨ | NAT EIP UFW 등록 | 3분 |
+| ⑩ | 동작 확인 | 5분 |
+| **합계** | | **약 1~1.5시간** |
+
+---
+
+## 사전 지식: 이 인프라가 뭔지 이해하기
+
+**두 가지 AWS 환경이 섞여 있습니다:**
+
+- **본 계정(내 AWS)**: RDS(DB), SQS(메시지큐), S3(파일저장소),
+  ECR(Docker 이미지), ECS(Playwright 자동화 실행) → Terraform으로 한 번에 생성
+- **외부 EC2(빌린 서버)**: Backend API + Frontend + **Redis(캐시)** + Jenkins + CloudWatch Agent
+  → Shell 스크립트로 수동 설치
+
+> **왜 Redis를 EC2에 두나요?**
+> AWS ElastiCache(관리형 Redis)는 VPC 전용이라 외부 EC2에서 접근이 불가능합니다.
+> Backend와 ECS Worker 모두 같은 Redis에 접근해야 실시간 WebSocket 통신이 되므로,
+> EC2에 Docker Redis를 설치하고 ECS Worker는 NAT Gateway 고정 IP로 접속합니다.
+
+---
+
+## 단계 ①: 로컬 환경 준비
+
+> 내 노트북에 필요한 도구를 설치합니다.
+
+### 1-1. AWS CLI 설치 및 설정
+
+**AWS CLI가 설치되어 있는지 확인:**
+```bash
+aws --version
+# 출력 예: aws-cli/2.x.x ...
+```
+
+설치가 안 되어 있다면: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
+
+**본 계정용 프로파일 설정:**
+```bash
+aws configure --profile autoqa-main
+```
+아래처럼 입력하라고 나옵니다. AWS 콘솔 → IAM → 보안 자격증명에서 발급한 값을 입력합니다:
+```
+AWS Access Key ID [None]: AKIA...        ← AWS 콘솔에서 발급한 Access Key
+AWS Secret Access Key [None]: xxxxxxxx  ← AWS 콘솔에서 발급한 Secret Key
+Default region name [None]: ap-northeast-2
+Default output format [None]: json
+```
+
+**설정 확인:**
+```bash
+aws sts get-caller-identity --profile autoqa-main
+# 정상이면 계정 ID, ARN이 출력됩니다
+```
+
+### 1-2. Terraform 설치 확인
+
+```bash
+terraform version
+# 출력 예: Terraform v1.7.x
+```
+
+설치가 안 되어 있다면: https://developer.hashicorp.com/terraform/install
+
+**버전이 1.7 미만이면 업그레이드 필요합니다.**
+
+---
+
+## 단계 ②: EC2 공인 IP 확인
+
+> Terraform이 AWS 방화벽(Security Group)에서 이 IP만 RDS/Redis 접근을 허용합니다.
+> 이 IP가 없으면 백엔드에서 DB에 접속할 수 없습니다.
+
+**PEM 키 권한 설정 (Mac/Linux):**
+```bash
+chmod 400 /path/to/your-key.pem
+```
+
+**EC2에 SSH 접속:**
+```bash
+ssh -i /path/to/your-key.pem ubuntu@<EC2_공인_IP>
+```
+> `<EC2_공인_IP>`는 서버 제공자에게 받은 IP입니다.
+
+**서버에서 공인 IP 확인:**
+```bash
+curl -s ifconfig.me
+# 출력 예: 1.2.3.4
+```
+이 IP를 메모해 두세요. 다음 단계에서 사용합니다.
+
+```bash
+exit   # EC2에서 나오기
+```
+
+---
+
+## 단계 ③: Terraform으로 AWS 리소스 생성
+
+> 이 단계에서 RDS, SQS, S3, ECR, ECS, IAM 사용자 등이 한꺼번에 만들어집니다.
+> Redis는 AWS ElastiCache 대신 EC2 Docker Redis를 사용합니다(⑤단계에서 설치).
+
+### 3-1. 변수 파일 준비
+
+```bash
+cd infra/terraform/main
+cp terraform.tfvars.example terraform.tfvars
+```
+
+`terraform.tfvars` 파일을 열어서 아래 값들을 실제 값으로 바꿉니다:
+
+```hcl
+aws_region  = "ap-northeast-2"
+aws_profile = "autoqa-main"    # ← 단계 ①에서 만든 프로파일 이름
+
+# 단계 ②에서 확인한 EC2 공인 IP
+ext_ec2_eip = "1.2.3.4"        # ← 실제 EC2 IP로 변경
+
+# RDS 데이터베이스 비밀번호 (16자 이상, 영문+숫자+특수문자 권장)
+db_password = "MyStr0ng!Pass2024"  # ← 실제 비밀번호로 변경
+
+# CloudWatch 알람 받을 이메일 (선택)
+alert_email = "your@email.com"
+```
+
+> ⚠️ **`terraform.tfvars`는 절대 git에 올리지 마세요!**
+> `.gitignore`에 이미 등록되어 있으니 실수로 올라가지는 않지만,
+> 이 파일에는 비밀번호가 들어있어 외부에 노출되면 안 됩니다.
+
+### 3-2. Terraform 초기화
+
+```bash
+terraform init
+```
+
+처음 실행하면 AWS 프로바이더 플러그인을 다운로드합니다. 완료되면:
+```
+Terraform has been successfully initialized!
+```
+
+### 3-3. 변경될 내용 미리 보기
+
+```bash
+terraform plan
+```
+
+`+` 로 시작하는 줄은 새로 만들어질 리소스입니다.
+**에러가 없고 `Plan: X to add` 로 끝나면 정상입니다.**
+
+에러가 나는 경우:
+- `Error: No valid credential sources found` → 단계 ①의 `aws configure` 프로파일 이름 확인
+- `Error: Invalid value for variable` → `terraform.tfvars` 값 확인
+
+### 3-4. 실제 생성 실행
+
+```bash
+terraform apply
+```
+
+```
+Do you want to perform these actions?
+  Enter a value:
+```
+위 질문이 나오면 `yes` 입력 후 Enter.
+
+**⏱ 약 15~20분 소요됩니다.** (RDS 생성에 시간이 걸립니다)
+
+완료되면 아래처럼 출력됩니다:
+```
+Apply complete! Resources: XX added, 0 changed, 0 destroyed.
+
+Outputs:
+rds_endpoint = "autoqa.xxxxxxxxx.ap-northeast-2.rds.amazonaws.com"
+nat_eip      = "13.125.x.x"   ← NAT Gateway 고정 IP (⑨단계에서 사용)
+...
+```
+
+---
+
+## 단계 ④: Terraform 출력값 저장
+
+> 이 값들을 EC2 환경변수 파일에 넣어야 합니다.
+
+아래 명령어를 실행하고 결과를 텍스트 파일에 복사해 두세요:
+
+```bash
+# infra/terraform/main 디렉토리에서 실행
+
+# 일반 출력값 (RDS, Redis, SQS 등 엔드포인트)
+terraform output
+
+# IAM User Access Key (EC2에서 AWS 서비스 접근에 필요)
+terraform output ec2_app_access_key_id
+terraform output -raw ec2_app_secret_access_key     # ← 민감! 안전한 곳에 보관
+
+terraform output ec2_jenkins_access_key_id
+terraform output -raw ec2_jenkins_secret_access_key  # ← 민감! 안전한 곳에 보관
+```
+
+**저장해야 할 값 목록:**
+
+| 변수명 | 용도 | 확인 명령 |
+|---|---|---|
+| `rds_endpoint` | DB 호스트 주소 | `terraform output rds_endpoint` |
+| `nat_eip` | NAT Gateway 고정 IP (ECS Worker → EC2 Redis 허용) | `terraform output nat_eip` |
+| `analyze_queue_url` | SQS 큐 URL | `terraform output analyze_queue_url` |
+| `execute_queue_url` | SQS 큐 URL | `terraform output execute_queue_url` |
+| `artifacts_bucket` | S3 버킷 이름 | `terraform output artifacts_bucket` |
+| `ecr_playwright_url` | Playwright Worker ECR URL (Jenkins CI/CD 용) | `terraform output ecr_playwright_url` |
+| `ecr_ai_url` | AI 서버 ECR URL (GCP Cloud Run 대신 ECR 사용 시) | `terraform output ecr_ai_url` |
+| `ecs_cluster_name` | ECS 클러스터 이름 (Jenkins 배포 시 사용) | `terraform output ecs_cluster_name` |
+| `ecs_worker_service_name` | Playwright Worker ECS 서비스 이름 | `terraform output ecs_worker_service_name` |
+| `ec2_app_access_key_id` | IAM 키 ID | `terraform output ec2_app_access_key_id` |
+| `ec2_app_secret_access_key` | IAM 시크릿 | `terraform output -raw ec2_app_secret_access_key` |
+| `ec2_jenkins_access_key_id` | Jenkins IAM 키 ID | `terraform output ec2_jenkins_access_key_id` |
+| `ec2_jenkins_secret_access_key` | Jenkins IAM 시크릿 | `terraform output -raw ec2_jenkins_secret_access_key` |
+
+> ⚠️ `secret_access_key` 두 개는 특히 중요합니다. **이 값은 지금만 확인 가능하고
+> AWS 콘솔에서 다시 볼 수 없습니다.** (재발급은 가능하지만 번거롭습니다)
+
+---
+
+## 단계 ⑤: EC2 초기화 스크립트 실행
+
+> EC2 서버에 Docker, Nginx, AWS CLI, CloudWatch Agent를 설치합니다.
+
+### 5-1. 스크립트를 EC2에 업로드
+
+**내 노트북에서 실행:**
+```bash
+# 프로젝트 루트에서 실행
+scp -i /path/to/your-key.pem -r infra/ec2-setup ubuntu@<EC2_공인_IP>:~/ec2-setup
+```
+
+### 5-2. EC2에 SSH 접속
+
+```bash
+ssh -i /path/to/your-key.pem ubuntu@<EC2_공인_IP>
+```
+
+### 5-3. setup.sh 확인
+
+`setup.sh`는 도메인이 `k14a101.p.ssafy.io`로 이미 설정되어 있습니다.
+수정 없이 바로 실행 가능합니다.
+
+> TLS 인증서는 EC2 서버의 `/etc/letsencrypt/live/p.ssafy.io/`를 그대로 사용합니다.  
+> 별도 인증서 파일 업로드는 필요 없습니다.
+
+### 5-4. 스크립트 실행
+
+```bash
+cd ~/ec2-setup
+bash setup.sh
+```
+
+**⏱ 약 10~15분 소요됩니다.**
+
+중간에 오류가 나면 오류 메시지를 복사해서 팀에 공유하세요.
+완료되면 아래처럼 안내가 출력됩니다:
+```
+========================================
+ 설치 완료! 다음 단계를 수행하세요:
+========================================
+■ AWS 자격증명 설정...
+```
+
+---
+
+## 단계 ⑥: EC2에 AWS 자격증명 설정
+
+> EC2 서버가 RDS, Redis, SQS, S3, CloudWatch에 접근하려면
+> AWS 자격증명이 필요합니다. 단계 ④에서 저장한 IAM Key를 여기에 입력합니다.
+
+**EC2에 SSH 접속된 상태에서 실행:**
+
+### 6-1. Backend + CloudWatch 용 자격증명
+
+```bash
+aws configure --profile autoqa-app
+```
+```
+AWS Access Key ID [None]: <ec2_app_access_key_id 값>
+AWS Secret Access Key [None]: <ec2_app_secret_access_key 값>
+Default region name [None]: ap-northeast-2
+Default output format [None]: json
+```
+
+### 6-2. Jenkins CI/CD 용 자격증명
+
+```bash
+aws configure --profile autoqa-jenkins
+```
+```
+AWS Access Key ID [None]: <ec2_jenkins_access_key_id 값>
+AWS Secret Access Key [None]: <ec2_jenkins_secret_access_key 값>
+Default region name [None]: ap-northeast-2
+Default output format [None]: json
+```
+
+### 6-3. 자격증명 동작 확인
+
+```bash
+# 자격증명이 잘 되었는지 확인 (에러 없이 계정 정보가 나오면 성공)
+aws sts get-caller-identity --profile autoqa-app
+```
+
+---
+
+## 단계 ⑦: 인증서 확인 + Nginx 설정
+
+> SSAFY 도메인은 Let's Encrypt 인증서가 `/etc/letsencrypt/live/p.ssafy.io/`에 이미 설치되어 있습니다.  
+> nginx.conf가 이 경로를 그대로 참조하므로 별도 인증서 복사 작업은 필요 없습니다.
+
+### 7-1. 인증서 경로 확인
+
+```bash
+sudo ls /etc/letsencrypt/live/p.ssafy.io/
+# fullchain.pem  privkey.pem  cert.pem  chain.pem  README  이 파일들이 있으면 정상
+```
+
+인증서가 없다면 certbot으로 발급합니다:
+```bash
+sudo apt-get install -y certbot python3-certbot-nginx
+sudo certbot certonly --standalone -d k14a101.p.ssafy.io
+```
+
+### 7-2. Nginx 설정 파일 배포
+
+```bash
+sudo cp ~/ec2-setup/nginx.conf /etc/nginx/sites-available/autoqa
+sudo ln -sf /etc/nginx/sites-available/autoqa /etc/nginx/sites-enabled/autoqa
+sudo rm -f /etc/nginx/sites-enabled/default
+```
+
+### 7-3. Nginx 문법 확인 및 재시작
+
+```bash
+sudo nginx -t              # 문법 오류 확인 (에러 없으면 OK)
+sudo systemctl reload nginx
+sudo systemctl status nginx   # active (running) 이면 정상
+```
+
+`nginx -t` 에서 `cannot load certificate` 오류가 나면 7-1의 인증서 경로를 다시 확인하세요.
+
+---
+
+## 단계 ⑧: 컨테이너 실행 (Backend + Jenkins)
+
+> Docker Compose로 Backend API 서버와 Jenkins CI/CD 서버를 실행합니다.
+
+### 8-1. .env 파일 준비
+
+```bash
+cd ~/ec2-setup
+cp .env.example .env
+```
+
+### 8-2. .env 파일에 실제 값 입력
+
+```bash
+sudo nano /opt/autoqa/.env
+```
+
+> **nano 사용법**
+> - 화살표 키로 커서 이동
+> - 값을 수정한 뒤 **`Ctrl + O`** → Enter (저장)
+> - **`Ctrl + X`** (나가기)
+> - 실수했으면 **`Ctrl + Z`** (되돌리기)
+
+단계 ④에서 저장한 Terraform 출력값으로 아래 항목들을 채웁니다:
+
+```bash
+# RDS (데이터베이스)
+DB_HOST=<terraform output rds_endpoint 값>
+DB_NAME=autoqa
+DB_USERNAME=autoqa
+DB_PASSWORD=<terraform.tfvars에 설정한 db_password 값>
+
+# Redis (캐시) — EC2 로컬 Docker Redis 사용
+REDIS_HOST=127.0.0.1
+REDIS_PORT=6379
+REDIS_PASSWORD=<terraform.tfvars에 설정한 redis_password 값>
+
+# SQS (메시지 큐)
+SQS_ANALYZE_URL=<terraform output analyze_queue_url 값>
+SQS_EXECUTE_URL=<terraform output execute_queue_url 값>
+
+# S3 (파일 저장소)
+S3_ARTIFACTS_BUCKET=<terraform output artifacts_bucket 값>
+
+# GCP AI 서버 (Cloud Run 배포 후 URL 확인)
+GCP_AI_URL=https://ai-server-xxxxxxxxxx-uc.a.run.app
+
+# AWS 리전
+AWS_REGION=ap-northeast-2
+
+# Jenkins 관리자 계정 (영문+숫자+특수문자 조합, 최소 12자 권장)
+JENKINS_ADMIN_ID=admin
+JENKINS_ADMIN_PASSWORD=<강력한 비밀번호 설정>
+```
+
+> **backend/frontend 이미지 경로(ECR URL)는 .env에 필요 없습니다.**  
+> 두 서비스는 Jenkins가 EC2에서 직접 `docker build`로 생성한 로컬 이미지(`autoqa/backend:latest`, `autoqa/frontend:latest`)를 사용합니다.
+
+### 8-3. 컨테이너 실행
+
+`autoqa/backend:latest`와 `autoqa/frontend:latest`는 Jenkins 첫 빌드 후에야 생성되는 **로컬 이미지**입니다.  
+지금은 redis와 jenkins만 먼저 실행합니다.
+
+**① Jenkins 이미지 빌드 + redis/jenkins 실행:**
+
+> **왜 이미지를 빌드하나요?**  
+> 기본 `jenkins/jenkins:lts-jdk17` 이미지에는 **`configuration-as-code` 플러그인이 없습니다.**  
+> 이 플러그인이 없으면 `casc.yaml`(계정/보안 설정)이 무시되어  
+> Jenkins에 **로그인 없이 바로 접근**되는 보안 취약 상태가 됩니다.  
+> `jenkins.Dockerfile`로 플러그인이 사전 설치된 커스텀 이미지를 빌드합니다.
+
+```bash
+cd ~/ec2-setup
+# 커스텀 Jenkins 이미지 빌드 (플러그인 다운로드로 5~10분 소요)
+sudo docker compose build jenkins
+# redis + jenkins 실행
+sudo docker compose up -d redis jenkins
+```
+
+**실행 확인:**
+```bash
+sudo docker compose ps
+# NAME        STATUS
+# redis       Up
+# jenkins     Up
+```
+
+> `https://k14a101.p.ssafy.io:8443` 접속 시 **로그인 화면**이 나와야 정상입니다.  
+> 아이디/비밀번호는 `.env`의 `JENKINS_ADMIN_ID` / `JENKINS_ADMIN_PASSWORD` 값입니다.
+
+**② Jenkins 설정 및 파이프라인 첫 실행** (다음 단계 참고):  
+`https://k14a101.p.ssafy.io:8443` 에 접속하여 backend/frontend 파이프라인을 실행합니다.  
+→ 자세한 방법은 [`docs/jenkins-setup.md`](../docs/jenkins-setup.md) 참고
+
+**③ backend + frontend 추가 실행** (Jenkins 첫 빌드 완료 후):
+```bash
+cd ~/ec2-setup
+sudo docker compose up -d backend frontend
+```
+
+**전체 컨테이너 상태 확인:**
+```bash
+sudo docker compose ps
+# NAME        STATUS
+# backend     Up (healthy)
+# frontend    Up (healthy)
+# redis       Up (healthy)
+# jenkins     Up (healthy)
+```
+
+**로그 확인 (문제 발생 시):**
+```bash
+sudo docker compose logs -f backend    # Backend 로그 실시간 보기
+sudo docker compose logs -f frontend   # Frontend 로그
+sudo docker compose logs -f jenkins    # Jenkins 로그
+sudo docker compose logs -f redis      # Redis 로그
+```
+
+---
+
+## 단계 ⑨: NAT EIP UFW 등록
+
+> ECS Worker는 NAT Gateway를 통해 EC2 Redis(6379)에 접속합니다.
+> NAT Gateway의 고정 IP(EIP)만 6379 포트를 허용하도록 UFW를 좁힙니다.
+
+**내 노트북에서 NAT EIP 확인:**
+```bash
+# infra/terraform/main 에서
+terraform output nat_eip
+# 출력 예: 13.125.x.x
+```
+
+**EC2에서 실행:**
+```bash
+# 기존 전체 허용 규칙 삭제
+sudo ufw delete allow 6379/tcp
+
+# NAT EIP에서만 허용
+sudo ufw allow from 13.125.x.x to any port 6379 comment 'ECS Worker via NAT GW'
+sudo ufw reload
+sudo ufw status numbered   # 6379가 NAT EIP만 허용인지 확인
+```
+
+---
+
+## 단계 ⑩: CloudWatch Agent 시작
+
+> EC2 서버의 로그(Nginx, Backend, 시스템)를 AWS CloudWatch로 전송합니다.
+
+```bash
+sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+  -a fetch-config \
+  -m ec2 \
+  -s \
+  -c file:/home/ubuntu/ec2-setup/cloudwatch-agent.json
+```
+
+**동작 확인:**
+```bash
+sudo systemctl status amazon-cloudwatch-agent
+# active (running) 이면 정상
+```
+
+---
+
+## 단계 ⑪: 최종 동작 확인
+
+### 10-1. 서비스 접속 확인
+
+브라우저에서:
+- `https://실제도메인.com` → Frontend 화면이 나오면 ✅
+- `https://실제도메인.com/api/health` → `{"status":"UP"}` 이면 ✅
+- `https://실제도메인.com:8443` → Jenkins 로그인 화면이 나오면 ✅
+
+### 10-2. EC2에서 서비스 상태 확인
+
+```bash
+# Nginx 상태
+sudo systemctl status nginx
+
+# 컨테이너 상태 (backend + redis + jenkins 모두 Up 이어야 함)
+sudo docker compose -f ~/ec2-setup/docker-compose.yml ps
+
+# CloudWatch Agent 상태
+sudo systemctl status amazon-cloudwatch-agent
+```
+
+### 10-3. AWS CloudWatch에서 로그 확인
+
+AWS 콘솔 → CloudWatch → 로그 그룹에서 아래가 보이면 성공:
+- `/autoqa/ec2/nginx`
+- `/autoqa/ec2/backend`
+- `/autoqa/ec2/system`
+
+---
+
+## 자주 발생하는 문제 해결
+
+### ❌ `terraform apply` 실행 시 "AccessDenied" 오류
+
+```
+Error: AccessDeniedException: User: arn:aws:iam::...
+```
+
+**원인**: `autoqa-main` 프로파일의 IAM 사용자 권한 부족  
+**해결**: AWS 콘솔 → IAM → 해당 사용자에게 필요한 권한 추가
+
+---
+
+### ❌ EC2 SSH 접속이 안 됨
+
+```
+ssh: connect to host ... port 22: Connection refused
+```
+
+**원인**: 서버의 22번 포트가 막혀있거나 PEM 키 경로/권한 문제  
+**해결**:
+```bash
+chmod 400 /path/to/your-key.pem   # 권한 설정
+```
+
+---
+
+### ❌ Nginx 설정 오류 (`nginx -t` 에서 에러)
+
+```
+nginx: [emerg] cannot load certificate
+```
+
+**원인**: certbot 인증서가 아직 없거나 경로가 다름  
+**해결**: certbot을 먼저 실행한 후 nginx reload
+
+---
+
+### ❌ Backend 컨테이너가 계속 재시작됨
+
+```bash
+sudo docker compose logs backend   # 로그 확인
+```
+
+**주요 원인**:
+1. `.env` 파일에 비어있는 값이 있음 → `.env` 파일 다시 확인
+2. RDS/Redis에 연결 안 됨 → Terraform의 `ext_ec2_eip`가 현재 EC2 IP와 다름
+3. 이미지가 아직 없음 → Jenkins CI/CD로 파이프라인을 먼저 실행하여 `autoqa/backend:latest` 이미지 빌드
+
+---
+
+### ❌ CloudWatch 로그가 AWS에 안 보임
+
+```bash
+# 자격증명 확인
+aws sts get-caller-identity --profile autoqa-app
+
+# Agent 재시작
+sudo systemctl restart amazon-cloudwatch-agent
+sudo systemctl status amazon-cloudwatch-agent
+```
+
+---
+
+## 참고: 파일 구조
+
+```
+infra/
+├── SETUP-GUIDE.md          ← 지금 보고 있는 이 파일
+├── terraform/
+│   └── main/
+│       ├── terraform.tfvars.example  ← 변수 템플릿 (복사해서 사용)
+│       ├── versions.tf     ← Terraform 버전 설정
+│       ├── variables.tf    ← 모든 입력 변수 정의
+│       ├── outputs.tf      ← 적용 후 출력값 정의
+│       ├── vpc.tf          ← 네트워크 구성
+│       ├── rds.tf          ← PostgreSQL DB
+│       ├── elasticache.tf  ← (비활성) ElastiCache 제거됨, EC2 Docker Redis 사용
+│       ├── sqs.tf          ← 메시지 큐
+│       ├── s3.tf           ← 파일 저장소
+        ├── ecr.tf          ← Docker 이미지 저장소 (playwright, ai 리포지토리)
+        ├── ecs.tf          ← Playwright Worker ECS Fargate 자동화
+│       ├── iam.tf          ← IAM 사용자 및 권한
+│       └── cloudwatch.tf   ← 모니터링 및 알람
+└── ec2-setup/
+    ├── setup.sh            ← EC2 초기화 스크립트 (단계 ⑤에서 실행)
+    ├── nginx.conf          ← Nginx 리버스 프록시 설정 (도메인: k14a101.p.ssafy.io)
+    ├── docker-compose.yml  ← Backend + Frontend + Redis + Jenkins 컨테이너 (단계 ⑨에서 사용)
+    ├── cloudwatch-agent.json ← CloudWatch Agent 설정 (단계 ⑩에서 사용)
+    ├── ssl/                ← SSAFY 발급 인증서 파일 배치 위치
+    │   ├── fullchain.pem   ← 사전에 수동 복사 필요
+    │   └── privkey.pem     ← 사전에 수동 복사 필요
+    └── .env.example        ← 환경변수 템플릿 (단계 ⑧에서 복사)
+```

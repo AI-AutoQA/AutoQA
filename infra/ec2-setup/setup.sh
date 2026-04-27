@@ -14,10 +14,10 @@
 # ============================================================
 set -euo pipefail
 
-# ── 변수 설정 (terraform output 값으로 채워주세요) ────────────────────────
-DOMAIN="autoqa.example.com"          # 실제 도메인으로 변경
-ADMIN_IP="0.0.0.0/0"                 # Jenkins 접근 허용 IP (관리자 IP, 예: 1.2.3.4/32)
+# ── 변수 설정 ────────────────────────────────────────────────────────────────
+DOMAIN="k14a101.p.ssafy.io"
 AWS_REGION="ap-northeast-2"
+SSL_CERT_DIR="/etc/letsencrypt/live/p.ssafy.io"   # Let's Encrypt 인증서 경로
 # ─────────────────────────────────────────────────────────────────────────────
 
 echo "========================================"
@@ -39,12 +39,12 @@ sudo ufw default allow outgoing
 sudo ufw allow 22/tcp comment 'SSH'
 sudo ufw allow 80/tcp comment 'HTTP'
 sudo ufw allow 443/tcp comment 'HTTPS'
-# Jenkins — 관리자 IP에서만 허용 (아래 줄의 0.0.0.0/0 을 실제 IP로 변경 권장)
-if [[ "$ADMIN_IP" == "0.0.0.0/0" ]]; then
-  sudo ufw allow 8443/tcp comment 'Jenkins (전체 허용 — Nginx로 IP 제한)'
-else
-  sudo ufw allow from "${ADMIN_IP}" to any port 8443 comment 'Jenkins (관리자 IP)'
-fi
+sudo ufw allow 8443/tcp comment 'Jenkins via Nginx (SSL)'
+# Redis: NAT Gateway EIP에서만 허용 (terraform output nat_eip 값으로 교체)
+# terraform apply 후 아래 IP를 실제 NAT EIP로 변경:
+#   sudo ufw delete allow 6379/tcp
+#   sudo ufw allow from <NAT_EIP> to any port 6379 comment 'ECS Worker via NAT GW'
+sudo ufw allow 6379/tcp comment 'Redis - restrict to NAT EIP after terraform apply'
 sudo ufw --force enable
 sudo ufw status numbered
 
@@ -67,17 +67,24 @@ fi
 sudo systemctl enable docker
 sudo systemctl start docker
 sudo usermod -aG docker "$USER"
+newgrp docker << 'NEWGRP_EOF'
+echo "  ✓ docker 그룹 현재 세션 적용 완료"
+NEWGRP_EOF
 echo "Docker 버전: $(docker --version)"
 
-# ── Step 4: Nginx + Certbot 설치 ────────────────────────────────────────────
-echo "[4/8] Nginx + Certbot 설치..."
+# ── Step 4: Nginx 설치 + 인증서 경로 확인 ─────────────────────────────────
+echo "[4/8] Nginx 설치 및 인증서 경로 확인..."
 sudo apt-get install -y nginx
 sudo systemctl enable nginx
 
-sudo apt-get install -y snapd
-sudo snap install core && sudo snap refresh core
-sudo snap install --classic certbot
-sudo ln -sf /snap/bin/certbot /usr/bin/certbot
+# Let's Encrypt 인증서 존재 여부 확인
+if [[ -f "${SSL_CERT_DIR}/fullchain.pem" && -f "${SSL_CERT_DIR}/privkey.pem" ]]; then
+  echo "  ✓ Let's Encrypt 인증서 확인: ${SSL_CERT_DIR}"
+else
+  echo "  ⚠ 인증서가 ${SSL_CERT_DIR}에 없습니다."
+  echo "    certbot이 설치되어 있다면: sudo certbot certonly --standalone -d ${DOMAIN}"
+  echo "    단계 ⑧ Nginx 설정 전에 인증서를 먼저 발급하세요."
+fi
 
 # ── Step 5: AWS CLI v2 설치 ──────────────────────────────────────────────────
 echo "[5/8] AWS CLI v2 설치..."
@@ -99,10 +106,8 @@ rm "/tmp/${CW_DEB}"
 
 # ── Step 7: 디렉토리 구조 생성 ───────────────────────────────────────────────
 echo "[7/8] 디렉토리 구조 생성..."
-sudo mkdir -p /opt/autoqa/{backend,jenkins-home}
-sudo mkdir -p /var/www/autoqa-frontend
-sudo chown -R "$USER":"$USER" /opt/autoqa
-sudo chmod 755 /var/www/autoqa-frontend
+# ~/ec2-setup/jenkins-home — Jenkins 컨테이너 볼륨 마운트
+mkdir -p "$HOME/ec2-setup/jenkins-home"
 
 # ── Step 8: Nginx 설정 배포 ──────────────────────────────────────────────────
 echo "[8/8] Nginx 설정 복사..."
@@ -110,15 +115,15 @@ sudo cp nginx.conf /etc/nginx/sites-available/autoqa
 sudo ln -sf /etc/nginx/sites-available/autoqa /etc/nginx/sites-enabled/autoqa
 sudo rm -f /etc/nginx/sites-enabled/default
 
-# Nginx 문법 확인 (SSL 인증서가 아직 없으므로 self-signed 사용)
-sudo mkdir -p /etc/nginx/ssl
-if [[ ! -f /etc/nginx/ssl/self-signed.crt ]]; then
-  sudo openssl req -x509 -nodes -days 1 -newkey rsa:2048 \
-    -keyout /etc/nginx/ssl/self-signed.key \
-    -out /etc/nginx/ssl/self-signed.crt \
-    -subj "/CN=placeholder"
+# 인증서가 있으면 nginx 설정 활성화
+if [[ -f "${SSL_CERT_DIR}/fullchain.pem" && -f "${SSL_CERT_DIR}/privkey.pem" ]]; then
+  sudo nginx -t && sudo systemctl reload nginx
+  echo "  ✓ Nginx 설정 적용 완료"
+else
+  echo "  ⚠ 인증서 미배치 — nginx 시작을 스킵합니다."
+  echo "    ssl/ 폴더에 fullchain.pem / privkey.pem 복사 후 재실행:"
+  echo "    sudo nginx -t && sudo systemctl reload nginx"
 fi
-sudo nginx -t && sudo systemctl reload nginx
 
 echo ""
 echo "========================================"
@@ -138,8 +143,10 @@ echo "  aws configure --profile autoqa-jenkins"
 echo "    Access Key ID    : [terraform output ec2_jenkins_access_key_id]"
 echo "    Secret Access Key: [terraform output -raw ec2_jenkins_secret_access_key]"
 echo ""
-echo "■ SSL 인증서 발급 (도메인 DNS가 이 EC2 IP를 가리킨 후)"
-echo "  sudo certbot --nginx -d ${DOMAIN}"
+echo "■ SSL 인증서 상태"
+echo "  Let's Encrypt 인증서 경로: ${SSL_CERT_DIR}"
+echo "  확인: sudo ls ${SSL_CERT_DIR}/"
+echo "  인증서가 없다면: sudo certbot certonly --standalone -d ${DOMAIN}"
 echo ""
 echo "■ CloudWatch Agent 시작"
 echo "  sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \\"
@@ -147,4 +154,4 @@ echo "    -a fetch-config -m ec2 -s \\"
 echo "    -c file:/home/\$USER/ec2-setup/cloudwatch-agent.json"
 echo ""
 echo "■ 컨테이너 실행"
-echo "  cd /opt/autoqa && docker compose -f /home/\$USER/ec2-setup/docker-compose.yml up -d"
+echo "  cd ~/ec2-setup && docker compose up -d redis jenkins"

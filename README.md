@@ -74,7 +74,7 @@ docker compose up --build
 **프로덕션 구조**:
 - 외부 EC2: Backend + Frontend + Redis + Jenkins (Docker 컨테이너)
 - AWS: VPC, RDS PostgreSQL 15, SQS, S3, ECR, ECS Fargate (Playwright Worker)
-- GCP: AI 서버 (Cloud Run)
+- AWS EC2: AI 서버 (g6.xlarge Spot, NVIDIA L4 24GB, Docker Compose)
 
 ---
 

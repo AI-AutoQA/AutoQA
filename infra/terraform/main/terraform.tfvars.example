@@ -23,3 +23,6 @@ alert_email = "ops@example.com"
 # worker_cpu    = 4096    # 4 vCPU (기본값)
 # worker_memory = 16384   # 16 GB (기본값)
 # worker_max_count = 4    # 최대 동시 실행 수 (기본값)
+
+# AI EC2 (g6.xlarge Spot, NVIDIA L4 24GB)
+ai_ec2_ami = "ami-0896d4f01f89b1ec8"   # Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) 20260424

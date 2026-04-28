@@ -21,40 +21,110 @@ ECR_REGISTRY="${ecr_registry}"
 REDIS_HOST="${redis_host}"
 SQS_AI_URL="${sqs_ai_url}"
 AI_IMAGE_URL="${ai_image_url}"
+MODELS_VOLUME_ID="${ai_models_volume_id}"
+MODELS_VOLUME_ID_NO_DASH="${ai_models_volume_id_no_dash}"
 
 MODELS_DIR="/app/models"
 BASE_MODEL_DIR="$MODELS_DIR/base/gemma4"
 APP_DIR="/home/ubuntu/autoqa-ai"
 
+# HuggingFace 토큰 — Secrets Manager에서 자동 주입
+HF_TOKEN=$(aws secretsmanager get-secret-value \
+  --secret-id "autoqa/hf-token" \
+  --region "$AWS_REGION" \
+  --query SecretString \
+  --output text 2>/dev/null || echo "")
+
 echo "[startup] === AI EC2 시작 ==="
 date
 
-# ── Step 1: EBS 볼륨 마운트 (/dev/sdf → /app/models) ────────────────────
+for required_cmd in aws docker nvidia-smi python3; do
+  if ! command -v "$required_cmd" >/dev/null 2>&1; then
+    echo "[startup] ERROR: required command not found: $required_cmd"
+    exit 1
+  fi
+done
+
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl enable --now docker
+fi
+
+if ! docker compose version >/dev/null 2>&1; then
+  echo "[startup] ERROR: docker compose plugin not found"
+  exit 1
+fi
+
+nvidia-smi
+
+# ── Step 1: EBS 볼륨 마운트 (/dev/sdf or Nitro NVMe → /app/models) ─────
 mkdir -p "$MODELS_DIR"
 if ! mountpoint -q "$MODELS_DIR"; then
-  # 최초 마운트 시 ext4 포맷
-  if ! blkid /dev/sdf | grep -q ext4; then
-    echo "[startup] EBS 포맷 중 (최초 1회)..."
-    mkfs -t ext4 /dev/sdf
-  fi
-  mount /dev/sdf "$MODELS_DIR"
-  echo "[startup] EBS 마운트 완료: /dev/sdf → $MODELS_DIR"
+  resolve_ebs_device() {
+    local nvme_by_id="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$MODELS_VOLUME_ID_NO_DASH"
 
-  # 재부팅 시에도 자동 마운트
-  if ! grep -q '/dev/sdf' /etc/fstab; then
-    echo '/dev/sdf /app/models ext4 defaults,nofail 0 2' >> /etc/fstab
+    if [ -e "$nvme_by_id" ]; then
+      readlink -f "$nvme_by_id"
+      return 0
+    fi
+
+    for dev in /dev/nvme1n1 /dev/nvme2n1 /dev/nvme3n1 /dev/xvdf /dev/sdf; do
+      if [ -b "$dev" ]; then
+        echo "$dev"
+        return 0
+      fi
+    done
+
+    return 1
+  }
+
+  EBS_DEVICE=""
+  for attempt in $(seq 1 60); do
+    if EBS_DEVICE=$(resolve_ebs_device); then
+      break
+    fi
+
+    echo "[startup] EBS 디바이스 대기 중... ($attempt/60, volume: $MODELS_VOLUME_ID)"
+    sleep 5
+  done
+
+  if [ -z "$EBS_DEVICE" ]; then
+    echo "[startup] ERROR: EBS 디바이스를 찾을 수 없음 (volume: $MODELS_VOLUME_ID)"
+    lsblk || true
+    exit 1
   fi
+
+  echo "[startup] EBS 디바이스: $EBS_DEVICE"
+
+  FS_TYPE=$(blkid -o value -s TYPE "$EBS_DEVICE" 2>/dev/null || true)
+  if [ -z "$FS_TYPE" ]; then
+    echo "[startup] EBS 포맷 중 (최초 1회)..."
+    mkfs -t ext4 "$EBS_DEVICE"
+  elif [ "$FS_TYPE" != "ext4" ]; then
+    echo "[startup] ERROR: EBS 파일시스템이 ext4가 아님: $FS_TYPE"
+    exit 1
+  fi
+
+  mount "$EBS_DEVICE" "$MODELS_DIR"
+  echo "[startup] EBS 마운트 완료: $EBS_DEVICE → $MODELS_DIR"
+
+  EBS_UUID=$(blkid -o value -s UUID "$EBS_DEVICE")
+  sed -i.bak "\| $MODELS_DIR ext4 |d" /etc/fstab
+  echo "UUID=$EBS_UUID $MODELS_DIR ext4 defaults,nofail 0 2" >> /etc/fstab
 fi
 
 # ── Step 2: Gemma4 base 모델 (EBS 캐시) ──────────────────────────────────
 if [ ! -f "$BASE_MODEL_DIR/config.json" ]; then
   echo "[startup] Gemma4 base 없음 — HuggingFace에서 다운로드 시작 (~20분)..."
+  if [ -z "$HF_TOKEN" ]; then
+    echo "[startup] ERROR: Secrets Manager autoqa/hf-token 값이 비어 있음"
+    exit 1
+  fi
   mkdir -p "$BASE_MODEL_DIR"
-  pip install -q huggingface_hub
-  huggingface-cli download google/gemma-3-27b-it \
+  python3 -m pip install -q --upgrade huggingface_hub hf_transfer
+  # huggingface-cli is deprecated — use `hf` (huggingface_hub >= 0.23)
+  HF_HUB_ENABLE_HF_TRANSFER=1 hf download google/gemma-4-E4B-it \
     --local-dir "$BASE_MODEL_DIR" \
-    --token "$HF_TOKEN" \
-    --quiet
+    --token "$HF_TOKEN"
   echo "[startup] Gemma4 base 다운로드 완료"
 else
   echo "[startup] Gemma4 base 캐시 확인 — 재다운로드 생략"
@@ -64,14 +134,19 @@ fi
 echo "[startup] ECR 로그인 및 이미지 pull..."
 aws ecr get-login-password --region "$AWS_REGION" \
   | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-docker pull "$AI_IMAGE_URL"
-echo "[startup] 이미지 pull 완료"
+if docker pull "$AI_IMAGE_URL"; then
+  echo "[startup] 이미지 pull 완료"
+else
+  echo "[startup] WARNING: ECR 이미지 없음 ($AI_IMAGE_URL)"
+  echo "[startup]   AI팀이 이미지 push 후 update-ai-image.sh 를 실행하세요."
+fi
 
 # ── Step 4: Docker Compose로 서버 시작 ───────────────────────────────────
 mkdir -p "$APP_DIR"
 cat > "$APP_DIR/.env" <<EOF
 AWS_REGION=$AWS_REGION
 BASE_MODEL_PATH=/models/base/gemma4
+LORA_PATH=/app/models/lora
 REDIS_HOST=$REDIS_HOST
 REDIS_PORT=6379
 SQS_AI_URL=$SQS_AI_URL
@@ -89,6 +164,7 @@ services:
     environment:
       - AWS_REGION=$AWS_REGION
       - BASE_MODEL_PATH=/models/base/gemma4
+      - LORA_PATH=/app/models/lora
       - REDIS_HOST=$REDIS_HOST
       - REDIS_PORT=6379
       - SQS_AI_URL=$SQS_AI_URL
@@ -114,6 +190,7 @@ services:
     environment:
       - AWS_REGION=$AWS_REGION
       - BASE_MODEL_PATH=/models/base/gemma4
+      - LORA_PATH=/app/models/lora
       - REDIS_HOST=$REDIS_HOST
       - REDIS_PORT=6379
       - SQS_AI_URL=$SQS_AI_URL
@@ -133,16 +210,23 @@ services:
 EOF
 
 cd "$APP_DIR"
-docker compose up -d
-echo "[startup] AI 서버 시작 완료"
+if docker compose up -d 2>&1; then
+  echo "[startup] AI 서버 시작 완료"
+else
+  echo "[startup] WARNING: docker compose up 실패 - 이미지 push 후 update-ai-image.sh 실행 필요"
+fi
 
 # ── Step 5: autostop.sh 백그라운드 실행 ──────────────────────────────────
 cat > /usr/local/bin/autostop.sh <<'AUTOSTOP'
 #!/bin/bash
 # idle 감지 후 EC2 자동 Stop
 IDLE_THRESHOLD=900   # 15분 (초)
-INSTANCE_ID=$(curl -s http://169.254.169.254/latest/meta-data/instance-id)
-AWS_REGION=$(curl -s http://169.254.169.254/latest/meta-data/placement/region)
+IMDS_TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" \
+  -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
+INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+  http://169.254.169.254/latest/meta-data/instance-id)
+AWS_REGION=$(curl -s -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+  http://169.254.169.254/latest/meta-data/placement/region)
 
 last_active=$(date +%s)
 

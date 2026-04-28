@@ -68,7 +68,9 @@ resource "aws_sqs_queue" "ai" {
 
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.dlq.arn
-    maxReceiveCount     = 3
+    # ai-starter Lambda도 같은 메시지를 받아 EC2를 깨우므로, 실제 Worker가
+    # 처리하기 전에 DLQ로 이동하지 않도록 여유를 둔다.
+    maxReceiveCount = 20
   })
 
   # DLQ RedriveAllowPolicy가 먼저 업데이트된 후 생성되어야 함

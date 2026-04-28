@@ -443,9 +443,6 @@ SQS_EXECUTE_URL=<terraform output execute_queue_url 값>
 # S3 (파일 저장소)
 S3_ARTIFACTS_BUCKET=<terraform output artifacts_bucket 값>
 
-# GCP AI 서버 (Cloud Run 배포 후 URL 확인)
-GCP_AI_URL=https://ai-server-xxxxxxxxxx-uc.a.run.app
-
 # AWS 리전
 AWS_REGION=ap-northeast-2
 
@@ -655,6 +652,69 @@ aws sts get-caller-identity --profile autoqa-app
 # Agent 재시작
 sudo systemctl restart amazon-cloudwatch-agent
 sudo systemctl status amazon-cloudwatch-agent
+```
+
+---
+
+## AI EC2 설정 (별도)
+
+> AI EC2(g6.xlarge Spot)는 Spot 할당량 승인 후 `terraform apply`로 생성됩니다.
+
+### AI EC2 배포 순서
+
+**1. HuggingFace 토큰 Secrets Manager 등록 (1회)**
+
+```bash
+aws secretsmanager create-secret \
+  --name "autoqa/hf-token" \
+  --secret-string "hf_xxxxxxxxxxxx" \
+  --region ap-northeast-2 \
+  --profile autoqa-main
+```
+
+**2. AI 팀이 ECR에 첫 이미지 push**
+
+> AI EC2 부팅 시 ECR에서 이미지를 pull하므로, 이미지가 없으면 실패합니다.
+
+```bash
+AWS_ACCOUNT=592931548131
+AWS_REGION=ap-northeast-2
+aws ecr get-login-password --region $AWS_REGION | \
+  docker login --username AWS --password-stdin $AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com
+docker build -t $AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/autoqa/ai:latest .
+docker push $AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/autoqa/ai:latest
+```
+
+**3. terraform apply**
+
+```bash
+cd infra/terraform/main
+terraform apply
+```
+
+> AI EC2 생성 후 자동으로 user-data 스크립트 실행:
+> EBS 마운트 → HF 모델 다운로드(~20분) → ECR pull → docker compose up
+
+**4. 동작 확인**
+
+```bash
+# AI EC2 부팅 로그 확인 (SSM 접속)
+aws ssm start-session \
+  --target $(terraform output -raw ai_instance_id) \
+  --region ap-northeast-2 \
+  --profile autoqa-main
+
+# EC2 안에서
+cat /var/log/ai-startup.log
+curl http://localhost:8000/health
+```
+
+### AI EC2 이미지 업데이트 (신규 LoRA 배포 시)
+
+```bash
+# AI팀이 ECR push 완료 후
+export AI_INSTANCE_ID=$(cd infra/terraform/main && terraform output -raw ai_instance_id)
+bash infra/ec2-setup/update-ai-image.sh
 ```
 
 ---

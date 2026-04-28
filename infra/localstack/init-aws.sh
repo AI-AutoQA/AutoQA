@@ -4,8 +4,10 @@
 #
 # LocalStack 컨테이너가 ready 상태가 되면 자동으로 실행된다.
 # 생성 리소스:
-#   SQS  qa-analysis-queue  — AI 분석 요청 큐 (백엔드 → AI 서비스)
-#   SQS  qa-execute-queue   — Playwright 실행 큐 (AI 서비스 → 워커)
+#   SQS  qa-analysis-queue  — 페이지/요소 분석 요청 큐 (백엔드 → Playwright)
+#   SQS  qa-execute-queue   — QA 실행 큐 (백엔드 → Playwright)
+#   SQS  qa-ai-queue        — 시나리오 생성 큐 (백엔드 → AI)
+#   SQS  qa-result-queue    — 완료/실패 결과 큐 (Worker/AI → 백엔드)
 #   SNS  qa-complete-topic  — 완료 이벤트 토픽 (워커 → 알림)
 #   SNS 구독: qa-execute-queue 가 qa-complete-topic 을 구독
 # ──────────────────────────────────────────────────────────────────────────────
@@ -28,6 +30,16 @@ awslocal sqs create-queue \
 echo ">>> SQS 큐 생성: qa-execute-queue"
 awslocal sqs create-queue \
   --queue-name qa-execute-queue \
+  --region "$REGION"
+
+echo ">>> SQS 큐 생성: qa-ai-queue"
+awslocal sqs create-queue \
+  --queue-name qa-ai-queue \
+  --region "$REGION"
+
+echo ">>> SQS 큐 생성: qa-result-queue"
+awslocal sqs create-queue \
+  --queue-name qa-result-queue \
   --region "$REGION"
 
 # ── SNS 토픽 생성 ─────────────────────────────────────────────────────────────

@@ -18,6 +18,7 @@ pipeline {
         IMAGE_TAG     = "${BUILD_NUMBER}"
         ECS_CLUSTER   = 'autoqa-cluster'
         ECS_SERVICE   = 'autoqa-worker'
+        ECS_TASK_FAMILY = 'autoqa-worker'
     }
 
     stages {
@@ -88,7 +89,7 @@ pipeline {
                 // 현재 task definition을 가져와 새 이미지 태그로 교체 후 재등록
                 sh """
                     TASK_DEF=\$(aws ecs describe-task-definition \
-                        --task-definition ${ECS_CLUSTER}-worker \
+                        --task-definition ${ECS_TASK_FAMILY} \
                         --profile autoqa-jenkins \
                         --region ${AWS_REGION} \
                         --query 'taskDefinition' \

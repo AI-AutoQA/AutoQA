@@ -41,6 +41,11 @@ output "execute_queue_url" {
   value       = aws_sqs_queue.execute.url
 }
 
+output "result_queue_url" {
+  description = "외부 Worker/AI 완료 결과 SQS Queue URL (Backend EC2 consume)"
+  value       = aws_sqs_queue.result.url
+}
+
 output "dlq_url" {
   description = "Dead Letter Queue URL"
   value       = aws_sqs_queue.dlq.url

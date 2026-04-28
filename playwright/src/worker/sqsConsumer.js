@@ -17,36 +17,25 @@
  */
 
 import {
-  SQSClient,
   ReceiveMessageCommand,
   DeleteMessageCommand,
 } from '@aws-sdk/client-sqs';
+
+import { sqsClient } from '../infra/sqsClient.js';
 import { runJob } from './jobRunner.js';
 
-const SQS_QUEUE_URL    = process.env.SQS_QUEUE_URL;
-const AWS_REGION       = process.env.AWS_REGION || 'ap-northeast-2';
-const AWS_ENDPOINT     = process.env.AWS_ENDPOINT_URL;
 const MAX_RUNTIME_MS   = parseInt(process.env.WORKER_MAX_RUNTIME_MS  || '0', 10);
 const IDLE_TIMEOUT_MS  = parseInt(process.env.WORKER_IDLE_TIMEOUT_MS || '0', 10);
 
-const sqsClient = new SQSClient({
-  region: AWS_REGION,
-  ...(AWS_ENDPOINT ? { endpoint: AWS_ENDPOINT } : {}),
-  credentials: {
-    accessKeyId:     process.env.AWS_ACCESS_KEY_ID     || 'test',
-    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || 'test',
-  },
-});
-
 let shuttingDown = false;
 
-export async function poll() {
-  if (!SQS_QUEUE_URL) {
-    throw new Error('SQS_QUEUE_URL 환경변수가 설정되지 않았습니다.');
+export async function poll({ queueUrl = process.env.SQS_QUEUE_URL, queueName = 'default' } = {}) {
+  if (!queueUrl) {
+    throw new Error(`${queueName} SQS queue URL이 설정되지 않았습니다.`);
   }
-  console.log('[SQS] 폴링 시작:', SQS_QUEUE_URL);
-  if (MAX_RUNTIME_MS  > 0) console.log(`[SQS] 최대 실행 시간: ${MAX_RUNTIME_MS}ms`);
-  if (IDLE_TIMEOUT_MS > 0) console.log(`[SQS] idle 종료 임계: ${IDLE_TIMEOUT_MS}ms`);
+  console.log(`[SQS:${queueName}] 폴링 시작: ${queueUrl}`);
+  if (MAX_RUNTIME_MS  > 0) console.log(`[SQS:${queueName}] 최대 실행 시간: ${MAX_RUNTIME_MS}ms`);
+  if (IDLE_TIMEOUT_MS > 0) console.log(`[SQS:${queueName}] idle 종료 임계: ${IDLE_TIMEOUT_MS}ms`);
 
   const startedAt = Date.now();
   let lastMessageAt = Date.now();
@@ -66,7 +55,7 @@ export async function poll() {
     try {
       const response = await sqsClient.send(
         new ReceiveMessageCommand({
-          QueueUrl:            SQS_QUEUE_URL,
+          QueueUrl:            queueUrl,
           MaxNumberOfMessages: 1,
           WaitTimeSeconds:     20,
         })
@@ -78,45 +67,44 @@ export async function poll() {
       if (messages.length > 0) lastMessageAt = Date.now();
 
       for (const message of messages) {
-        console.log('[SQS] 메시지 수신:', message.MessageId);
+        console.log(`[SQS:${queueName}] 메시지 수신:`, message.MessageId);
 
         let job;
         try {
           job = JSON.parse(message.Body);
         } catch {
-          console.error('[SQS] 메시지 파싱 실패, 삭제 후 계속 진행');
-          await deleteMessage(message.ReceiptHandle);
+          console.error(`[SQS:${queueName}] 메시지 파싱 실패, 삭제 후 계속 진행`);
+          await deleteMessage(queueUrl, message.ReceiptHandle);
           continue;
         }
 
         try {
-          await runJob(job);
+          await runJob(job, { sourceQueue: queueName, queueUrl });
+          await deleteMessage(queueUrl, message.ReceiptHandle);
         } catch (e) {
-          console.error('[WORKER] 잡 실행 오류:', e.message);
-        } finally {
-          await deleteMessage(message.ReceiptHandle);
-          lastMessageAt = Date.now();
+          console.error(`[WORKER:${queueName}] 잡 실행 오류 - 메시지를 삭제하지 않습니다:`, e.message);
         }
+        lastMessageAt = Date.now();
       }
     } catch (e) {
       if (shuttingDown) break;
-      console.error('[SQS] 폴링 오류:', e.message);
+      console.error(`[SQS:${queueName}] 폴링 오류:`, e.message);
       await sleep(5_000);
     }
   }
 
-  console.log('[SQS] 폴링 종료');
+  console.log(`[SQS:${queueName}] 폴링 종료`);
 }
 
 export function stopPolling() {
   shuttingDown = true;
 }
 
-async function deleteMessage(receiptHandle) {
+async function deleteMessage(queueUrl, receiptHandle) {
   try {
     await sqsClient.send(
       new DeleteMessageCommand({
-        QueueUrl:      SQS_QUEUE_URL,
+        QueueUrl:      queueUrl,
         ReceiptHandle: receiptHandle,
       })
     );

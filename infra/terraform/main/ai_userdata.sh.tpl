@@ -20,6 +20,7 @@ AWS_REGION="${aws_region}"
 ECR_REGISTRY="${ecr_registry}"
 REDIS_HOST="${redis_host}"
 SQS_AI_URL="${sqs_ai_url}"
+SQS_RESULT_URL="${sqs_result_url}"
 AI_IMAGE_URL="${ai_image_url}"
 MODELS_VOLUME_ID="${ai_models_volume_id}"
 MODELS_VOLUME_ID_NO_DASH="${ai_models_volume_id_no_dash}"
@@ -150,6 +151,7 @@ LORA_PATH=/app/models/lora
 REDIS_HOST=$REDIS_HOST
 REDIS_PORT=6379
 SQS_AI_URL=$SQS_AI_URL
+SQS_RESULT_URL=$SQS_RESULT_URL
 AI_IMAGE_URL=$AI_IMAGE_URL
 DEVICE_MAP=auto
 MAX_NEW_TOKENS=2048
@@ -168,6 +170,7 @@ services:
       - REDIS_HOST=$REDIS_HOST
       - REDIS_PORT=6379
       - SQS_AI_URL=$SQS_AI_URL
+      - SQS_RESULT_URL=$SQS_RESULT_URL
       - DEVICE_MAP=auto
       - MAX_NEW_TOKENS=2048
     volumes:
@@ -194,6 +197,7 @@ services:
       - REDIS_HOST=$REDIS_HOST
       - REDIS_PORT=6379
       - SQS_AI_URL=$SQS_AI_URL
+      - SQS_RESULT_URL=$SQS_RESULT_URL
       - DEVICE_MAP=auto
       - MAX_NEW_TOKENS=2048
     volumes:

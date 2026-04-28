@@ -6,11 +6,13 @@
  * the backend can poll (`autoqa:status:{jobId}`) or subscribe
  * (`autoqa:progress:{jobId}`) in real time.
  *
- * Job payload (received from backend via SQS_QUEUE_URL):
+ * Job payload (received from backend via SQS):
  * {
+ *   jobType?:       'PAGE_DISCOVER' | 'PAGE_ELEMENT_DISCOVER' | 'QA_EXECUTE',
  *   jobId:          number | string,              // required
  *   projectId?:     number,
- *   baseUrl:        string,                       // required for analyze/crawl
+ *   pageUrl?:       string,                       // backend QA pipeline URL field
+ *   baseUrl?:       string,                       // legacy URL field
  *   testType?:      'smoke' | 'analyze' | 'crawl' | 'scenario',
  *   suite?:         object,                       // QA scenario suite (testType=scenario)
  *   analysisReport?:object,                       // optional inline analysisReport
@@ -36,16 +38,24 @@ import { runAnalysis }      from '../core/qa-analysis/runAnalysis.js';
 import { runCrawl }         from '../core/qa-analysis/crawl/crawlRunner.js';
 import { runScenarioSuite } from '../core/qa-execution/index.js';
 import { generateJobId }    from '../core/qa-analysis/utils.js';
+import { publishResultEvent } from './resultPublisher.js';
 
 /**
  * Execute a single job message received from SQS.
- * Always resolves — errors are reported via Redis status snapshot.
+ * Resolves after a terminal status/result event is published. If result SQS
+ * publishing fails, the error bubbles up so the source SQS message is retried.
  */
-export async function runJob(job) {
+export async function runJob(job, context = {}) {
   const {
+    jobType,
     jobId,
+    reportId: legacyReportId = null,
     projectId      = null,
     baseUrl,
+    pageUrl,
+    pageIndex      = null,
+    scenarioIndex  = null,
+    testBrowser    = null,
     testType       = 'smoke',
     suite          = null,
     analysisReport = null,
@@ -54,51 +64,64 @@ export async function runJob(job) {
     crawlOptions   = null,
   } = job ?? {};
 
-  if (!jobId) {
-    console.error('[RUNNER] jobId 없는 메시지 무시');
-    return;
-  }
+  const effectiveJobId = String(jobId ?? legacyReportId ?? generateJobId());
+  const effectiveJobType = normalizeJobType(jobType, testType);
+  const effectiveTestType = normalizeTestType(effectiveJobType, testType);
+  const targetUrl = baseUrl ?? pageUrl;
 
   const startedAt = new Date();
   const startedTs = Date.now();
 
   const log = async (message) => {
-    await publishProgress(jobId, { message });
-    console.log(`[JOB ${jobId}] ${message}`);
+    await publishProgress(effectiveJobId, { message, jobType: effectiveJobType });
+    console.log(`[JOB ${effectiveJobId}] ${message}`);
   };
 
   // Mark RUNNING immediately so the backend's poller sees it.
-  await publishStatus(jobId, {
-    projectId, testType,
+  await publishStatus(effectiveJobId, {
+    projectId,
+    jobType: effectiveJobType,
+    testType: effectiveTestType,
+    pageIndex,
+    scenarioIndex,
+    testBrowser,
     status:    'RUNNING',
     startedAt: startedAt.toISOString(),
   });
 
   try {
-    await log(`AutoQA 실행 시작 (testType=${testType})`);
+    await log(`AutoQA 실행 시작 (jobType=${effectiveJobType}, testType=${effectiveTestType})`);
 
     let outcome;
-    switch (testType) {
+    switch (effectiveTestType) {
       case 'crawl':
-        outcome = await handleCrawl({ jobId, baseUrl, credentials, authHints, crawlOptions, log });
+        outcome = await handleCrawl({ jobId: effectiveJobId, baseUrl: targetUrl, credentials, authHints, crawlOptions, log });
         break;
 
       case 'scenario':
         outcome = await handleScenario({ suite, analysisReport, credentials, log });
         break;
 
+      case 'scenario-generate':
+        throw new Error('SCENARIO_GENERATE는 Playwright 실행 대상이 아닙니다. AI worker/ai-queue로 라우팅해야 합니다.');
+
       case 'smoke':
       case 'analyze':
       default:
-        outcome = await handleAnalyze({ jobId, baseUrl, log });
+        outcome = await handleAnalyze({ jobId: effectiveJobId, baseUrl: targetUrl, log });
         break;
     }
 
     const durationMs  = Date.now() - startedTs;
     const completedAt = new Date().toISOString();
 
-    await publishStatus(jobId, {
-      projectId, testType,
+    await publishStatus(effectiveJobId, {
+      projectId,
+      jobType: effectiveJobType,
+      testType: effectiveTestType,
+      pageIndex,
+      scenarioIndex,
+      testBrowser,
       status:      outcome.status,
       totalTests:  outcome.totalTests   ?? 1,
       passedTests: outcome.passedTests  ?? (outcome.status === 'PASSED' ? 1 : 0),
@@ -110,23 +133,54 @@ export async function runJob(job) {
     });
 
     await log(`완료 (${(durationMs / 1000).toFixed(1)}s) → ${outcome.status}`);
+    await publishResultEvent(buildResultEvent({
+      job,
+      context,
+      jobId: effectiveJobId,
+      jobType: effectiveJobType,
+      testType: effectiveTestType,
+      status: outcome.status,
+      durationMs,
+      outcome,
+      completedAt,
+    }));
   } catch (err) {
     const msg = err.message || String(err);
-    console.error(`[RUNNER] Job ${jobId} error:`, err);
+    console.error(`[RUNNER] Job ${effectiveJobId} error:`, err);
     await log(`오류 발생: ${msg}`).catch(() => {});
 
-    await publishStatus(jobId, {
-      projectId, testType,
+    const durationMs = Date.now() - startedTs;
+    const completedAt = new Date().toISOString();
+
+    await publishStatus(effectiveJobId, {
+      projectId,
+      jobType: effectiveJobType,
+      testType: effectiveTestType,
+      pageIndex,
+      scenarioIndex,
+      testBrowser,
       status:       'ERROR',
       totalTests:   0,
       passedTests:  0,
       failedTests:  0,
-      durationMs:   Date.now() - startedTs,
+      durationMs,
       reportUrl:    null,
       errorMessage: msg,
       startedAt:    startedAt.toISOString(),
-      completedAt:  new Date().toISOString(),
+      completedAt,
     }).catch(() => {});
+
+    await publishResultEvent(buildResultEvent({
+      job,
+      context,
+      jobId: effectiveJobId,
+      jobType: effectiveJobType,
+      testType: effectiveTestType,
+      status: 'ERROR',
+      durationMs,
+      errorMessage: msg,
+      completedAt,
+    }));
   }
 }
 
@@ -145,6 +199,7 @@ async function handleAnalyze({ jobId, baseUrl, log }) {
   return {
     status:    'PASSED',
     reportUrl: result?.outputPath ?? null,
+    summary:   result?.summary ?? null,
   };
 }
 
@@ -161,12 +216,19 @@ async function handleCrawl({ jobId, baseUrl, credentials, authHints, crawlOption
     authHints:    authHints    ?? null,
   });
 
+  const summary = result?.finalReport?.crawlSummary ?? {};
+  const totalPages = result?.finalReport?.pages?.length ?? summary.totalQueueEnqueued ?? 1;
+  const failedPages = summary.totalPagesFailed ?? 0;
+  const passedPages = Math.max(totalPages - failedPages, 0);
+
   return {
-    status:      'PASSED',
-    totalTests:  result?.pageCount ?? 1,
-    passedTests: result?.pageCount ?? 1,
-    failedTests: 0,
+    status:      failedPages > 0 && passedPages === 0 ? 'FAILED' : 'PASSED',
+    totalTests:  totalPages,
+    passedTests: passedPages,
+    failedTests: failedPages,
     reportUrl:   result?.outputPath ?? null,
+    pages:       result?.finalReport?.pages ?? [],
+    summary,
   };
 }
 
@@ -191,5 +253,59 @@ async function handleScenario({ suite, analysisReport, credentials, log }) {
     passedTests: passed,
     failedTests: failed,
     reportUrl:   `outputs/qa-runs/${runId}/`,
+    summary:     suiteReport?.summary ?? null,
   };
+}
+
+function normalizeJobType(jobType, testType) {
+  if (jobType) return jobType;
+  if (testType === 'crawl') return 'PAGE_DISCOVER';
+  if (testType === 'scenario') return 'QA_EXECUTE';
+  if (testType === 'analyze' || testType === 'smoke') return 'PAGE_ELEMENT_DISCOVER';
+  return 'PLAYWRIGHT_JOB';
+}
+
+function normalizeTestType(jobType, testType) {
+  switch (jobType) {
+    case 'PAGE_DISCOVER':
+      return 'crawl';
+    case 'PAGE_ELEMENT_DISCOVER':
+      return 'analyze';
+    case 'QA_EXECUTE':
+      return 'scenario';
+    case 'SCENARIO_GENERATE':
+      return 'scenario-generate';
+    default:
+      return testType || 'smoke';
+  }
+}
+
+function buildResultEvent({ job, context, jobId, jobType, testType, status, durationMs, outcome = null, errorMessage = null, completedAt }) {
+  return {
+    eventType: terminalEventType(jobType, status),
+    jobType,
+    testType,
+    status,
+    jobId,
+    projectId: job?.projectId ?? null,
+    pageIndex: job?.pageIndex ?? null,
+    scenarioIndex: job?.scenarioIndex ?? null,
+    pageUrl: job?.pageUrl ?? job?.baseUrl ?? null,
+    testBrowser: job?.testBrowser ?? null,
+    sourceQueue: context?.sourceQueue ?? null,
+    durationMs,
+    completedAt,
+    reportUrl: outcome?.reportUrl ?? null,
+    totalTests: outcome?.totalTests ?? null,
+    passedTests: outcome?.passedTests ?? null,
+    failedTests: outcome?.failedTests ?? null,
+    summary: outcome?.summary ?? null,
+    pages: outcome?.pages ?? undefined,
+    errorMessage,
+  };
+}
+
+function terminalEventType(jobType, status) {
+  const suffix = status === 'PASSED' ? 'DONE' : 'FAILED';
+  return `${jobType || 'PLAYWRIGHT_JOB'}_${suffix}`;
 }

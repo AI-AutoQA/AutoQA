@@ -13,12 +13,13 @@ public class AnalyzeRequest {
     @Schema(description = "파이프라인 보고서 ID (UUID)", example = "550e8400-e29b-41d4-a716-446655440000")
     private String reportId;
 
-    @NotBlank(message = "s3_url은 필수입니다")
-    @JsonProperty("s3_url")
-    @Schema(description = "요소 탐색 결과가 저장된 S3 URL", example = "s3://qa-analysis/report-xxx/page-element-analysis.json")
-    private String s3Url;
+    @NotBlank(message = "brief_s3_url은 필수입니다")
+    @JsonProperty("brief_s3_url")
+    @Schema(description = "페이지 분석 단계가 만든 brief.json S3 URL")
+    private String briefS3Url;
 
-    @JsonProperty("job_id")
-    @Schema(description = "작업 ID (생략 시 UUID 자동 생성)", example = "my-job-001")
-    private String jobId;
+    @NotBlank(message = "summary_s3_url은 필수입니다")
+    @JsonProperty("summary_s3_url")
+    @Schema(description = "페이지 분석 단계가 만든 summary.json S3 URL")
+    private String summaryS3Url;
 }

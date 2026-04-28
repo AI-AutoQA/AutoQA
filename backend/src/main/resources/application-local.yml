@@ -19,8 +19,12 @@ aws:
   access-key-id: test
   secret-access-key: test
   sqs:
-    queue-url: http://localhost:4566/000000000000/qa-execute-queue
-    analysis-queue-url: http://localhost:4566/000000000000/qa-analysis-queue
+    page-analysis-queue-url:        http://localhost:4566/000000000000/qa-page-analysis-queue
+    page-analysis-result-queue-url: http://localhost:4566/000000000000/qa-page-analysis-result-queue
+    scenario-queue-url:             http://localhost:4566/000000000000/qa-scenario-generate-queue
+    scenario-result-queue-url:      http://localhost:4566/000000000000/qa-scenario-generate-result-queue
+    execute-queue-url:              http://localhost:4566/000000000000/qa-execute-queue
+    execute-result-queue-url:       http://localhost:4566/000000000000/qa-execute-result-queue
   sns:
     topic-arn: arn:aws:sns:ap-northeast-2:000000000000:qa-complete-topic
 

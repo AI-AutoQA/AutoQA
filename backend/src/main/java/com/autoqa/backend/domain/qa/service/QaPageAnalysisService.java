@@ -1,14 +1,14 @@
 package com.autoqa.backend.domain.qa.service;
 
+import java.time.Instant;
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 
 import com.autoqa.backend.domain.qa.dto.event.QaEvent;
-import com.autoqa.backend.domain.qa.dto.message.PageDiscoverMessage;
+import com.autoqa.backend.domain.qa.dto.message.PageAnalysisMessage;
 import com.autoqa.backend.domain.qa.dto.response.PageDiscoverResponse;
 import com.autoqa.backend.infrastructure.aws.QaSqsPublisher;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
@@ -19,52 +19,57 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 페이지 탐색 서비스.
- * UUID 생성 후 Redis에 파이프라인 상태 저장 → SQS PAGE_DISCOVER 발행.
- * 외부 페이지 탐색 서버가 BFS 수행 후 PAGE_DISCOVER_DONE 이벤트로 결과 전달.
+ * 페이지 분석 서비스 (페이지 탐색 + 요소 분석 통합).
+ * Playwright Worker 가 한 번에 처리한다.
+ *
+ * - reportId 발급 → Redis pipeline state 생성
+ * - SQS 작업 큐(qa-page-analysis-queue) 에 메시지 1회 발행
+ * - 결과는 qa-page-analysis-result-queue 로 수신 (Backend Consumer 가 자동 다음 단계 트리거)
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class QaPageDiscoverService {
+public class QaPageAnalysisService {
 
     private final QaRedisStateService redisStateService;
     private final QaSqsPublisher sqsPublisher;
     private final QaRedisPublisher redisPublisher;
 
-    public PageDiscoverResponse discover(String pageUrl) {
+    public PageDiscoverResponse start(String pageUrl, Long userId) {
         String reportId = UUID.randomUUID().toString();
         LocalDateTime now = LocalDateTime.now();
 
         QaPipelineState state = QaPipelineState.builder()
                 .reportId(reportId)
+                .userId(userId)
                 .pageUrl(pageUrl)
-                .status("PAGE_DISCOVERING")
+                .status("PAGE_ANALYZING")
                 .createdAt(now)
                 .build();
         redisStateService.save(state);
 
-        publishEvent(reportId, "PAGE_DISCOVER_STARTED", "페이지 탐색 요청 시작",
+        publishProgress(reportId, "PAGE_ANALYSIS_STARTED", "페이지 분석 요청 시작",
                 Map.of("pageUrl", pageUrl));
 
-        PageDiscoverMessage msg = PageDiscoverMessage.builder()
-                .reportId(reportId)
+        PageAnalysisMessage msg = PageAnalysisMessage.builder()
+                .jobId(reportId)
                 .pageUrl(pageUrl)
+                .crawlOptions(PageAnalysisMessage.CrawlOptions.defaults())
+                .requestedAt(Instant.now().toString())
+                .traceId(reportId)
                 .build();
-        sqsPublisher.publishPageDiscover(msg);
-        log.info("PAGE_DISCOVER published to SQS: reportId={}, pageUrl={}", reportId, pageUrl);
+        sqsPublisher.publishPageAnalysis(msg);
+        log.info("PAGE_ANALYSIS published: reportId={}, pageUrl={}", reportId, pageUrl);
 
         return PageDiscoverResponse.builder()
                 .reportId(reportId)
                 .pageUrl(pageUrl)
                 .status("RUNNING")
-                .discoveredPageCount(0)
-                .pages(List.of())
                 .createdAt(now)
                 .build();
     }
 
-    private void publishEvent(String reportId, String eventType, String message, Object data) {
+    private void publishProgress(String reportId, String eventType, String message, Object data) {
         QaEvent event = QaEvent.builder()
                 .eventType(eventType)
                 .reportId(reportId)

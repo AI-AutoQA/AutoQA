@@ -14,7 +14,7 @@ public class SqsPublisher {
 
     private final SqsClient sqsClient;
 
-    @Value("${aws.sqs.queue-url}")
+    @Value("${aws.sqs.execute-queue-url:}")
     private String queueUrl;
 
     public void publish(String messageBody) {

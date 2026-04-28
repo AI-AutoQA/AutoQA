@@ -37,8 +37,9 @@ public class UserService {
             throw new CustomException(HttpStatus.BAD_REQUEST, "비밀번호가 올바르지 않습니다.");
 
         user.updatePassword(passwordEncoder.encode(newPassword));
-
-        long changedAtMs = System.currentTimeMillis();
+        
+        // JWT iat는 초 단위로 저장되므로 밀리초 부분을 버려 새 토큰이 무효화되지 않도록 함
+        long changedAtMs = (System.currentTimeMillis() / 1000) * 1000;
         refreshTokenRepository.deleteAll(user.getUsername());
         accessTokenRepository.saveInvalidationTime(user.getUsername(), changedAtMs);
 

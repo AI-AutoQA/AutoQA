@@ -1,3 +1,9 @@
+"""
+로컬/디버그용 REST 엔드포인트.
+
+실서비스 경로는 SQS(`app.worker`)이며, 이 라우터는 수동 테스트용으로만 보존한다.
+"""
+
 import asyncio
 import uuid
 
@@ -13,27 +19,27 @@ router = APIRouter(prefix="/qa", tags=["qa"])
 @router.post("/analyze", response_model=QAAnalyzeResponse)
 async def analyze(request: QAAnalyzeRequest) -> QAAnalyzeResponse:
     """
-    웹페이지 분석 JSON이 저장된 S3 주소를 받아 QA 시나리오를 생성하고 Redis에 저장한다.
+    summary.json + bref.json 의 S3 URL 을 받아 QA 시나리오를 생성하고 Redis 에 캐시한다.
 
-    - **s3_url**: 웹페이지 분석 JSON 파일의 S3 주소 (s3://bucket/key 또는 HTTPS 형식)
-    - **job_id**: 작업 식별자 (미제공 시 자동 생성)
+    실서비스 흐름은 SQS 기반이며 본 엔드포인트는 단순 검증용이다.
     """
     job_id = request.job_id or str(uuid.uuid4())
 
-    # 1. S3에서 웹페이지 분석 JSON 조회
     try:
-        analysis = await asyncio.to_thread(s3_service.fetch_json_from_s3, request.s3_url)
+        summary = await asyncio.to_thread(s3_service.fetch_json_from_s3, request.summary_s3_url)
+        brief   = await asyncio.to_thread(s3_service.fetch_json_from_s3, request.bref_s3_url)
     except (ValueError, RuntimeError) as e:
-        raise HTTPException(status_code=400, detail=f"S3 파일 조회 실패: {e}") from e
+        raise HTTPException(status_code=400, detail=f"S3 입력 조회 실패: {e}") from e
 
-    # 2. 모델 추론 (블로킹 작업을 스레드 풀에서 실행)
-    qa_result, model_used, fallback = await asyncio.to_thread(
-        model_service.generate_qa_from_analysis, analysis
-    )
-
-    # 3. Redis에 결과 저장
     try:
-        redis_key = await asyncio.to_thread(redis_service.save_qa_result, job_id, qa_result)
+        suite, model_used, stats = await asyncio.to_thread(
+            model_service.generate_scenarios, summary, brief
+        )
+    except RuntimeError as e:
+        raise HTTPException(status_code=503, detail=f"모델 추론 실패: {e}") from e
+
+    try:
+        redis_key = await asyncio.to_thread(redis_service.save_qa_result, job_id, suite)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Redis 저장 실패: {e}") from e
 
@@ -42,13 +48,13 @@ async def analyze(request: QAAnalyzeRequest) -> QAAnalyzeResponse:
         job_id=job_id,
         redis_key=redis_key,
         model_used=model_used,
-        fallback=fallback,
+        scenario_count=len(suite.get("scenarios") or []),
+        stats=stats,
     )
 
 
 @router.get("/result/{job_id}", response_model=QAResultResponse)
 async def get_result(job_id: str) -> QAResultResponse:
-    """Redis에 저장된 QA 시나리오 결과를 조회한다."""
     try:
         result = await asyncio.to_thread(redis_service.get_qa_result, job_id)
     except Exception as e:

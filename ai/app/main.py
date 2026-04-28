@@ -7,7 +7,6 @@ from fastapi.middleware.cors import CORSMiddleware
 load_dotenv()
 
 from app import model_service
-from app.routers import scenario
 from app.routers import qa as qa_router
 from app.schemas import HealthResponse
 from app.services import redis_service
@@ -42,7 +41,6 @@ app.add_middleware(
 )
 
 app.include_router(qa_router.router, prefix="/api")
-app.include_router(scenario.router, prefix="/api")
 
 
 @app.get("/health", response_model=HealthResponse, tags=["health"])

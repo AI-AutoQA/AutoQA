@@ -178,19 +178,19 @@ export default function SignupPage() {
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-5">
       <div>
-        <h2 className="text-xl font-bold text-slate-900">회원가입</h2>
-        <p className="text-sm text-slate-500 mt-1">새 계정을 만들어보세요</p>
+        <h2 className="text-xl font-bold text-white">회원가입</h2>
+        <p className="text-sm text-ink-mute mt-1">새 계정을 만들어보세요</p>
       </div>
 
       {submitError && (
-        <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+        <div className="text-sm text-status-err bg-[rgba(255,134,153,0.08)] rounded-lg px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
           {submitError}
         </div>
       )}
 
       {/* 이메일 + 인증요청 */}
       <div className="flex flex-col gap-1">
-        <label className="text-sm font-medium text-slate-700">이메일</label>
+        <label className="text-xs font-bold uppercase tracking-[0.18em] text-ink-soft">이메일</label>
         <div className="flex gap-2">
           <div className="flex-1">
             <Input
@@ -214,16 +214,16 @@ export default function SignupPage() {
             {emailSent ? '재발송' : '인증요청'}
           </Button>
         </div>
-        {errors.email && <p className="text-xs text-red-600">{errors.email}</p>}
+        {errors.email && <p className="text-xs text-status-err">{errors.email}</p>}
         {!errors.email && notice.email && (
-          <p className="text-xs text-brand-600">{notice.email}</p>
+          <p className="text-xs text-accent">{notice.email}</p>
         )}
       </div>
 
       {/* 인증코드 (발송 후 표시) */}
       {emailSent && (
         <div className="flex flex-col gap-1">
-          <label className="text-sm font-medium text-slate-700">인증코드</label>
+          <label className="text-xs font-bold uppercase tracking-[0.18em] text-ink-soft">인증코드</label>
           <div className="flex gap-2">
             <div className="flex-1">
               <Input
@@ -246,16 +246,16 @@ export default function SignupPage() {
               {emailToken ? '인증됨' : '확인'}
             </Button>
           </div>
-          {errors.code && <p className="text-xs text-red-600">{errors.code}</p>}
+          {errors.code && <p className="text-xs text-status-err">{errors.code}</p>}
           {!errors.code && notice.code && (
-            <p className="text-xs text-green-600">✓ {notice.code}</p>
+            <p className="text-xs text-status-ok">✓ {notice.code}</p>
           )}
         </div>
       )}
 
       {/* 아이디 + 중복확인 */}
       <div className="flex flex-col gap-1">
-        <label className="text-sm font-medium text-slate-700">아이디</label>
+        <label className="text-xs font-bold uppercase tracking-[0.18em] text-ink-soft">아이디</label>
         <div className="flex gap-2">
           <div className="flex-1">
             <Input
@@ -279,10 +279,10 @@ export default function SignupPage() {
           </Button>
         </div>
         {errors.username && (
-          <p className="text-xs text-red-600">{errors.username}</p>
+          <p className="text-xs text-status-err">{errors.username}</p>
         )}
         {!errors.username && notice.username && (
-          <p className="text-xs text-green-600">✓ {notice.username}</p>
+          <p className="text-xs text-status-ok">✓ {notice.username}</p>
         )}
       </div>
 
@@ -313,9 +313,9 @@ export default function SignupPage() {
         회원가입
       </Button>
 
-      <p className="text-center text-sm text-slate-500">
+      <p className="text-center text-sm text-ink-mute">
         이미 계정이 있으신가요?{' '}
-        <Link to="/login" className="text-brand-600 font-medium hover:underline">
+        <Link to="/login" className="text-accent font-medium hover:text-white hover:underline transition-colors">
           로그인
         </Link>
       </p>

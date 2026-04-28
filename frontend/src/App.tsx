@@ -1,4 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import BackgroundCanvas from '@/components/BackgroundCanvas'
 import AuthLayout from '@/components/layout/AuthLayout'
 import AppLayout from '@/components/layout/AppLayout'
 import LoginPage from '@/pages/auth/LoginPage'
@@ -13,6 +14,7 @@ import QAResultPage from '@/pages/QAResultPage'
 export default function App() {
   return (
     <BrowserRouter>
+      <BackgroundCanvas />
       <Routes>
         {/* Root redirect */}
         <Route path="/" element={<Navigate to="/login" replace />} />

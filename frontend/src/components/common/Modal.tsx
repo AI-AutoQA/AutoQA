@@ -22,21 +22,21 @@ export default function Modal({ open, onClose, title, children }: ModalProps) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
-        className="absolute inset-0 bg-slate-900/50"
+        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
         onClick={onClose}
         aria-hidden
       />
-      <div className="relative bg-white rounded-xl shadow-xl w-full max-w-md p-6 z-10">
-        <div className="flex items-center justify-between mb-4">
+      <div className="glass relative w-full max-w-md p-7 z-10">
+        <div className="flex items-center justify-between mb-5">
           {title ? (
-            <h3 className="text-lg font-bold text-slate-900">{title}</h3>
+            <h3 className="text-xl font-extrabold tracking-tight text-white">{title}</h3>
           ) : (
             <span />
           )}
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 transition-colors"
+            className="text-ink-mute hover:text-white transition-colors"
             aria-label="닫기"
           >
             <svg

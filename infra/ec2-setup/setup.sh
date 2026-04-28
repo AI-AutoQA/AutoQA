@@ -104,6 +104,13 @@ curl -fsSL "https://s3.amazonaws.com/amazoncloudwatch-agent/ubuntu/amd64/latest/
 sudo dpkg -i "/tmp/${CW_DEB}" || sudo apt-get install -f -y
 rm "/tmp/${CW_DEB}"
 
+sudo mkdir -p /opt/aws/amazon-cloudwatch-agent/etc
+sudo tee /opt/aws/amazon-cloudwatch-agent/etc/common-config.toml > /dev/null <<EOF
+[credentials]
+shared_credential_profile = "autoqa-app"
+shared_credential_file = "/home/${USER}/.aws/credentials"
+EOF
+
 # ── Step 7: 디렉토리 구조 생성 ───────────────────────────────────────────────
 echo "[7/8] 디렉토리 구조 생성..."
 # ~/ec2-setup/jenkins-home — Jenkins 컨테이너 볼륨 마운트
@@ -149,9 +156,13 @@ echo "  확인: sudo ls ${SSL_CERT_DIR}/"
 echo "  인증서가 없다면: sudo certbot certonly --standalone -d ${DOMAIN}"
 echo ""
 echo "■ CloudWatch Agent 시작"
+echo "  # CloudWatch Agent는 /home/\$USER/.aws/credentials 의 autoqa-app profile을 사용합니다."
 echo "  sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \\"
 echo "    -a fetch-config -m ec2 -s \\"
 echo "    -c file:/home/\$USER/ec2-setup/cloudwatch-agent.json"
 echo ""
 echo "■ 컨테이너 실행"
 echo "  cd ~/ec2-setup && docker compose up -d redis jenkins"
+echo ""
+echo "■ 설치 상태 점검"
+echo "  cd ~/ec2-setup && bash check-status.sh"

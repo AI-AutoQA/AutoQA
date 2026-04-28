@@ -1,10 +1,11 @@
 # ──────────────────────────────────────────────────────────────────────────
-# SQS 큐 4개
+# SQS 큐 5개
 #
 # analyze-queue : 웹 분석 작업 (Playwright Worker가 소비)
 # execute-queue : QA 실행 작업 (Playwright Worker가 소비)
 # ai-queue      : AI 추론 작업 (AI EC2 SQS Worker가 소비)
 #                 AI EC2 Stopped 상태일 때 Backend가 여기에 투입
+# result-queue  : 외부 Worker/AI가 완료·실패 결과를 Backend EC2에 전달
 # dlq           : 3~5회 이상 실패한 메시지 보관 (수동 재처리용)
 # ──────────────────────────────────────────────────────────────────────────
 
@@ -77,6 +78,25 @@ resource "aws_sqs_queue" "ai" {
   depends_on = [aws_sqs_queue_redrive_allow_policy.dlq]
 
   tags = { Name = "${var.project}-ai-queue" }
+}
+
+# 결과 이벤트 큐
+# Playwright Worker / AI EC2가 각 단계 완료·실패 이벤트를 발행하고,
+# 외부 EC2 Backend가 consume하여 Redis/STOMP 및 오케스트레이션으로 반영한다.
+resource "aws_sqs_queue" "result" {
+  name = "${var.project}-result-queue"
+
+  visibility_timeout_seconds = 300
+  message_retention_seconds  = 86400
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dlq.arn
+    maxReceiveCount     = 5
+  })
+
+  depends_on = [aws_sqs_queue_redrive_allow_policy.dlq]
+
+  tags = { Name = "${var.project}-result-queue" }
 }
 
 # DLQ가 모든 큐로부터 메시지를 받을 수 있도록 허용

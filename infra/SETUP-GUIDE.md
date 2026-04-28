@@ -260,6 +260,8 @@ terraform output -raw ec2_jenkins_secret_access_key  # ← 민감! 안전한 곳
 | `nat_eip` | NAT Gateway 고정 IP (ECS Worker → EC2 Redis 허용) | `terraform output nat_eip` |
 | `analyze_queue_url` | SQS 큐 URL | `terraform output analyze_queue_url` |
 | `execute_queue_url` | SQS 큐 URL | `terraform output execute_queue_url` |
+| `ai_queue_url` | AI SQS 큐 URL | `terraform output ai_queue_url` |
+| `result_queue_url` | Worker/AI 완료 결과 SQS 큐 URL | `terraform output result_queue_url` |
 | `artifacts_bucket` | S3 버킷 이름 | `terraform output artifacts_bucket` |
 | `ecr_playwright_url` | Playwright Worker ECR URL (Jenkins CI/CD 용) | `terraform output ecr_playwright_url` |
 | `ecr_ai_url` | AI 서버 ECR URL (GCP Cloud Run 대신 ECR 사용 시) | `terraform output ecr_ai_url` |
@@ -357,6 +359,15 @@ Default output format [None]: json
 ```bash
 # 자격증명이 잘 되었는지 확인 (에러 없이 계정 정보가 나오면 성공)
 aws sts get-caller-identity --profile autoqa-app
+aws sts get-caller-identity --profile autoqa-jenkins
+
+# Jenkins가 Playwright 이미지를 ECR에 push하고 ECS를 갱신할 수 있는지 확인
+aws ecr get-login-password --profile autoqa-jenkins --region ap-northeast-2 > /dev/null
+aws ecs describe-services \
+  --cluster autoqa-cluster \
+  --services autoqa-worker \
+  --profile autoqa-jenkins \
+  --region ap-northeast-2
 ```
 
 ---
@@ -426,6 +437,7 @@ sudo nano /opt/autoqa/.env
 
 ```bash
 # RDS (데이터베이스)
+HOST_HOME=/home/ubuntu
 DB_HOST=<terraform output rds_endpoint 값>
 DB_NAME=autoqa
 DB_USERNAME=autoqa
@@ -439,6 +451,8 @@ REDIS_PASSWORD=<terraform.tfvars에 설정한 redis_password 값>
 # SQS (메시지 큐)
 SQS_ANALYZE_URL=<terraform output analyze_queue_url 값>
 SQS_EXECUTE_URL=<terraform output execute_queue_url 값>
+SQS_AI_URL=<terraform output ai_queue_url 값>
+SQS_RESULT_URL=<terraform output result_queue_url 값>
 
 # S3 (파일 저장소)
 S3_ARTIFACTS_BUCKET=<terraform output artifacts_bucket 값>
@@ -474,6 +488,9 @@ sudo docker compose build jenkins
 # redis + jenkins 실행
 sudo docker compose up -d redis jenkins
 ```
+
+> Jenkins 컨테이너 안에서 `docker build`, `docker compose`, `aws ecr`, `aws ecs`를 실행하므로
+> Jenkins 이미지를 다시 빌드해야 최신 CLI 구성이 반영됩니다.
 
 **실행 확인:**
 ```bash
@@ -544,6 +561,8 @@ sudo ufw status numbered   # 6379가 NAT EIP만 허용인지 확인
 ## 단계 ⑩: CloudWatch Agent 시작
 
 > EC2 서버의 로그(Nginx, Backend, 시스템)를 AWS CloudWatch로 전송합니다.
+> `setup.sh`는 CloudWatch Agent가 `/home/ubuntu/.aws/credentials`의 `autoqa-app` profile을 사용하도록
+> `/opt/aws/amazon-cloudwatch-agent/etc/common-config.toml`을 생성합니다.
 
 ```bash
 sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
@@ -558,6 +577,18 @@ sudo /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
 sudo systemctl status amazon-cloudwatch-agent
 # active (running) 이면 정상
 ```
+
+### 10-1. EC2 설치 상태 일괄 점검
+
+AWS profile, SQS/ECR/ECS 권한, Jenkins 컨테이너 내부 CLI, CloudWatch Agent,
+Jenkins job/webhook 설정 흔적을 한 번에 확인합니다.
+
+```bash
+cd ~/ec2-setup
+bash check-status.sh
+```
+
+`FAIL` 항목은 배포 전에 반드시 조치하고, `WARN` 항목은 현재 단계에서 의도된 상태인지 확인합니다.
 
 ---
 

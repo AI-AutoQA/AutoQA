@@ -39,18 +39,21 @@ services:
       AWS_REGION: ${AWS_REGION:-ap-northeast-2}
       SQS_ANALYZE_URL: ${SQS_ANALYZE_URL}
       SQS_EXECUTE_URL: ${SQS_EXECUTE_URL}
+      SQS_AI_URL: ${SQS_AI_URL}
+      SQS_RESULT_URL: ${SQS_RESULT_URL}
+      SQS_ANALYZE_QUEUE_URL: ${SQS_ANALYZE_URL}
+      SQS_EXECUTE_QUEUE_URL: ${SQS_EXECUTE_URL}
+      SQS_AI_QUEUE_URL: ${SQS_AI_URL}
+      SQS_RESULT_QUEUE_URL: ${SQS_RESULT_URL}
 
       # S3
       S3_BUCKET: ${S3_ARTIFACTS_BUCKET}
-
-      # AI 서버 (GCP Cloud Run)
-      AI_SERVER_URL: ${GCP_AI_URL}
 
       AWS_PROFILE: autoqa-app
 
     volumes:
       # aws configure 프로파일 공유 (~/.aws)
-      - ${HOME}/.aws:/root/.aws:ro
+      - ${HOST_HOME}/.aws:/root/.aws:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
       interval: 30s
@@ -117,11 +120,12 @@ services:
     ports:
       - "127.0.0.1:8081:8080"   # Nginx(8443)만 접근
     volumes:
-      - ${HOME}/ec2-setup/jenkins-home:/var/jenkins_home
+      - ${HOST_HOME}/ec2-setup/jenkins-home:/var/jenkins_home
       - /var/run/docker.sock:/var/run/docker.sock
-      - ${HOME}/.aws:/root/.aws:ro
+      - ${HOST_HOME}/.aws:/root/.aws:ro
       - ./casc.yaml:/etc/jenkins/casc.yaml:ro   # CasC 설정 (/var/jenkins_home 외부에 마운트)
       - ./docker-compose.yml:/opt/autoqa/docker-compose.yml:ro   # Jenkinsfile에서 docker compose 명령에 사용
+      - ./.env:/opt/autoqa/.env:ro   # Jenkins가 docker compose 실행 시 사용할 운영 환경변수
     environment:
       JAVA_OPTS: "-Djenkins.install.runSetupWizard=false"
       CASC_JENKINS_CONFIG: "/etc/jenkins/casc.yaml"

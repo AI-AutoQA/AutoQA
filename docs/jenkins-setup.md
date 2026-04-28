@@ -19,6 +19,19 @@ Jenkins 접속 주소: `https://k14a101.p.ssafy.io:8443`
 
 ---
 
+## 필요한 인증 정보
+
+| 인증 정보 | 쓰는 곳 | 설정 위치 | 용도 |
+|---|---|---|---|
+| `ec2_jenkins_access_key_id` / `ec2_jenkins_secret_access_key` | AWS CLI profile `autoqa-jenkins` | 외부 EC2에서 `aws configure --profile autoqa-jenkins` | Playwright ECR push, ECS task definition/service 업데이트 |
+| GitLab Project Access Token | Jenkins credential `gitlab-autoqa-creds` | Jenkins UI → Credentials | Jenkins가 GitLab repository clone |
+| GitLab Webhook Secret Token | GitLab Webhook 설정 | Jenkins job의 Build Triggers에서 생성 후 GitLab에 입력 | GitLab push 이벤트를 Jenkins job으로 전달 |
+| `JENKINS_ADMIN_ID` / `JENKINS_ADMIN_PASSWORD` | Jenkins 로그인 | 외부 EC2 `~/ec2-setup/.env` | Jenkins 관리자 접속 |
+
+AWS 배포 권한은 Jenkins UI credential에 넣지 않습니다. Jenkins 컨테이너는 외부 EC2의 `~/.aws`를 읽기 전용으로 마운트하고, Jenkinsfile에서 `--profile autoqa-jenkins`를 사용합니다.
+
+---
+
 ## 단계 ①: Jenkins 최초 접속 및 플러그인 설치
 
 ### 1-1. 접속 및 로그인

@@ -3,12 +3,13 @@
 # AutoQA LocalStack 초기화 스크립트
 #
 # LocalStack 컨테이너가 ready 상태가 되면 자동으로 실행된다.
-#
-# 큐 구조 (3단계 파이프라인):
-#   PAGE_ANALYSIS   : Backend → Playwright (페이지 탐색 + 요소 분석 통합)
-#   SCENARIO_GENERATE: Backend → AI Worker (시나리오 생성)
-#   QA_EXECUTE      : Backend → Playwright (시나리오 실행)
-# 각 단계마다 work queue + result queue + DLQ 1개씩.
+# 생성 리소스:
+#   SQS  qa-analysis-queue  — 페이지/요소 분석 요청 큐 (백엔드 → Playwright)
+#   SQS  qa-execute-queue   — QA 실행 큐 (백엔드 → Playwright)
+#   SQS  qa-ai-queue        — 시나리오 생성 큐 (백엔드 → AI)
+#   SQS  qa-result-queue    — 완료/실패 결과 큐 (Worker/AI → 백엔드)
+#   SNS  qa-complete-topic  — 완료 이벤트 토픽 (워커 → 알림)
+#   SNS 구독: qa-execute-queue 가 qa-complete-topic 을 구독
 # ──────────────────────────────────────────────────────────────────────────────
 
 set -e
@@ -40,13 +41,17 @@ create_queue_with_dlq() {
   local DLQ_NAME="$2"
   local VISIBILITY="$3"
 
-  local DLQ_ARN
-  DLQ_ARN=$(awslocal sqs get-queue-attributes \
-    --queue-url "${ENDPOINT}/${ACCOUNT_ID}/${DLQ_NAME}" \
-    --attribute-names QueueArn \
-    --region "$REGION" \
-    --query 'Attributes.QueueArn' \
-    --output text)
+echo ">>> SQS 큐 생성: qa-ai-queue"
+awslocal sqs create-queue \
+  --queue-name qa-ai-queue \
+  --region "$REGION"
+
+echo ">>> SQS 큐 생성: qa-result-queue"
+awslocal sqs create-queue \
+  --queue-name qa-result-queue \
+  --region "$REGION"
+
+# ── SNS 토픽 생성 ─────────────────────────────────────────────────────────────
 
   local REDRIVE="{\"deadLetterTargetArn\":\"${DLQ_ARN}\",\"maxReceiveCount\":\"3\"}"
 

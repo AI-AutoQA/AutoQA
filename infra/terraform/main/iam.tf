@@ -27,6 +27,12 @@ resource "aws_iam_role_policy" "ecs_worker_task" {
         Resource = [aws_sqs_queue.analyze.arn, aws_sqs_queue.execute.arn]
       },
       {
+        Sid      = "SQSResultPublish"
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
+        Resource = aws_sqs_queue.result.arn
+      },
+      {
         Sid      = "S3Artifacts"
         Effect   = "Allow"
         Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:ListBucket"]
@@ -87,7 +93,13 @@ resource "aws_iam_user_policy" "ec2_app" {
         Sid      = "SQSSend"
         Effect   = "Allow"
         Action   = ["sqs:SendMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
-        Resource = [aws_sqs_queue.analyze.arn, aws_sqs_queue.execute.arn]
+        Resource = [aws_sqs_queue.analyze.arn, aws_sqs_queue.execute.arn, aws_sqs_queue.ai.arn]
+      },
+      {
+        Sid      = "SQSResultConsume"
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
+        Resource = aws_sqs_queue.result.arn
       },
       {
         Sid      = "S3Read"
@@ -117,9 +129,9 @@ resource "aws_iam_user_policy" "ec2_app" {
         ]
       },
       {
-        Sid    = "CWLogs"
-        Effect = "Allow"
-        Action = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"]
+        Sid      = "CWLogs"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogStreams"]
         Resource = "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/autoqa/*:*"
       },
       {

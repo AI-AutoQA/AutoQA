@@ -40,8 +40,8 @@ resource "aws_ecs_task_definition" "worker" {
   family                   = "${var.project}-worker"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = var.worker_cpu       # 4096 = 4 vCPU
-  memory                   = var.worker_memory    # 16384 = 16 GB
+  cpu                      = var.worker_cpu    # 4096 = 4 vCPU
+  memory                   = var.worker_memory # 16384 = 16 GB
   task_role_arn            = aws_iam_role.ecs_worker_task.arn
   execution_role_arn       = aws_iam_role.ecs_worker_execution.arn
 
@@ -51,14 +51,15 @@ resource "aws_ecs_task_definition" "worker" {
     essential = true
 
     environment = [
-      { name = "AWS_REGION",        value = var.aws_region },
+      { name = "AWS_REGION", value = var.aws_region },
       { name = "ANALYZE_QUEUE_URL", value = aws_sqs_queue.analyze.url },
       { name = "EXECUTE_QUEUE_URL", value = aws_sqs_queue.execute.url },
-      { name = "S3_BUCKET",         value = aws_s3_bucket.artifacts.bucket },
-      { name = "REDIS_HOST",        value = var.ext_ec2_eip },
-      { name = "REDIS_PORT",        value = "6379" },
-      { name = "REDIS_PASSWORD",    value = var.redis_password },
-      { name = "SECRETS_PREFIX",    value = "${var.project}/prod" },
+      { name = "RESULT_QUEUE_URL", value = aws_sqs_queue.result.url },
+      { name = "S3_BUCKET", value = aws_s3_bucket.artifacts.bucket },
+      { name = "REDIS_HOST", value = var.ext_ec2_eip },
+      { name = "REDIS_PORT", value = "6379" },
+      { name = "REDIS_PASSWORD", value = var.redis_password },
+      { name = "SECRETS_PREFIX", value = "${var.project}/prod" },
     ]
 
     logConfiguration = {

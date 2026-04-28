@@ -82,6 +82,13 @@ resource "aws_iam_role_policy" "ai_ec2" {
         Resource = aws_sqs_queue.ai.arn
       },
       {
+        # AI 추론 완료·실패 결과를 Backend EC2가 consume하는 result-queue로 전달
+        Sid      = "SQSResultPublish"
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
+        Resource = aws_sqs_queue.result.arn
+      },
+      {
         # S3 아티팩트 버킷 읽기 (job 입력 데이터) + 설정 스크립트 읽기
         Sid      = "S3ArtifactsRead"
         Effect   = "Allow"
@@ -215,6 +222,7 @@ resource "aws_launch_template" "ai" {
     ecr_registry                = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
     redis_host                  = var.ext_ec2_eip
     sqs_ai_url                  = aws_sqs_queue.ai.url
+    sqs_result_url              = aws_sqs_queue.result.url
     ai_image_url                = "${aws_ecr_repository.main["ai"].repository_url}:latest"
     ai_models_volume_id         = aws_ebs_volume.ai_models.id
     ai_models_volume_id_no_dash = replace(aws_ebs_volume.ai_models.id, "-", "")
@@ -411,6 +419,7 @@ locals {
       ecr_registry                = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
       redis_host                  = var.ext_ec2_eip
       sqs_ai_url                  = aws_sqs_queue.ai.url
+      sqs_result_url              = aws_sqs_queue.result.url
       ai_image_url                = "${aws_ecr_repository.main["ai"].repository_url}:latest"
       ai_models_volume_id         = aws_ebs_volume.ai_models.id
       ai_models_volume_id_no_dash = replace(aws_ebs_volume.ai_models.id, "-", "")

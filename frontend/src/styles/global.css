@@ -1,49 +1,70 @@
+@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
   :root {
-    /* Brand (sky blue) */
-    --color-primary: #0284c7;
-    --color-primary-hover: #0369a1;
-    --color-primary-light: #f0f9ff;
+    /* Pure-black space backdrop */
+    --bg-0: #000206;
+    --bg-1: #01040d;
+
+    /* Glass fills — almost invisible; the magic is the rim, not the body */
+    --glass: rgba(255, 255, 255, 0.014);
+    --glass-strong: rgba(255, 255, 255, 0.04);
+    --glass-input: rgba(255, 255, 255, 0.02);
+
+    /* Edge-blue — defining rim color of every glass surface */
+    --edge-blue: rgba(140, 205, 255, 0.4);
+    --edge-blue-soft: rgba(120, 190, 255, 0.25);
+    --glow-blue: rgba(90, 170, 255, 0.2);
+    --glow-blue-wide: rgba(60, 140, 240, 0.08);
+    --border-glass: rgba(140, 205, 255, 0.3);
+
+    /* Icy cyan accent (primary CTAs, focus states) */
+    --accent: #c8e7ff;
+    --accent-soft: #e0f1ff;
+    --accent-dim: rgba(200, 231, 255, 0.5);
+    --accent-glow: rgba(200, 231, 255, 0.4);
+
+    /* Ink ladder */
+    --ink: #ffffff;
+    --ink-soft: rgba(235, 245, 255, 0.92);
+    --ink-dim: rgba(210, 225, 250, 0.7);
+    --ink-mute: rgba(200, 220, 245, 0.55);
 
     /* Semantic */
-    --color-success: #16a34a;
-    --color-success-bg: #f0fdf4;
-    --color-error: #dc2626;
-    --color-error-bg: #fef2f2;
-    --color-warning: #d97706;
-    --color-warning-bg: #fffbeb;
-    --color-info: #0ea5e9;
-    --color-info-bg: #f0f9ff;
+    --warn: #ffc48a;
+    --err: #ff8699;
+    --ok: #a8ffd9;
 
-    /* Surface */
-    --color-bg: #f8fafc;
-    --color-surface: #ffffff;
-    --color-surface-secondary: #f1f5f9;
-
-    /* Text */
-    --color-text-primary: #0f172a;
-    --color-text-secondary: #475569;
-    --color-text-muted: #94a3b8;
-
-    /* Border */
-    --color-border: #e2e8f0;
-    --color-border-focus: #0284c7;
-
-    /* Shadow */
-    --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-    --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
-    --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+    /* Brand (legacy alias for code that still uses var(--color-primary)) */
+    --color-primary: var(--accent);
+    --color-primary-hover: #ffffff;
+    --color-text-primary: var(--ink);
+    --color-text-secondary: var(--ink-soft);
+    --color-text-muted: var(--ink-mute);
+    --color-bg: var(--bg-0);
+    --color-surface: var(--glass);
+    --color-border: var(--border-glass);
+    --color-border-focus: var(--accent);
+    --color-success: var(--ok);
+    --color-error: var(--err);
+    --color-warning: var(--warn);
 
     /* Layout */
-    --header-height: 64px;
-    --content-max-width: 1280px;
+    --header-height: 72px;
+    --content-max-width: 1620px;
 
     /* Transition */
-    --transition: 200ms ease;
+    --transition: 250ms ease;
+
+    /* Font stacks */
+    --font-display: 'Pretendard Variable', Pretendard, -apple-system,
+      BlinkMacSystemFont, system-ui, sans-serif;
+    --font-body: var(--font-display);
+    --font-mono: var(--font-display);
   }
 
   *,
@@ -53,17 +74,85 @@
   }
 
   html {
-    font-size: 16px;
+    background: var(--bg-0);
+    color-scheme: dark;
     scroll-behavior: smooth;
+    overflow-x: hidden;
   }
 
   body {
-    font-family: 'Pretendard', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    color: var(--color-text-primary);
-    background-color: var(--color-bg);
-    line-height: 1.6;
+    margin: 0;
+    min-height: 100vh;
+    font-family: var(--font-body);
+    color: var(--ink);
+    background: #000104;
+    overflow-x: hidden;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    line-height: 1.6;
+    font-weight: 500;
+  }
+
+  /* Cosmic backdrop layered into body — faint nebula + drifting blobs.
+     For richer animated nebula/stars/grain, drop a <BackgroundCanvas /> with
+     .nebula / .stars / .grain layers into the layout (utility classes below). */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background-image:
+      radial-gradient(60vw 55vw at -8% -10%, rgba(35, 75, 150, 0.22), transparent 60%),
+      radial-gradient(65vw 60vw at 105% 45%, rgba(50, 110, 170, 0.2), transparent 60%),
+      radial-gradient(55vw 50vw at -15% 105%, rgba(75, 105, 165, 0.18), transparent 60%),
+      radial-gradient(50vw 45vw at 50% -8%, rgba(95, 125, 180, 0.12), transparent 60%),
+      radial-gradient(45vw 40vw at 20% 25%, rgba(20, 50, 130, 0.24), transparent 60%),
+      radial-gradient(48vw 42vw at 40% 65%, rgba(45, 60, 145, 0.18), transparent 60%);
+    filter: blur(60px);
+    mix-blend-mode: screen;
+  }
+
+  /* Twinkling pinpoint stars */
+  body::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background-image:
+      radial-gradient(1.2px 1.2px at 18% 12%, rgba(255, 255, 255, 0.9), transparent 100%),
+      radial-gradient(1px 1px at 42% 24%, rgba(255, 255, 255, 0.65), transparent 100%),
+      radial-gradient(1.5px 1.5px at 68% 18%, rgba(255, 255, 255, 0.85), transparent 100%),
+      radial-gradient(1px 1px at 88% 32%, rgba(255, 255, 255, 0.5), transparent 100%),
+      radial-gradient(1.8px 1.8px at 12% 48%, rgba(255, 255, 255, 0.9), transparent 100%),
+      radial-gradient(1px 1px at 32% 62%, rgba(255, 255, 255, 0.55), transparent 100%),
+      radial-gradient(1.2px 1.2px at 55% 54%, rgba(255, 255, 255, 0.75), transparent 100%),
+      radial-gradient(1px 1px at 78% 68%, rgba(255, 255, 255, 0.6), transparent 100%),
+      radial-gradient(1.5px 1.5px at 92% 82%, rgba(255, 255, 255, 0.85), transparent 100%),
+      radial-gradient(1px 1px at 22% 86%, rgba(255, 255, 255, 0.5), transparent 100%),
+      radial-gradient(1.3px 1.3px at 48% 92%, rgba(255, 255, 255, 0.7), transparent 100%),
+      radial-gradient(1px 1px at 7% 72%, rgba(255, 255, 255, 0.55), transparent 100%);
+    background-repeat: no-repeat;
+    background-size: 100% 100%;
+    animation: twinkle 4s ease-in-out infinite alternate;
+  }
+
+  @keyframes twinkle {
+    0%,
+    100% {
+      opacity: 0.55;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  /* Ensure app content sits above the fixed backdrop layers */
+  #root {
+    position: relative;
+    z-index: 10;
+    min-height: 100vh;
   }
 
   a {
@@ -74,12 +163,14 @@
   button {
     cursor: pointer;
     font-family: inherit;
+    color: inherit;
   }
 
   input,
   textarea,
   select {
     font-family: inherit;
+    color-scheme: dark;
   }
 
   img,
@@ -90,7 +181,7 @@
 
   code,
   pre {
-    font-family: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+    font-family: var(--font-mono);
   }
 
   h1,
@@ -99,13 +190,49 @@
   h4,
   h5,
   h6 {
-    font-weight: 600;
-    line-height: 1.3;
-    color: var(--color-text-primary);
+    font-family: var(--font-display);
+    font-weight: 700;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    color: var(--ink);
   }
 
   p {
-    color: var(--color-text-secondary);
+    color: var(--ink-soft);
+  }
+
+  ::selection {
+    background-color: rgba(140, 205, 255, 0.4);
+    color: #fff;
+  }
+
+  /* Dark-tinted scrollbar */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(140, 205, 255, 0.18);
+    border-radius: 8px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(140, 205, 255, 0.35);
+    background-clip: padding-box;
+  }
+
+  /* Autofill — keep dark glass instead of browser yellow */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  textarea:-webkit-autofill {
+    -webkit-text-fill-color: var(--ink);
+    -webkit-box-shadow: 0 0 0px 1000px rgba(0, 4, 12, 0.92) inset;
+    transition: background-color 9999s ease-in-out 0s;
   }
 }
 
@@ -116,5 +243,310 @@
     margin-inline: auto;
     padding-inline: 1.5rem;
     padding-block: 2rem;
+  }
+
+  /* ===========================
+     LIQUID GLASS — base surface
+     Use directly on a div, or compose with rounded-* utilities.
+     The visual identity lives in the multi-layer inset shadows.
+     =========================== */
+  .glass {
+    position: relative;
+    background: transparent;
+    border-radius: 24px;
+    backdrop-filter: blur(3px) saturate(115%);
+    -webkit-backdrop-filter: blur(3px) saturate(115%);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.18),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 0.7),
+      inset 0 8px 20px -8px rgba(255, 255, 255, 0.35),
+      inset 18px 0 36px -18px rgba(255, 255, 255, 0.25),
+      inset -18px 0 36px -18px rgba(255, 255, 255, 0.25),
+      inset 0 -2px 1px -1px rgba(180, 220, 255, 0.35),
+      inset 0 -10px 22px -10px rgba(140, 205, 255, 0.2),
+      0 30px 80px rgba(0, 10, 40, 0.3),
+      0 8px 24px rgba(0, 10, 40, 0.2);
+    overflow: hidden;
+    isolation: isolate;
+  }
+
+  /* Inner overlay: rim brighten + top highlight */
+  .glass::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    border-radius: inherit;
+    background:
+      radial-gradient(ellipse 100% 80% at 50% 50%, transparent 40%, rgba(255, 255, 255, 0.05) 100%),
+      linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.08) 0%,
+        transparent 25%,
+        transparent 85%,
+        rgba(255, 255, 255, 0.04) 100%
+      );
+  }
+
+  /* Specular sparkle line at the top edge */
+  .glass::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 12%;
+    right: 12%;
+    height: 1px;
+    pointer-events: none;
+    z-index: 2;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+  }
+
+  .glass > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Iridescent HUD corner brackets — opt-in via 4 child elements */
+  .hud-corner {
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    pointer-events: none;
+    z-index: 4;
+  }
+  .hud-corner.tl {
+    top: 12px;
+    left: 12px;
+    border-right: none;
+    border-bottom: none;
+  }
+  .hud-corner.tr {
+    top: 12px;
+    right: 12px;
+    border-left: none;
+    border-bottom: none;
+  }
+  .hud-corner.bl {
+    bottom: 12px;
+    left: 12px;
+    border-right: none;
+    border-top: none;
+  }
+  .hud-corner.br {
+    bottom: 12px;
+    right: 12px;
+    border-left: none;
+    border-top: none;
+  }
+
+  /* ===========================
+     BACKDROP DECOR LAYERS
+     Add as siblings inside <body> (or in AppLayout) to enable animated
+     nebula/star canvas. global.css already paints a static fallback on
+     body::before/after, so these are upgrades, not requirements.
+     =========================== */
+  .nebula {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .nebula .blob {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(90px);
+    mix-blend-mode: screen;
+    will-change: transform;
+  }
+  .nebula .b1 {
+    top: -10%;
+    left: -8%;
+    width: 60vw;
+    height: 55vw;
+    background: rgba(35, 75, 150, 0.22);
+    animation: blobFloat1 38s ease-in-out infinite alternate;
+  }
+  .nebula .b2 {
+    top: 45%;
+    left: 55%;
+    width: 65vw;
+    height: 60vw;
+    background: rgba(50, 110, 170, 0.2);
+    animation: blobFloat2 46s ease-in-out infinite alternate;
+  }
+  .nebula .b3 {
+    top: 55%;
+    left: -15%;
+    width: 55vw;
+    height: 50vw;
+    background: rgba(75, 105, 165, 0.16);
+    animation: blobFloat3 52s ease-in-out infinite alternate;
+  }
+  .nebula .b4 {
+    top: -8%;
+    left: 50%;
+    width: 50vw;
+    height: 45vw;
+    background: rgba(95, 125, 180, 0.12);
+    animation: blobFloat4 42s ease-in-out infinite alternate;
+  }
+  .nebula .b5 {
+    top: 25%;
+    left: 20%;
+    width: 45vw;
+    height: 40vw;
+    background: rgba(20, 50, 130, 0.24);
+    animation: blobFloat5 48s ease-in-out infinite alternate;
+  }
+  .nebula .b6 {
+    top: 65%;
+    left: 40%;
+    width: 48vw;
+    height: 42vw;
+    background: rgba(45, 60, 145, 0.18);
+    animation: blobFloat6 55s ease-in-out infinite alternate;
+  }
+  .nebula .b7 {
+    top: 10%;
+    left: 80%;
+    width: 40vw;
+    height: 38vw;
+    background: rgba(60, 95, 165, 0.17);
+    animation: blobFloat7 40s ease-in-out infinite alternate;
+  }
+
+  @keyframes blobFloat1 {
+    0% {
+      transform: translate(0, 0) scale(1);
+    }
+    100% {
+      transform: translate(6%, -4%) scale(1.12);
+    }
+  }
+  @keyframes blobFloat2 {
+    0% {
+      transform: translate(0, 0) scale(1);
+    }
+    100% {
+      transform: translate(-7%, 5%) scale(1.08);
+    }
+  }
+  @keyframes blobFloat3 {
+    0% {
+      transform: translate(0, 0) scale(1);
+    }
+    100% {
+      transform: translate(8%, -3%) scale(1.1);
+    }
+  }
+  @keyframes blobFloat4 {
+    0% {
+      transform: translate(0, 0) scale(1);
+    }
+    100% {
+      transform: translate(-5%, 4%) scale(0.95);
+    }
+  }
+  @keyframes blobFloat5 {
+    0% {
+      transform: translate(0, 0) scale(1);
+    }
+    100% {
+      transform: translate(4%, 6%) scale(1.15);
+    }
+  }
+  @keyframes blobFloat6 {
+    0% {
+      transform: translate(0, 0) scale(1);
+    }
+    100% {
+      transform: translate(-6%, -5%) scale(1.05);
+    }
+  }
+  @keyframes blobFloat7 {
+    0% {
+      transform: translate(0, 0) scale(1);
+    }
+    100% {
+      transform: translate(3%, 7%) scale(0.92);
+    }
+  }
+
+  /* Film grain — opt-in via <div class="grain" /> */
+  .grain {
+    position: fixed;
+    inset: 0;
+    z-index: 3;
+    pointer-events: none;
+    opacity: 0.045;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%25' height='100%25' filter='url(%23n)' opacity='0.9'/></svg>");
+    mix-blend-mode: overlay;
+  }
+
+  /* Brand wordmark — Auto / QA gradient */
+  .brand-wordmark {
+    font-family: var(--font-display);
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    display: inline-flex;
+    align-items: baseline;
+  }
+  .brand-wordmark .auto {
+    color: #fff;
+  }
+  .brand-wordmark .qa {
+    background: linear-gradient(180deg, #fde68a 0%, #fbbf24 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-left: 2px;
+    filter: drop-shadow(0 2px 3px rgba(0, 10, 30, 0.9))
+      drop-shadow(0 0 18px rgba(251, 191, 36, 0.55));
+  }
+
+  /* Pill nav (top-bar segmented) */
+  .nav-pill {
+    display: inline-flex;
+    gap: 2px;
+    padding: 5px;
+    background: transparent;
+    border-radius: 9999px;
+    backdrop-filter: blur(3px) saturate(120%);
+    -webkit-backdrop-filter: blur(3px) saturate(120%);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.18),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 0.55),
+      inset 14px 0 24px -14px rgba(255, 255, 255, 0.25),
+      inset -14px 0 24px -14px rgba(255, 255, 255, 0.25),
+      inset 0 -2px 1px -1px rgba(180, 220, 255, 0.3),
+      0 8px 32px rgba(0, 10, 40, 0.3);
+  }
+  .nav-pill > * {
+    border-radius: 9999px;
+  }
+  .nav-pill-item {
+    background: transparent;
+    border: none;
+    color: rgba(220, 235, 255, 0.65);
+    font-family: var(--font-body);
+    font-weight: 600;
+    padding: 11px 20px;
+    border-radius: 9999px;
+    transition: all 0.25s ease;
+    white-space: nowrap;
+  }
+  .nav-pill-item:hover {
+    color: #fff;
+  }
+  .nav-pill-item.is-active {
+    background: rgba(140, 205, 255, 0.18);
+    color: #fff;
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.6),
+      inset 0 1px 0 rgba(220, 240, 255, 0.35),
+      0 0 20px rgba(90, 170, 255, 0.3);
   }
 }

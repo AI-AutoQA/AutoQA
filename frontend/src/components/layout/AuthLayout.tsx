@@ -2,10 +2,10 @@ import { Outlet } from 'react-router-dom'
 
 export default function AuthLayout() {
   return (
-    <div className="min-h-screen bg-gradient-to-br from-brand-50 to-slate-100 flex items-center justify-center p-4">
+    <div className="min-h-screen flex items-center justify-center p-4">
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-brand-600 mb-4">
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-[rgba(140,205,255,0.12)] mb-4 shadow-btn-primary">
             <svg
               className="w-7 h-7 text-white"
               fill="none"
@@ -20,11 +20,14 @@ export default function AuthLayout() {
               />
             </svg>
           </div>
-          <h1 className="text-2xl font-bold text-slate-900">AutoQA</h1>
-          <p className="text-sm text-slate-500 mt-1">자동화 QA 플랫폼</p>
+          <h1 className="brand-wordmark text-3xl">
+            <span className="auto">Auto</span>
+            <span className="qa">QA</span>
+          </h1>
+          <p className="text-sm text-ink-mute mt-2 tracking-wide">자동화 QA 플랫폼</p>
         </div>
 
-        <div className="bg-white rounded-2xl shadow-lg border border-slate-200 p-8">
+        <div className="glass p-8">
           <Outlet />
         </div>
       </div>

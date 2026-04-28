@@ -83,9 +83,9 @@ export default function PasswordChangeModal({
     <Modal open={open} onClose={onClose} title="비밀번호 수정">
       {success ? (
         <div className="flex flex-col items-center gap-4 py-2 text-center">
-          <div className="w-12 h-12 rounded-full bg-green-100 flex items-center justify-center">
+          <div className="w-12 h-12 rounded-full bg-[rgba(168,255,217,0.12)] flex items-center justify-center shadow-[inset_0_0_0_1px_rgba(168,255,217,0.3),0_0_24px_rgba(168,255,217,0.2)]">
             <svg
-              className="w-6 h-6 text-green-600"
+              className="w-6 h-6 text-status-ok"
               fill="none"
               viewBox="0 0 24 24"
               stroke="currentColor"
@@ -94,7 +94,7 @@ export default function PasswordChangeModal({
               <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
             </svg>
           </div>
-          <p className="text-sm text-slate-700">비밀번호가 변경되었습니다.</p>
+          <p className="text-sm text-ink-soft">비밀번호가 변경되었습니다.</p>
           <Button type="button" onClick={onClose} fullWidth>
             확인
           </Button>
@@ -102,7 +102,7 @@ export default function PasswordChangeModal({
       ) : (
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           {submitError && (
-            <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+            <div className="text-sm text-status-err bg-[rgba(255,134,153,0.08)] rounded-lg px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
               {submitError}
             </div>
           )}

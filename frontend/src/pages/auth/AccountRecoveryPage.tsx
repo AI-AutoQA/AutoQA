@@ -20,21 +20,21 @@ export default function AccountRecoveryPage() {
   return (
     <div className="flex flex-col gap-5">
       <div>
-        <h2 className="text-xl font-bold text-slate-900">계정 찾기</h2>
-        <p className="text-sm text-slate-500 mt-1">
+        <h2 className="text-xl font-bold text-white">계정 찾기</h2>
+        <p className="text-sm text-ink-mute mt-1">
           아이디 또는 비밀번호를 찾아보세요
         </p>
       </div>
 
-      <div className="flex gap-1 p-1 bg-slate-100 rounded-lg">
+      <div className="flex gap-1 p-1 rounded-lg shadow-seg">
         <button
           type="button"
           onClick={() => switchTab('id')}
           className={[
-            'flex-1 py-2 px-4 rounded-md text-sm font-medium transition-colors',
+            'flex-1 py-2 px-4 rounded-md text-sm font-medium transition-all',
             activeTab === 'id'
-              ? 'bg-white text-slate-900 shadow-sm'
-              : 'text-slate-600 hover:text-slate-900',
+              ? 'text-white bg-white/10 shadow-seg-active'
+              : 'text-ink-dim hover:text-white',
           ].join(' ')}
         >
           아이디 찾기
@@ -43,10 +43,10 @@ export default function AccountRecoveryPage() {
           type="button"
           onClick={() => switchTab('password')}
           className={[
-            'flex-1 py-2 px-4 rounded-md text-sm font-medium transition-colors',
+            'flex-1 py-2 px-4 rounded-md text-sm font-medium transition-all',
             activeTab === 'password'
-              ? 'bg-white text-slate-900 shadow-sm'
-              : 'text-slate-600 hover:text-slate-900',
+              ? 'text-white bg-white/10 shadow-seg-active'
+              : 'text-ink-dim hover:text-white',
           ].join(' ')}
         >
           비밀번호 찾기
@@ -55,8 +55,8 @@ export default function AccountRecoveryPage() {
 
       {activeTab === 'id' ? <IdRecoveryForm /> : <PasswordRecoveryForm />}
 
-      <p className="text-center text-sm text-slate-500">
-        <Link to="/login" className="text-brand-600 font-medium hover:underline">
+      <p className="text-center text-sm text-ink-mute">
+        <Link to="/login" className="text-accent font-medium hover:text-white hover:underline transition-colors">
           로그인으로 돌아가기
         </Link>
       </p>
@@ -128,9 +128,9 @@ function IdRecoveryForm() {
   if (step === 'done') {
     return (
       <div className="flex flex-col items-center gap-4 text-center py-2">
-        <div className="w-12 h-12 rounded-full bg-green-100 flex items-center justify-center">
+        <div className="w-12 h-12 rounded-full bg-[rgba(168,255,217,0.12)] flex items-center justify-center shadow-[inset_0_0_0_1px_rgba(168,255,217,0.3),0_0_24px_rgba(168,255,217,0.2)]">
           <svg
-            className="w-6 h-6 text-green-600"
+            className="w-6 h-6 text-status-ok"
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"
@@ -140,10 +140,10 @@ function IdRecoveryForm() {
           </svg>
         </div>
         <div>
-          <p className="text-sm text-slate-500">회원님의 아이디는 다음과 같습니다.</p>
+          <p className="text-sm text-ink-mute">회원님의 아이디는 다음과 같습니다.</p>
         </div>
-        <div className="w-full rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-center">
-          <span className="text-base font-semibold text-slate-900">{foundId}</span>
+        <div className="w-full rounded-lg bg-white/[0.04] px-4 py-3 text-center shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12)]">
+          <span className="text-base font-semibold text-white">{foundId}</span>
         </div>
       </div>
     )
@@ -152,14 +152,14 @@ function IdRecoveryForm() {
   if (step === 'code') {
     return (
       <form onSubmit={handleVerifyCode} className="flex flex-col gap-5">
-        <p className="text-sm text-slate-500">
-          <strong className="text-slate-700">{email}</strong>으로
+        <p className="text-sm text-ink-mute">
+          <strong className="text-ink-soft">{email}</strong>으로
           <br />
           발송된 인증코드를 입력해주세요.
         </p>
 
         {error && (
-          <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+          <div className="text-sm text-status-err bg-[rgba(255,134,153,0.08)] rounded-lg px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
             {error}
           </div>
         )}
@@ -187,7 +187,7 @@ function IdRecoveryForm() {
               setCode('')
               setError('')
             }}
-            className="text-slate-500 hover:underline"
+            className="text-ink-mute hover:text-white hover:underline transition-colors"
           >
             이메일 다시 입력
           </button>
@@ -195,7 +195,7 @@ function IdRecoveryForm() {
             type="button"
             onClick={handleResend}
             disabled={loading}
-            className="text-brand-600 font-medium hover:underline disabled:opacity-50"
+            className="text-accent font-medium hover:text-white hover:underline transition-colors disabled:opacity-50"
           >
             인증코드 재발송
           </button>
@@ -206,7 +206,7 @@ function IdRecoveryForm() {
 
   return (
     <form onSubmit={handleSendCode} className="flex flex-col gap-5">
-      <p className="text-sm text-slate-500">
+      <p className="text-sm text-ink-mute">
         가입 시 등록한 이메일로 인증코드를 발송합니다.
       </p>
 
@@ -324,9 +324,9 @@ function PasswordRecoveryForm() {
   if (step === 'done') {
     return (
       <div className="flex flex-col items-center gap-4 text-center py-2">
-        <div className="w-12 h-12 rounded-full bg-green-100 flex items-center justify-center">
+        <div className="w-12 h-12 rounded-full bg-[rgba(168,255,217,0.12)] flex items-center justify-center shadow-[inset_0_0_0_1px_rgba(168,255,217,0.3),0_0_24px_rgba(168,255,217,0.2)]">
           <svg
-            className="w-6 h-6 text-green-600"
+            className="w-6 h-6 text-status-ok"
             fill="none"
             viewBox="0 0 24 24"
             stroke="currentColor"
@@ -336,11 +336,11 @@ function PasswordRecoveryForm() {
           </svg>
         </div>
         <div>
-          <p className="text-base font-semibold text-slate-900">
+          <p className="text-base font-semibold text-white">
             임시 비밀번호를 발송했습니다
           </p>
-          <p className="text-sm text-slate-500 mt-1">
-            <strong className="text-slate-700">{email}</strong>로 발송된
+          <p className="text-sm text-ink-mute mt-1">
+            <strong className="text-ink-soft">{email}</strong>로 발송된
             <br />
             임시 비밀번호로 로그인 후 비밀번호를 변경해주세요.
           </p>
@@ -352,12 +352,12 @@ function PasswordRecoveryForm() {
   if (step === 'reset') {
     return (
       <form onSubmit={handleReset} className="flex flex-col gap-5">
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-ink-mute">
           가입한 아이디를 입력하시면 임시 비밀번호를 이메일로 발송합니다.
         </p>
 
         {error && (
-          <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+          <div className="text-sm text-status-err bg-[rgba(255,134,153,0.08)] rounded-lg px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
             {error}
           </div>
         )}
@@ -386,14 +386,14 @@ function PasswordRecoveryForm() {
   if (step === 'code') {
     return (
       <form onSubmit={handleVerifyCode} className="flex flex-col gap-5">
-        <p className="text-sm text-slate-500">
-          <strong className="text-slate-700">{email}</strong>으로
+        <p className="text-sm text-ink-mute">
+          <strong className="text-ink-soft">{email}</strong>으로
           <br />
           발송된 인증코드를 입력해주세요.
         </p>
 
         {error && (
-          <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+          <div className="text-sm text-status-err bg-[rgba(255,134,153,0.08)] rounded-lg px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
             {error}
           </div>
         )}
@@ -421,7 +421,7 @@ function PasswordRecoveryForm() {
               setCode('')
               setError('')
             }}
-            className="text-slate-500 hover:underline"
+            className="text-ink-mute hover:text-white hover:underline transition-colors"
           >
             이메일 다시 입력
           </button>
@@ -429,7 +429,7 @@ function PasswordRecoveryForm() {
             type="button"
             onClick={handleResend}
             disabled={loading}
-            className="text-brand-600 font-medium hover:underline disabled:opacity-50"
+            className="text-accent font-medium hover:text-white hover:underline transition-colors disabled:opacity-50"
           >
             인증코드 재발송
           </button>
@@ -440,7 +440,7 @@ function PasswordRecoveryForm() {
 
   return (
     <form onSubmit={handleSendCode} className="flex flex-col gap-5">
-      <p className="text-sm text-slate-500">
+      <p className="text-sm text-ink-mute">
         가입한 이메일로 인증코드를 발송합니다.
       </p>
 

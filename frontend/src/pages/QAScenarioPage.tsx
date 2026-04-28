@@ -47,13 +47,13 @@ export default function QAScenarioPage() {
   return (
     <div className="page-container max-w-2xl">
       <div className="mb-8">
-        <h1 className="text-2xl font-bold text-slate-900">QA 시나리오</h1>
-        <p className="text-slate-500 mt-1">테스트할 대상과 시나리오를 설정합니다.</p>
+        <h1 className="text-2xl font-bold text-white">QA 시나리오</h1>
+        <p className="text-ink-mute mt-1">테스트할 대상과 시나리오를 설정합니다.</p>
       </div>
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-6">
         <Card>
-          <h2 className="font-semibold text-slate-900 mb-4">대상 URL</h2>
+          <h2 className="font-semibold text-white mb-4">대상 URL</h2>
           <Input
             label="URL"
             type="url"
@@ -66,16 +66,16 @@ export default function QAScenarioPage() {
         </Card>
 
         <Card>
-          <h2 className="font-semibold text-slate-900 mb-4">테스트 유형</h2>
+          <h2 className="font-semibold text-white mb-4">테스트 유형</h2>
           <div className="flex flex-col gap-3">
             {testTypes.map(({ value, label, description }) => (
               <label
                 key={value}
                 className={[
-                  'flex items-start gap-3 p-4 rounded-lg border-2 cursor-pointer transition-colors duration-150',
+                  'flex items-start gap-3 p-4 rounded-xl cursor-pointer transition-all duration-200',
                   form.testType === value
-                    ? 'border-brand-500 bg-brand-50'
-                    : 'border-slate-200 hover:border-slate-300 bg-white',
+                    ? 'bg-[rgba(140,205,255,0.1)] shadow-[inset_0_0_0_1px_rgba(180,220,255,0.5),0_0_24px_rgba(140,205,255,0.18)]'
+                    : 'bg-transparent hover:bg-white/[0.04] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12)] hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.22)]',
                 ].join(' ')}
               >
                 <input
@@ -84,11 +84,11 @@ export default function QAScenarioPage() {
                   value={value}
                   checked={form.testType === value}
                   onChange={(e) => setForm({ ...form, testType: e.target.value })}
-                  className="mt-0.5 accent-brand-600"
+                  className="mt-0.5 accent-[#c8e7ff]"
                 />
                 <div>
-                  <p className="font-medium text-slate-900 text-sm">{label}</p>
-                  <p className="text-slate-500 text-xs mt-0.5">{description}</p>
+                  <p className="font-medium text-white text-sm">{label}</p>
+                  <p className="text-ink-mute text-xs mt-0.5">{description}</p>
                 </div>
               </label>
             ))}
@@ -97,7 +97,7 @@ export default function QAScenarioPage() {
 
         {form.testType === 'custom' && (
           <Card>
-            <h2 className="font-semibold text-slate-900 mb-4">시나리오 작성</h2>
+            <h2 className="font-semibold text-white mb-4">시나리오 작성</h2>
             <Textarea
               label="테스트 시나리오"
               placeholder={'예시:\n1. 로그인 페이지에 접속한다.\n2. 이메일과 비밀번호를 입력한다.\n3. 로그인 버튼을 클릭한다.\n4. 메인 페이지로 이동되는지 확인한다.'}

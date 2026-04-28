@@ -19,8 +19,12 @@ aws:
   access-key-id: ${AWS_ACCESS_KEY_ID}
   secret-access-key: ${AWS_SECRET_ACCESS_KEY}
   sqs:
-    queue-url: ${SQS_QUEUE_URL}
-    analysis-queue-url: ${SQS_ANALYSIS_QUEUE_URL}
+    page-analysis-queue-url:        ${SQS_PAGE_ANALYSIS_QUEUE_URL}
+    page-analysis-result-queue-url: ${SQS_PAGE_ANALYSIS_RESULT_QUEUE_URL}
+    scenario-queue-url:             ${SQS_SCENARIO_QUEUE_URL}
+    scenario-result-queue-url:      ${SQS_SCENARIO_RESULT_QUEUE_URL}
+    execute-queue-url:              ${SQS_EXECUTE_QUEUE_URL}
+    execute-result-queue-url:       ${SQS_EXECUTE_RESULT_QUEUE_URL}
   sns:
     topic-arn: ${SNS_TOPIC_ARN}
 

@@ -7,7 +7,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -47,20 +46,29 @@ public class QaRedisStateService {
         QaPipelineState state = get(reportId);
         if (state == null) {
             throw new EntityNotFoundException(
-                    "Pipeline state not found for reportId=" + reportId + ". Pipeline may have expired or not started.");
+                    "Pipeline state not found for reportId=" + reportId
+                            + ". Pipeline may have expired or not started.");
         }
         return state;
     }
 
-    public void updatePages(String reportId, List<QaPipelineState.PageInfo> pages) {
+    public void updateAnalysisUrls(String reportId, String briefS3Url, String summaryS3Url, String analysisS3Url) {
         QaPipelineState state = getOrThrow(reportId);
-        state.setPages(pages);
+        state.setBriefS3Url(briefS3Url);
+        state.setSummaryS3Url(summaryS3Url);
+        state.setAnalysisS3Url(analysisS3Url);
         save(state);
     }
 
-    public void updateS3Url(String reportId, String s3Url) {
+    public void updateSuiteUrl(String reportId, String suiteS3Url) {
         QaPipelineState state = getOrThrow(reportId);
-        state.setS3Url(s3Url);
+        state.setSuiteS3Url(suiteS3Url);
+        save(state);
+    }
+
+    public void updateResultUrl(String reportId, String resultS3Url) {
+        QaPipelineState state = getOrThrow(reportId);
+        state.setResultS3Url(resultS3Url);
         save(state);
     }
 

@@ -21,14 +21,17 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 시나리오 검토 단계에서 Redis qa:{jobId} 데이터를 직접 편집.
- * DB에는 아직 저장되지 않은 상태(파이프라인이 READY_TO_EXECUTE 또는 SCENARIO_GENERATING).
- * Execute 호출 시 편집된 Redis 데이터가 그대로 사용됨.
+ * 시나리오 검토 단계에서 Redis qa:scenarios:{reportId} 데이터를 직접 편집한다.
+ * 시나리오 결과 큐 컨슈머가 S3 의 qa-suite.json 을 다운로드해 이 키에 캐시했다고 가정.
+ * Execute 호출 시 편집된 Redis 데이터를 그대로 사용하거나, 워커가 다시 S3 본문을 읽도록
+ * 변경 내용을 S3 에 다시 올려도 된다.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class QaScenarioEditService {
+
+    private static final String SCENARIO_KEY_PREFIX = "qa:scenarios:";
 
     private final QaRedisStateService redisStateService;
     private final StringRedisTemplate stringRedisTemplate;
@@ -36,14 +39,13 @@ public class QaScenarioEditService {
 
     public ScenarioPreviewResponse listScenarios(String reportId) {
         QaPipelineState state = redisStateService.getOrThrow(reportId);
-        QaRedisScenarioData data = readScenarioData(state.getJobId());
-
+        QaRedisScenarioData data = readScenarioData(reportId);
         return toResponse(reportId, state, data);
     }
 
     public ScenarioPreviewResponse addScenario(String reportId, ScenarioPreviewCreateRequest req) {
         QaPipelineState state = redisStateService.getOrThrow(reportId);
-        QaRedisScenarioData data = readScenarioData(state.getJobId());
+        QaRedisScenarioData data = readScenarioData(reportId);
 
         int nextIndex = data.getScenarios().stream()
                 .mapToInt(QaRedisScenarioData.ScenarioItem::getScenarioIndex)
@@ -58,7 +60,7 @@ public class QaScenarioEditService {
 
         data.getScenarios().add(item);
         data.setScenarioCount(data.getScenarios().size());
-        writeScenarioData(state.getJobId(), data);
+        writeScenarioData(reportId, data);
 
         log.info("Scenario added: reportId={}, scenarioIndex={}", reportId, nextIndex);
         return toResponse(reportId, state, data);
@@ -67,7 +69,7 @@ public class QaScenarioEditService {
     public ScenarioPreviewResponse updateScenario(String reportId, int scenarioIndex,
                                                   ScenarioPreviewUpdateRequest req) {
         QaPipelineState state = redisStateService.getOrThrow(reportId);
-        QaRedisScenarioData data = readScenarioData(state.getJobId());
+        QaRedisScenarioData data = readScenarioData(reportId);
 
         QaRedisScenarioData.ScenarioItem target = findByIndex(data, scenarioIndex);
         if (req.getName() != null) {
@@ -76,7 +78,7 @@ public class QaScenarioEditService {
         if (req.getSteps() != null) {
             target.setSteps(req.getSteps());
         }
-        writeScenarioData(state.getJobId(), data);
+        writeScenarioData(reportId, data);
 
         log.info("Scenario updated: reportId={}, scenarioIndex={}", reportId, scenarioIndex);
         return toResponse(reportId, state, data);
@@ -84,7 +86,7 @@ public class QaScenarioEditService {
 
     public ScenarioPreviewResponse deleteScenario(String reportId, int scenarioIndex) {
         QaPipelineState state = redisStateService.getOrThrow(reportId);
-        QaRedisScenarioData data = readScenarioData(state.getJobId());
+        QaRedisScenarioData data = readScenarioData(reportId);
 
         boolean removed = data.getScenarios()
                 .removeIf(s -> s.getScenarioIndex() == scenarioIndex);
@@ -92,17 +94,14 @@ public class QaScenarioEditService {
             throw new EntityNotFoundException("Scenario not found: index=" + scenarioIndex);
         }
         data.setScenarioCount(data.getScenarios().size());
-        writeScenarioData(state.getJobId(), data);
+        writeScenarioData(reportId, data);
 
         log.info("Scenario deleted: reportId={}, scenarioIndex={}", reportId, scenarioIndex);
         return toResponse(reportId, state, data);
     }
 
-    private QaRedisScenarioData readScenarioData(String jobId) {
-        if (jobId == null || jobId.isBlank()) {
-            throw new IllegalStateException("Pipeline has no jobId yet. Wait for scenario generation.");
-        }
-        String redisKey = "qa:" + jobId;
+    private QaRedisScenarioData readScenarioData(String reportId) {
+        String redisKey = SCENARIO_KEY_PREFIX + reportId;
         String json = stringRedisTemplate.opsForValue().get(redisKey);
         if (json == null) {
             throw new EntityNotFoundException("Scenario data not found in Redis: " + redisKey);
@@ -118,8 +117,8 @@ public class QaScenarioEditService {
         }
     }
 
-    private void writeScenarioData(String jobId, QaRedisScenarioData data) {
-        String redisKey = "qa:" + jobId;
+    private void writeScenarioData(String reportId, QaRedisScenarioData data) {
+        String redisKey = SCENARIO_KEY_PREFIX + reportId;
         try {
             String json = objectMapper.writeValueAsString(data);
             stringRedisTemplate.opsForValue().set(redisKey, json);
@@ -146,7 +145,6 @@ public class QaScenarioEditService {
                     }
                 }
                 items.add(ScenarioPreviewResponse.ScenarioPreviewItem.builder()
-                        .pageIndex(s.getPageIndex())
                         .scenarioIndex(s.getScenarioIndex())
                         .name(s.getName())
                         .steps(steps)
@@ -155,7 +153,6 @@ public class QaScenarioEditService {
         }
         return ScenarioPreviewResponse.builder()
                 .reportId(reportId)
-                .jobId(state.getJobId())
                 .status(state.getStatus())
                 .scenarioCount(data.getScenarioCount())
                 .scenarios(items)

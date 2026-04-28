@@ -63,7 +63,8 @@ public class AccountRecoveryService {
         mailClient.sendEmail(email, subject, htmlContent);
 
         emailVerifyRepository.deleteVerificationToken(prefix);
-        long changedAtMs = System.currentTimeMillis();
+        // JWT iat는 초 단위로 저장되므로 밀리초 부분을 버려 새 토큰이 무효화되지 않도록 함
+        long changedAtMs = (System.currentTimeMillis() / 1000) * 1000;
 
         String username = dto.username();
         refreshTokenRepository.deleteAll(username);

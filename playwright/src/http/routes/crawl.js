@@ -12,7 +12,10 @@
  * - Credentials are validated for type but never echoed back in any response,
  *   log line, or output artifact (only host name and outcome are recorded).
  * - crawlOptions are bounded to prevent resource exhaustion (maxPages ≤ 200,
- *   maxDepth ≤ 20, maxParallelPages ≤ 8).
+ *   maxDepth ≤ 20, maxParallelPages ≤ 8, maxParallelPreflightChecks ≤ 16,
+ *   requestDelayMs ≤ 60000).
+ * - robots.txt is respected by default and can be disabled only by explicit
+ *   crawlOptions.respectRobotsTxt=false for owned/internal targets.
  *
  * Request body:
  * {
@@ -30,7 +33,11 @@
  *   "crawlOptions": {                               // optional
  *     "maxPages":            20,   // default 20, max 200
  *     "maxDepth":            5,    // default 5,  max 20
- *     "maxParallelPages":    3     // default 3,  max 8
+ *     "maxParallelPages":    3,    // default 3,  max 8
+ *     "maxParallelPreflightChecks": 8, // default 8, max 16
+ *     "requestDelayMs":      750,  // default 750, max 60000; set 0 to disable stagger
+ *     "blockResources":      false,// default false; true blocks images/fonts/media
+ *     "respectRobotsTxt":    true  // default true; false disables robots.txt gating
  *   }
  * }
  *
@@ -153,7 +160,15 @@ router.post('/crawl', async (req, res) => {
       return res.status(400).json({ error: '"crawlOptions" must be an object' });
     }
 
-    const { maxPages, maxDepth, maxParallelPages } = crawlOptions;
+    const {
+      maxPages,
+      maxDepth,
+      maxParallelPages,
+      maxParallelPreflightChecks,
+      requestDelayMs,
+      blockResources,
+      respectRobotsTxt,
+    } = crawlOptions;
 
     if (maxPages !== undefined) {
       if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 200) {
@@ -175,6 +190,34 @@ router.post('/crawl', async (req, res) => {
       }
       safeCrawlOptions.maxParallelPages = maxParallelPages;
     }
+
+    if (maxParallelPreflightChecks !== undefined) {
+      if (!Number.isInteger(maxParallelPreflightChecks) || maxParallelPreflightChecks < 1 || maxParallelPreflightChecks > 16) {
+        return res.status(400).json({ error: '"crawlOptions.maxParallelPreflightChecks" must be an integer between 1 and 16' });
+      }
+      safeCrawlOptions.maxParallelPreflightChecks = maxParallelPreflightChecks;
+    }
+
+    if (requestDelayMs !== undefined) {
+      if (!Number.isInteger(requestDelayMs) || requestDelayMs < 0 || requestDelayMs > 60_000) {
+        return res.status(400).json({ error: '"crawlOptions.requestDelayMs" must be an integer between 0 and 60000' });
+      }
+      safeCrawlOptions.requestDelayMs = requestDelayMs;
+    }
+
+    if (blockResources !== undefined) {
+      if (typeof blockResources !== 'boolean') {
+        return res.status(400).json({ error: '"crawlOptions.blockResources" must be a boolean' });
+      }
+      safeCrawlOptions.blockResources = blockResources;
+    }
+
+    if (respectRobotsTxt !== undefined) {
+      if (typeof respectRobotsTxt !== 'boolean') {
+        return res.status(400).json({ error: '"crawlOptions.respectRobotsTxt" must be a boolean' });
+      }
+      safeCrawlOptions.respectRobotsTxt = respectRobotsTxt;
+    }
   }
 
   // ── Run crawl ────────────────────────────────────────────────────────────────
@@ -186,7 +229,11 @@ router.post('/crawl', async (req, res) => {
   if (safeRequestUrl) console.log(`[crawl-route] requestUrl : ${safeRequestUrl}`);
   console.log(`[crawl-route] maxPages   : ${safeCrawlOptions.maxPages ?? 20}`);
   console.log(`[crawl-route] maxDepth   : ${safeCrawlOptions.maxDepth ?? 5}`);
-  console.log(`[crawl-route] parallelPg : ${safeCrawlOptions.maxParallelPages ?? 1}`);
+  console.log(`[crawl-route] parallelPg : ${safeCrawlOptions.maxParallelPages ?? 3}`);
+  console.log(`[crawl-route] preflight  : ${safeCrawlOptions.maxParallelPreflightChecks ?? 8}`);
+  console.log(`[crawl-route] delayMs    : ${safeCrawlOptions.requestDelayMs ?? 750}`);
+  console.log(`[crawl-route] blockRes   : ${safeCrawlOptions.blockResources ?? false}`);
+  console.log(`[crawl-route] robots.txt : ${safeCrawlOptions.respectRobotsTxt ?? true}`);
   console.log(`[crawl-route] auth       : ${safeCredentials ? 'credentials provided' : 'none'}`);
   if (safeAuthHints) console.log('[crawl-route] authHints  : provided');
   console.log('[crawl-route] ──────────────────────────────────');
@@ -216,6 +263,7 @@ router.post('/crawl', async (req, res) => {
       stopReason:         crawlResult.finalReport.stopReason,
       crawlSummary,
       pageCount:          pages.length,
+      manualVerificationRequired: crawlSummary?.totalManualVerificationRequired ?? 0,
       durationMs:         durationMs ?? null,
       graphVisualization: graphVisualization ?? null,
       preAuth: {

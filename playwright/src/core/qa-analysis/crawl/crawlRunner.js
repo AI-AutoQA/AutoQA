@@ -52,12 +52,13 @@ import { createGraph,
          saveSnapshot }                  from '../graph/graphStore.js';
 import { computePageIdentity }           from '../graph/graphModel.js';
 import { runAnalysis }                   from '../runAnalysis.js';
-import { jobOutputDir, toRelPath }       from '../utils.js';
+import { jobOutputDir, sleep, toRelPath } from '../utils.js';
 import { attemptGenericLogin }           from './authFlow.js';
 import { runPreAuthBootstrap }           from './authBootstrap.js';
 import { writeCrawlGraphArtifacts }      from './graphVisualizer.js';
 import { buildSiteAnalysisSummary }      from './siteAnalysisSummary.js';
 import { buildSiteSummary }              from './siteSummary.js';
+import { createRobotsTxtPolicy }         from './robotsTxt.js';
 import { processWithConcurrency }        from '../../shared/concurrencyPool.js';
 
 // ── Defaults ──────────────────────────────────────────────────────────────────
@@ -72,6 +73,12 @@ const CRAWL_DEFAULTS = {
   maxParallelPages:           parseInt(process.env.MAX_PARALLEL_PAGES             || '3',  10),
   // Concurrent HTTP preflight checks forwarded to runAnalysis phase3
   maxParallelPreflightChecks: parseInt(process.env.MAX_PARALLEL_PREFLIGHT_CHECKS  || '8',  10),
+  // Stagger page analysis starts inside each frontier level to reduce target load.
+  requestDelayMs:             parseInt(process.env.CRAWL_REQUEST_DELAY_MS         || '750', 10),
+  blockResources:             process.env.BLOCK_ANALYSIS_RESOURCES === 'true',
+  // Respect explicit robots.txt Disallow rules unless disabled for internal/owned targets.
+  respectRobotsTxt:           process.env.RESPECT_ROBOTS_TXT !== 'false',
+  robotsUserAgent:            process.env.ROBOTS_USER_AGENT || 'AutoQA',
 };
 
 // ── Bounded-concurrency worker pool ───────────────────────────────────────────
@@ -128,6 +135,10 @@ function withPageQualifiedId(item, pageSlug) {
  *     maxPages?:            number,
  *     maxDepth?:            number,
  *     maxParallelPages?:    number,
+ *     maxParallelPreflightChecks?: number,
+ *     requestDelayMs?:      number,
+ *     blockResources?:      boolean,
+ *     respectRobotsTxt?:    boolean,
  *   },
  *   credentials:  { username: string, password: string }|null,
  *   authHints?:   {
@@ -163,6 +174,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   console.log(`[crawl] rootHost         : ${rootHost}`);
   console.log(`[crawl] maxPages         : ${opts.maxPages}  maxDepth: ${opts.maxDepth}  parallelPages: ${opts.maxParallelPages}`);
   console.log(`[crawl] parallelPreflight: ${opts.maxParallelPreflightChecks}`);
+  console.log(`[crawl] requestDelayMs   : ${opts.requestDelayMs}`);
+  console.log(`[crawl] blockResources   : ${opts.blockResources}`);
+  console.log(`[crawl] robots.txt       : ${opts.respectRobotsTxt ? `enabled (${opts.robotsUserAgent})` : 'disabled'}`);
   console.log(`[crawl] auth             : ${credentials ? 'credentials provided' : 'unauthenticated'}`);
   console.log('[crawl] ═════════════════════════════════════════════════\n');
 
@@ -198,35 +212,52 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   let authAttempted        = 0;
   let authSucceeded        = 0;
   let authFailed           = 0;
+  let pageCountManualVerification = 0;
+  let robotsDisallowedCount = 0;
   let pageIndex            = 0;  // monotonic counter used for directory naming
   let stopReason           = 'queue_exhausted';
+
+  const robotsPolicy = await createRobotsTxtPolicy(originalUrl, {
+    enabled:   opts.respectRobotsTxt,
+    userAgent: opts.robotsUserAgent,
+  });
+  const robotsSkippedUrls = [];
+  console.log(`[crawl] robots.txt status: ${robotsPolicy.status} ${robotsPolicy.robotsUrl ?? ''}`.trim());
 
   // ── Seed the first frontier ───────────────────────────────────────────────────
   let currentFrontier = [];
   {
     const startIdentity = computePageIdentity(startUrl);
     if (startIdentity && startIdentity.hostname === rootHost) {
-      discovered.add(startIdentity.dedupKey);
-      pageIndex++;
-      const slugRaw  = startIdentity.dedupKey.replace(/[^a-zA-Z0-9]/g, '_');
-      const slug     = slugRaw.length > 70 ? slugRaw.slice(0, 70) : slugRaw;
-      const pageSlug = `p${String(pageIndex).padStart(3, '0')}_${slug}`;
-      currentFrontier.push({
-        url:      startUrl,
-        depth:    0,
-        identity: startIdentity,
-        pageSlug,
-        pageDir:  path.join(pagesDir, pageSlug),
-        pageIndex,
-      });
-      totalQueueEnqueued = 1;
+      const robotsDecision = await robotsPolicy.isAllowed(startUrl);
+      if (!robotsDecision.allowed) {
+        robotsDisallowedCount++;
+        robotsSkippedUrls.push({ url: startUrl, depth: 0, reason: robotsDecision.reason, rule: robotsDecision.rule });
+        stopReason = 'robots_txt_disallowed';
+        console.log(`[crawl] robots.txt disallowed start URL — ${startUrl}`);
+      } else {
+        discovered.add(startIdentity.dedupKey);
+        pageIndex++;
+        const slugRaw  = startIdentity.dedupKey.replace(/[^a-zA-Z0-9]/g, '_');
+        const slug     = slugRaw.length > 70 ? slugRaw.slice(0, 70) : slugRaw;
+        const pageSlug = `p${String(pageIndex).padStart(3, '0')}_${slug}`;
+        currentFrontier.push({
+          url:      startUrl,
+          depth:    0,
+          identity: startIdentity,
+          pageSlug,
+          pageDir:  path.join(pagesDir, pageSlug),
+          pageIndex,
+        });
+        totalQueueEnqueued = 1;
+      }
     }
   }
   let currentDepth = 0;
 
   // ── Shared resources (lifecycle owned here, not by runAnalysis) ──────────────
-  const browser = await launchBrowser();
-  const graph   = createGraph();
+  let browser = null;
+  const graph = createGraph();
 
   // Per-crawl auth session.  Populated by bootstrap or mid-crawl auth attempt.
   let sessionStorageStatePath = null;
@@ -249,6 +280,10 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   };
 
   try {
+    if (currentFrontier.length > 0) {
+      browser = await launchBrowser();
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // PRE-CRAWL AUTH BOOTSTRAP
     // ─────────────────────────────────────────────────────────────────────────
@@ -262,7 +297,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     // pages as normal work items and produces analyzed=0 / authAttempted=0.
     // ─────────────────────────────────────────────────────────────────────────
 
-    if (credentials) {
+    if (browser && credentials) {
       // Always run bootstrap when credentials are provided so we detect
       // auth-gated starts even before the first BFS page fails.
       const ssPath = path.join(crawlOutDir, `session-${jobId}.json`);
@@ -352,6 +387,12 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           const startedAt = new Date().toISOString();
           const t0        = Date.now();
           try {
+            const delayMs = Math.max(0, Number(opts.requestDelayMs) || 0) *
+              (workerSlot % Math.max(1, Number(opts.maxParallelPages) || 1));
+            if (delayMs > 0) {
+              console.log(`[crawl] rate-limit wait ${delayMs}ms before page ${item.pageIndex}`);
+              await sleep(delayMs);
+            }
             const result = await runAnalysis({
               jobId,
               originalUrl,
@@ -360,6 +401,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               sharedGraph:               graph,
               pageOutDir:                item.pageDir,
               storageStatePath:          sessionStorageStatePath,
+              blockResources:            opts.blockResources,
               maxParallelPreflightChecks: opts.maxParallelPreflightChecks,
             });
             return {
@@ -441,6 +483,19 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               startedAt, finishedAt, durationMs, workerSlot,
             });
             continue;
+          case 'manual_verification_required':
+            pageCountManualVerification++;
+            pageResults.push({
+              pageIndex: bIdx, url, depth,
+              status:     result.currentPageStatus,
+              dedupKey:   identity.dedupKey,
+              internalPageId:  pageSlug,
+              artifactSafeName: pageSlug,
+              reason:     result.reason ?? 'automation challenge detected; manual verification required',
+              artifactDir: toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
+              startedAt, finishedAt, durationMs, workerSlot,
+            });
+            continue;
           default:
             pageCountAnalyzed++;
         }
@@ -461,6 +516,20 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           if (!nextId)                          continue;
           if (nextId.hostname !== rootHost)     continue;
           if (discovered.has(nextId.dedupKey))  continue;  // already in a frontier or visited
+
+          const robotsDecision = await robotsPolicy.isAllowed(nextUrl);
+          if (!robotsDecision.allowed) {
+            robotsDisallowedCount++;
+            robotsSkippedUrls.push({
+              url: nextUrl,
+              depth: depth + 1,
+              sourceUrl: url,
+              reason: robotsDecision.reason,
+              rule: robotsDecision.rule,
+            });
+            console.log(`[crawl] robots.txt disallowed — ${nextUrl}`);
+            continue;
+          }
 
           // Synchronously reserve this page identity
           discovered.add(nextId.dedupKey);
@@ -584,7 +653,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     // ── Persist shared resources ────────────────────────────────────────────────
     // ── Write crawl-level graph snapshot and close browser ──────────────────────
     await saveSnapshot(crawlOutDir, graph).catch(() => {});
-    await browser.close().catch(() => {});
+    if (browser) await browser.close().catch(() => {});
   }
 
   // ── Build aggregated final report ─────────────────────────────────────────────
@@ -620,8 +689,10 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       totalPagesSkipped:     pageCountSkipped,
       totalPagesFailed:      pageCountFailed,
       totalPagesOutOfScope:  pageCountOutOfScope,
+      totalManualVerificationRequired: pageCountManualVerification,
       totalDuplicatesFound:  pageCountDuplicate,
       totalDepthCapped:      pageCountDepthCapped,
+      totalRobotsDisallowed: robotsDisallowedCount,
       maxDepthReached,
       totalQueueEnqueued,
       totalAuthRequired,
@@ -645,6 +716,11 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     },
     nodes: aggregateNodes,
     elements: aggregateElements,
+    robotsTxt: {
+      ...robotsPolicy.toReport(),
+      skippedCount: robotsDisallowedCount,
+      skippedUrls:  robotsSkippedUrls.slice(0, 100),
+    },
     pageReports,
     pages: pageResults,
   };

@@ -178,6 +178,92 @@ export async function checkRenderReadiness(page, opts = {}) {
       : `ready — ${passedSignals}/${signals.length} signals passed in ${elapsed}ms` });
 }
 
+/**
+ * Detect CAPTCHA / bot-check / browser-verification screens.
+ *
+ * This function only classifies the state and never attempts to solve or bypass
+ * the challenge. Callers should stop automation and request human verification.
+ *
+ * @param {import('playwright').Page} page
+ * @returns {Promise<{ present: boolean, challengeTypes: string[], evidence: object[], action: string, detectionError?: string }>}
+ */
+export async function detectAutomationChallenge(page) {
+  try {
+    const snapshot = await page.evaluate(() => {
+      const text = [document.title, document.body?.innerText]
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 20_000);
+
+      const evidence = [];
+      const selectors = [
+        '[data-sitekey]',
+        '.g-recaptcha',
+        '.h-captcha',
+        '.cf-turnstile',
+        'iframe[src*="recaptcha"]',
+        'iframe[src*="hcaptcha"]',
+        'iframe[src*="turnstile"]',
+        'iframe[src*="captcha"]',
+        'input[name*="captcha" i]',
+        '[id*="captcha" i]',
+        '[class*="captcha" i]',
+      ];
+
+      for (const selector of selectors) {
+        try {
+          const count = document.querySelectorAll(selector).length;
+          if (count > 0) evidence.push({ source: 'selector', selector, count });
+        } catch (_) {}
+      }
+
+      for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
+        const src = iframe.getAttribute('src') || '';
+        if (/captcha|recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(src)) {
+          evidence.push({ source: 'iframe', src: src.slice(0, 160) });
+        }
+      }
+
+      return { text, evidence };
+    });
+
+    const combined = `${snapshot?.text ?? ''}\n${JSON.stringify(snapshot?.evidence ?? [])}`.toLowerCase();
+    const challengeTypes = [];
+    const textEvidence = [];
+
+    const checks = [
+      { type: 'captcha', regex: /captcha|recaptcha|hcaptcha|i'?m not a robot|로봇이 아닙니다|자동입력방지|보안문자/i },
+      { type: 'turnstile', regex: /turnstile|cf-turnstile|challenges\.cloudflare/i },
+      { type: 'browser_verification', regex: /cloudflare|checking your browser|verify you are human|just a moment|사람인지 확인|보안 확인/i },
+      { type: 'automation_block', regex: /unusual traffic|automated queries|too many requests|access denied|request blocked|bot detection|automated access/i },
+    ];
+
+    for (const check of checks) {
+      const match = combined.match(check.regex);
+      if (match) {
+        challengeTypes.push(check.type);
+        textEvidence.push({ source: 'text', type: check.type, match: match[0].slice(0, 80) });
+      }
+    }
+
+    const evidence = [...(snapshot?.evidence ?? []), ...textEvidence].slice(0, 20);
+    return {
+      present: evidence.length > 0 || challengeTypes.length > 0,
+      challengeTypes: [...new Set(challengeTypes)],
+      evidence,
+      action: 'manual_verification_required',
+    };
+  } catch (err) {
+    return {
+      present: false,
+      challengeTypes: [],
+      evidence: [],
+      action: 'continue_analysis',
+      detectionError: err.message?.slice(0, 160) ?? 'unknown',
+    };
+  }
+}
+
 // ── Frame inspection (PART 2) ─────────────────────────────────────────────────
 
 /**

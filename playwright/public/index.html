@@ -322,7 +322,19 @@
     details .detail-body { padding: 10px 0 0; display: flex; flex-direction: column; gap: 10px; }
     .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .field { display: flex; flex-direction: column; gap: 4px; }
-    .field label { margin-bottom: 0; }
+    .field label { margin-bottom: 0; overflow-wrap: anywhere; }
+    .crawl-checks { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .crawl-checks label {
+      display: flex; align-items: center; gap: 8px;
+      padding: 10px 12px; background: #0f1117;
+      border: 1px solid #2d3348; border-radius: 8px;
+      color: #94a3b8; text-transform: none; letter-spacing: 0;
+      font-size: 0.8rem; font-weight: 400; cursor: pointer;
+    }
+    .crawl-checks input[type=checkbox] {
+      width: 14px; height: 14px; cursor: pointer; accent-color: #6366f1;
+      flex-shrink: 0;
+    }
 
     /* ── Crawl summary cards ───────────────────────────────────────────────────── */
     .crawl-summary {
@@ -658,13 +670,29 @@
       </div>
       <div class="field-row">
         <div class="field">
-          <label for="c-maxppages">maxParallelPages <span style="color:#334155;font-weight:400">(1–8, 기본 1)</span></label>
-          <input id="c-maxppages" type="number" placeholder="1" min="1" max="8" />
+          <label for="c-maxppages">maxParallelPages <span style="color:#334155;font-weight:400">(1–8, 기본 3)</span></label>
+          <input id="c-maxppages" type="number" placeholder="3" min="1" max="8" />
         </div>
         <div class="field">
-          <label for="c-maxptriggers">maxParallelTriggers <span style="color:#334155;font-weight:400">(1–8, 기본 4)</span></label>
-          <input id="c-maxptriggers" type="number" placeholder="4" min="1" max="8" />
+          <label for="c-maxpreflight">maxParallelPreflightChecks <span style="color:#334155;font-weight:400">(1–16, 기본 8)</span></label>
+          <input id="c-maxpreflight" type="number" placeholder="8" min="1" max="16" />
         </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="c-requestdelay">requestDelayMs <span style="color:#334155;font-weight:400">(0–60000, 기본 750)</span></label>
+          <input id="c-requestdelay" type="number" placeholder="750" min="0" max="60000" />
+        </div>
+      </div>
+      <div class="crawl-checks">
+        <label for="c-respect-robots">
+          <input id="c-respect-robots" type="checkbox" checked />
+          robots.txt 준수
+        </label>
+        <label for="c-block-resources">
+          <input id="c-block-resources" type="checkbox" />
+          이미지/폰트/미디어 차단
+        </label>
       </div>
     </div>
   </details>
@@ -1553,7 +1581,10 @@
     const maxPagesRaw     = document.getElementById('c-maxpages').value.trim();
     const maxDepthRaw     = document.getElementById('c-maxdepth').value.trim();
     const maxPPagesRaw    = document.getElementById('c-maxppages').value.trim();
-    const maxPTriggersRaw = document.getElementById('c-maxptriggers').value.trim();
+    const maxPreflightRaw = document.getElementById('c-maxpreflight').value.trim();
+    const requestDelayRaw = document.getElementById('c-requestdelay').value.trim();
+    const respectRobots   = document.getElementById('c-respect-robots').checked;
+    const blockResources  = document.getElementById('c-block-resources').checked;
 
     const body = { originalUrl };
     if (requestUrl) body.requestUrl = requestUrl;
@@ -1563,7 +1594,10 @@
     if (maxPagesRaw)     opts.maxPages            = parseInt(maxPagesRaw, 10);
     if (maxDepthRaw)     opts.maxDepth            = parseInt(maxDepthRaw, 10);
     if (maxPPagesRaw)    opts.maxParallelPages     = parseInt(maxPPagesRaw, 10);
-    if (maxPTriggersRaw) opts.maxParallelTriggers  = parseInt(maxPTriggersRaw, 10);
+    if (maxPreflightRaw) opts.maxParallelPreflightChecks = parseInt(maxPreflightRaw, 10);
+    if (requestDelayRaw) opts.requestDelayMs       = parseInt(requestDelayRaw, 10);
+    opts.respectRobotsTxt = respectRobots;
+    opts.blockResources   = blockResources;
     if (Object.keys(opts).length > 0) body.crawlOptions = opts;
 
     setCrawlState('running', '크롤 실행 중 … (시간이 걸릴 수 있습니다)');
@@ -1637,7 +1671,10 @@
     document.getElementById('c-maxpages').value     = '';
     document.getElementById('c-maxdepth').value     = '';
     document.getElementById('c-maxppages').value    = '';
-    document.getElementById('c-maxptriggers').value = '';
+    document.getElementById('c-maxpreflight').value = '';
+    document.getElementById('c-requestdelay').value = '';
+    document.getElementById('c-respect-robots').checked = true;
+    document.getElementById('c-block-resources').checked = false;
     cResultArea.style.display = 'none';
     setCrawlState('idle', '대기 중');
     cElapsed.style.display = 'none';

@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import BackgroundCanvas from '@/components/BackgroundCanvas'
 import AuthLayout from '@/components/layout/AuthLayout'
 import AppLayout from '@/components/layout/AppLayout'
+import OnboardingPage from '@/pages/OnboardingPage'
 import LoginPage from '@/pages/auth/LoginPage'
 import SignupPage from '@/pages/auth/SignupPage'
 import AccountRecoveryPage from '@/pages/auth/AccountRecoveryPage'
@@ -11,13 +12,29 @@ import QAScenarioPage from '@/pages/QAScenarioPage'
 import QAProgressPage from '@/pages/QAProgressPage'
 import QAResultPage from '@/pages/QAResultPage'
 
+const SEEN_ONBOARDING_KEY = 'autoqa.seen-onboarding'
+
+function RootRedirect() {
+  let seen = false
+  try {
+    seen = localStorage.getItem(SEEN_ONBOARDING_KEY) === '1'
+  } catch {
+    // localStorage may be disabled — fall back to login
+    seen = true
+  }
+  return <Navigate to={seen ? '/login' : '/onboarding'} replace />
+}
+
 export default function App() {
   return (
     <BrowserRouter>
       <BackgroundCanvas />
       <Routes>
-        {/* Root redirect */}
-        <Route path="/" element={<Navigate to="/login" replace />} />
+        {/* Root — first visit → onboarding, otherwise → login */}
+        <Route path="/" element={<RootRedirect />} />
+
+        {/* Onboarding (standalone, no layout wrapper) */}
+        <Route path="/onboarding" element={<OnboardingPage />} />
 
         {/* Auth routes */}
         <Route element={<AuthLayout />}>

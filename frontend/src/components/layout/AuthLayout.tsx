@@ -14,14 +14,16 @@ export default function AuthLayout() {
         <BrandLogo to="/onboarding" size={26} />
       </div>
 
-      <div className="mx-auto flex min-h-screen max-w-[1500px] items-center justify-center px-4 py-10 max-md:py-24">
+      <div className="mx-auto flex min-h-screen max-w-[1500px] items-center justify-center px-4 py-8 max-md:py-24">
         <div
           className={[
             'glass auth-card-scroll',
             'flex w-full max-w-[440px] flex-col justify-center overflow-y-auto',
-            'h-[calc(100vh-80px)] max-h-[820px] min-h-[620px]',
-            'px-10 py-12',
-            'max-md:h-auto max-md:max-h-none max-md:min-h-0 max-md:px-7 max-md:py-12',
+            /* card height + wrap padding (64px) === 100vh exactly,
+               so the page never scrolls. */
+            'h-[calc(100vh-64px)] max-h-[860px] min-h-[600px]',
+            'px-10 py-8',
+            'max-md:h-auto max-md:max-h-none max-md:min-h-0 max-md:px-7 max-md:py-10',
           ].join(' ')}
         >
           <Outlet />

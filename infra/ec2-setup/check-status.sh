@@ -144,9 +144,10 @@ check_jenkins_aws_permissions() {
 }
 
 check_app_aws_permissions() {
-  if [[ -n "${SQS_RESULT_URL-}" ]]; then
+  local result_queue_url="${SQS_RESULT_QUEUE_URL:-${SQS_RESULT_URL:-}}"
+  if [[ -n "$result_queue_url" ]]; then
     if aws sqs get-queue-attributes \
-      --queue-url "$SQS_RESULT_URL" \
+      --queue-url "$result_queue_url" \
       --attribute-names QueueArn \
       --profile autoqa-app \
       --region "$AWS_REGION" >/dev/null 2>/tmp/autoqa-check.err; then
@@ -155,7 +156,7 @@ check_app_aws_permissions() {
       fail "autoqa-app result queue 조회 실패: $(tr '\n' ' ' </tmp/autoqa-check.err)"
     fi
   else
-    warn "SQS_RESULT_URL이 없어 autoqa-app result queue 권한 확인을 건너뜁니다."
+    warn "SQS_RESULT_QUEUE_URL/SQS_RESULT_URL이 없어 autoqa-app result queue 권한 확인을 건너뜁니다."
   fi
 }
 
@@ -185,13 +186,20 @@ check_docker_compose() {
   ok "Docker daemon 접근 가능 ($docker_bin)"
 
   if [[ -f "$COMPOSE_FILE" ]]; then
-    $docker_bin compose -f "$COMPOSE_FILE" ps
+    if $docker_bin compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" config >/tmp/autoqa-check.out 2>/tmp/autoqa-check.err; then
+      ok "docker compose config 검증 성공"
+    else
+      fail "docker compose config 검증 실패: $(tr '\n' ' ' </tmp/autoqa-check.err)"
+      return
+    fi
+
+    $docker_bin compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" ps
   else
     fail "docker-compose 파일이 없습니다: $COMPOSE_FILE"
     return
   fi
 
-  if $docker_bin compose -f "$COMPOSE_FILE" ps jenkins 2>/dev/null | grep -q jenkins; then
+  if $docker_bin compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" ps jenkins 2>/dev/null | grep -q jenkins; then
     ok "Jenkins compose service 확인됨"
   else
     warn "Jenkins compose service가 실행 중이 아닐 수 있습니다."
@@ -204,21 +212,21 @@ check_jenkins_container_tools() {
     return
   fi
 
-  if ! $docker_bin compose -f "$COMPOSE_FILE" ps jenkins 2>/dev/null | grep -q jenkins; then
+  if ! $docker_bin compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" ps jenkins 2>/dev/null | grep -q jenkins; then
     warn "Jenkins 컨테이너가 없어 내부 CLI 확인을 건너뜁니다."
     return
   fi
 
   local tools=(git docker aws python3)
   for tool in "${tools[@]}"; do
-    if $docker_bin compose -f "$COMPOSE_FILE" exec -T jenkins "$tool" --version >/tmp/autoqa-check.out 2>/tmp/autoqa-check.err; then
+    if $docker_bin compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T jenkins "$tool" --version >/tmp/autoqa-check.out 2>/tmp/autoqa-check.err; then
       ok "Jenkins 컨테이너 내부 $tool 사용 가능: $(head -n 1 /tmp/autoqa-check.out)"
     else
       fail "Jenkins 컨테이너 내부 $tool 사용 불가. jenkins 이미지를 다시 빌드하세요."
     fi
   done
 
-  if $docker_bin compose -f "$COMPOSE_FILE" exec -T jenkins docker compose version >/tmp/autoqa-check.out 2>/tmp/autoqa-check.err; then
+  if $docker_bin compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T jenkins docker compose version >/tmp/autoqa-check.out 2>/tmp/autoqa-check.err; then
     ok "Jenkins 컨테이너 내부 docker compose 사용 가능: $(cat /tmp/autoqa-check.out)"
   else
     fail "Jenkins 컨테이너 내부 docker compose 사용 불가. jenkins 이미지를 다시 빌드하세요."
@@ -292,12 +300,26 @@ section ".env 필수 값"
 for name in \
   HOST_HOME \
   DB_HOST \
+  DB_USERNAME \
   DB_PASSWORD \
+  SPRING_DATA_REDIS_HOST \
   REDIS_PASSWORD \
-  SQS_ANALYZE_URL \
-  SQS_EXECUTE_URL \
-  SQS_AI_URL \
-  SQS_RESULT_URL \
+  MAIL_USERNAME \
+  MAIL_PASSWORD \
+  JWT_SECRET \
+  JWT_ACCESS_TOKEN_VALIDITY \
+  JWT_REFRESH_TOKEN_VALIDITY \
+  CORS_VALID_URL \
+  AWS_ACCESS_KEY_ID \
+  AWS_SECRET_ACCESS_KEY \
+  SQS_PAGE_ANALYSIS_QUEUE_URL \
+  SQS_SCENARIO_QUEUE_URL \
+  SQS_EXECUTE_QUEUE_URL \
+  SQS_RESULT_QUEUE_URL \
+  SQS_PAGE_ANALYSIS_RESULT_QUEUE_URL \
+  SQS_SCENARIO_RESULT_QUEUE_URL \
+  SQS_EXECUTE_RESULT_QUEUE_URL \
+  SNS_TOPIC_ARN \
   S3_ARTIFACTS_BUCKET \
   JENKINS_ADMIN_ID \
   JENKINS_ADMIN_PASSWORD; do

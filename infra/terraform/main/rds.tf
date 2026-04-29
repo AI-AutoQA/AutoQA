@@ -25,8 +25,8 @@ resource "aws_db_instance" "main" {
 
   instance_class    = var.db_instance_class
   allocated_storage = 20
-  storage_type      = "gp3"   # 실제 운영 중인 타입 (gp2→gp3 마이그레이션 완료)
-  storage_encrypted = true   # 저장 데이터 암호화 필수
+  storage_type      = "gp2" # RDS Legacy Free Tier 기준: 20GB General Purpose SSD(gp2)
+  storage_encrypted = true  # 저장 데이터 암호화 필수
 
   db_name  = var.db_name
   username = var.db_username

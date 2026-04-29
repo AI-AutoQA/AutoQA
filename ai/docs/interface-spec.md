@@ -13,7 +13,7 @@
 ## 0. 전체 흐름
 
 ```
-[Backend]                                                [AI Worker (EC2 Spot, on-demand)]
+[Backend]                                                [AI Worker (EC2 On-Demand, stop/start)]
     │                                                              │
     │  ① S3 PUT  jobs/{job_id}/summary.json                        │
     │  ② S3 PUT  jobs/{job_id}/bref.json                           │

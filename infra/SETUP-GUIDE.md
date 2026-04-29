@@ -689,7 +689,7 @@ sudo systemctl status amazon-cloudwatch-agent
 
 ## AI EC2 설정 (별도)
 
-> AI EC2(g6.xlarge Spot)는 Spot 할당량 승인 후 `terraform apply`로 생성됩니다.
+> AI EC2(g6.xlarge On-Demand)는 `terraform apply`로 생성됩니다.
 
 ### AI EC2 배포 순서
 

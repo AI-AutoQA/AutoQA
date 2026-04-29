@@ -1,5 +1,5 @@
 # ──────────────────────────────────────────────────────────────────────────
-# AI EC2 — g6.xlarge Spot Instance (NVIDIA L4 24GB VRAM)
+# AI EC2 — g6.xlarge On-Demand Instance (NVIDIA L4 24GB VRAM)
 #
 # 운영 방식: 수요 기반 (Stop/Start)
 #   - AI EC2 Running: Backend가 HTTP 직접 호출
@@ -173,7 +173,7 @@ resource "aws_ebs_volume" "ai_models" {
   tags = { Name = "${var.project}-ai-models" }
 }
 
-# ── Launch Template (Spot 설정 포함) ─────────────────────────────────────
+# ── Launch Template (On-Demand) ─────────────────────────────────────────
 resource "aws_launch_template" "ai" {
   name_prefix   = "${var.project}-ai-"
   image_id      = var.ai_ec2_ami # Deep Learning AMI (CUDA 사전 설치)
@@ -192,18 +192,9 @@ resource "aws_launch_template" "ai" {
   }
 
   metadata_options {
-    http_endpoint = "enabled"
-    http_tokens   = "required"
-  }
-
-  # Spot 요청
-  instance_market_options {
-    market_type = "spot"
-    spot_options {
-      max_price                      = var.ai_spot_max_price
-      spot_instance_type             = "persistent"
-      instance_interruption_behavior = "stop"
-    }
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
   }
 
   # 루트 볼륨 (Deep Learning AMI 스냅샷 최소 75GB 요구)
@@ -221,6 +212,7 @@ resource "aws_launch_template" "ai" {
     aws_region                  = var.aws_region
     ecr_registry                = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
     redis_host                  = var.ext_ec2_eip
+    redis_password              = var.redis_password
     sqs_ai_url                  = aws_sqs_queue.ai.url
     sqs_result_url              = aws_sqs_queue.result.url
     ai_image_url                = "${aws_ecr_repository.main["ai"].repository_url}:latest"
@@ -238,22 +230,17 @@ resource "aws_launch_template" "ai" {
     tags          = { Name = "${var.project}-ai-root" }
   }
 
-  tag_specifications {
-    resource_type = "spot-instances-request"
-    tags          = { Name = "${var.project}-ai-spot-request" }
-  }
-
   lifecycle {
     create_before_destroy = true
   }
 }
 
-# ── EC2 Instance (Spot) ───────────────────────────────────────────────────
+# ── EC2 Instance (On-Demand) ──────────────────────────────────────────────
 # 최초 Terraform apply 시 생성 후 수동으로 Stop → 이후 Lambda가 Start/Stop 관리
 resource "aws_instance" "ai" {
   launch_template {
     id      = aws_launch_template.ai.id
-    version = "$Latest"
+    version = aws_launch_template.ai.latest_version
   }
 
   # subnet은 Launch Template network_interfaces에서 지정
@@ -265,10 +252,9 @@ resource "aws_instance" "ai" {
 
   lifecycle {
     # Terraform이 인스턴스 상태를 강제 변경하지 않도록
-    # persistent Spot 인스턴스는 terminate 시 Spot Request가 open 상태로 돌아가
-    # 새 인스턴스를 재생성하므로, 일반 apply/destroy에서 보호한다.
-    ignore_changes  = [user_data, launch_template, ami]
-    prevent_destroy = true
+    # 운영 중에는 SQS Starter Lambda와 autostop.sh가 Start/Stop 상태를 관리한다.
+    # user-data 변경은 null_resource.ai_setup이 SSM으로 반영하므로 인스턴스 교체를 막는다.
+    ignore_changes = [user_data, ami, launch_template[0].version]
   }
 }
 
@@ -305,7 +291,7 @@ def handler(event, context):
         ec2.start_instances(InstanceIds=[instance_id])
         print(f"AI EC2 {instance_id} Start 요청 완료")
     elif state in ('terminated', 'shutting-down'):
-        print(f"[WARN] AI EC2 {instance_id} 상태={state}. Spot 중단으로 인스턴스가 소실된 것으로 보입니다. terraform apply로 재생성 필요.")
+        print(f"[WARN] AI EC2 {instance_id} 상태={state}. terraform apply로 인스턴스 재생성이 필요합니다.")
     else:
         print(f"AI EC2 {instance_id} 현재 상태: {state} — Start 불필요")
 
@@ -418,6 +404,7 @@ locals {
       aws_region                  = var.aws_region
       ecr_registry                = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
       redis_host                  = var.ext_ec2_eip
+      redis_password              = var.redis_password
       sqs_ai_url                  = aws_sqs_queue.ai.url
       sqs_result_url              = aws_sqs_queue.result.url
       ai_image_url                = "${aws_ecr_repository.main["ai"].repository_url}:latest"

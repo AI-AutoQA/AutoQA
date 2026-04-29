@@ -19,6 +19,7 @@ exec > /var/log/ai-startup.log 2>&1
 AWS_REGION="${aws_region}"
 ECR_REGISTRY="${ecr_registry}"
 REDIS_HOST="${redis_host}"
+REDIS_PASSWORD="${redis_password}"
 SQS_AI_URL="${sqs_ai_url}"
 SQS_RESULT_URL="${sqs_result_url}"
 AI_IMAGE_URL="${ai_image_url}"
@@ -150,8 +151,11 @@ BASE_MODEL_PATH=/models/base/gemma4
 LORA_PATH=/app/models/lora
 REDIS_HOST=$REDIS_HOST
 REDIS_PORT=6379
+REDIS_PASSWORD=$REDIS_PASSWORD
 SQS_AI_URL=$SQS_AI_URL
 SQS_RESULT_URL=$SQS_RESULT_URL
+SQS_WORK_QUEUE_URL=$SQS_AI_URL
+SQS_RESULT_QUEUE_URL=$SQS_RESULT_URL
 AI_IMAGE_URL=$AI_IMAGE_URL
 DEVICE_MAP=auto
 MAX_NEW_TOKENS=2048
@@ -161,6 +165,7 @@ cat > "$APP_DIR/docker-compose.yml" <<EOF
 services:
   ai-server:
     image: $AI_IMAGE_URL
+    profiles: ["api"]
     restart: unless-stopped
     runtime: nvidia
     environment:
@@ -169,8 +174,11 @@ services:
       - LORA_PATH=/app/models/lora
       - REDIS_HOST=$REDIS_HOST
       - REDIS_PORT=6379
+      - REDIS_PASSWORD=$REDIS_PASSWORD
       - SQS_AI_URL=$SQS_AI_URL
       - SQS_RESULT_URL=$SQS_RESULT_URL
+      - SQS_WORK_QUEUE_URL=$SQS_AI_URL
+      - SQS_RESULT_QUEUE_URL=$SQS_RESULT_URL
       - DEVICE_MAP=auto
       - MAX_NEW_TOKENS=2048
     volumes:
@@ -187,7 +195,7 @@ services:
 
   ai-worker:
     image: $AI_IMAGE_URL
-    restart: unless-stopped
+    restart: on-failure
     runtime: nvidia
     command: ["python", "-m", "app.worker"]
     environment:
@@ -196,14 +204,15 @@ services:
       - LORA_PATH=/app/models/lora
       - REDIS_HOST=$REDIS_HOST
       - REDIS_PORT=6379
+      - REDIS_PASSWORD=$REDIS_PASSWORD
       - SQS_AI_URL=$SQS_AI_URL
       - SQS_RESULT_URL=$SQS_RESULT_URL
+      - SQS_WORK_QUEUE_URL=$SQS_AI_URL
+      - SQS_RESULT_QUEUE_URL=$SQS_RESULT_URL
       - DEVICE_MAP=auto
       - MAX_NEW_TOKENS=2048
     volumes:
       - /app/models/base:/models/base:ro
-    depends_on:
-      - ai-server
     deploy:
       resources:
         reservations:
@@ -245,7 +254,7 @@ while true; do
     last_active=$(date +%s)
     echo "[autostop] 활성 상태 (CPU: $cpu%) — 타이머 리셋"
   else
-    idle_time=$(( $$(date +%s) - last_active ))
+    idle_time=$(( $(date +%s) - last_active ))
     echo "[autostop] idle $idle_time 초 (임계값: $IDLE_THRESHOLD 초)"
 
     if [ "$idle_time" -ge "$IDLE_THRESHOLD" ]; then

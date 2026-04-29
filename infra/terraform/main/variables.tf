@@ -104,7 +104,7 @@ variable "alert_email" {
   default     = ""
 }
 
-# ── AI EC2 (g6.xlarge Spot, NVIDIA L4 24GB) ──────────────────────────────────
+# ── AI EC2 (g6.xlarge On-Demand, NVIDIA L4 24GB) ─────────────────────────────
 variable "ai_ec2_ami" {
   description = <<-EOT
     AI EC2에 사용할 Deep Learning AMI ID (CUDA 사전 설치).
@@ -118,14 +118,4 @@ variable "ai_ec2_ami" {
   EOT
   type        = string
   # 기본값 없음 — terraform.tfvars 에 반드시 설정 필요
-}
-
-variable "ai_spot_max_price" {
-  description = <<-EOT
-    g6.xlarge Spot 최대 입찰 가격 ($/hr).
-    On-demand: ~$0.8048, Spot 평균: ~$0.35
-    On-demand 가격으로 설정 시 거의 강제 종료되지 않음.
-  EOT
-  type        = string
-  default     = "0.8048"
 }

@@ -47,10 +47,15 @@ load_env() {
     sed -i 's/\r$//' "$ENV_FILE"
   fi
 
-  set -a
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  set +a
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ -z "$line" || "${line:0:1}" == "#" || "$line" != *=* ]] && continue
+    local key="${line%%=*}"
+    local value="${line#*=}"
+    if [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      export "$key=$value"
+    fi
+  done < "$ENV_FILE"
   AWS_REGION="${AWS_REGION//$'\r'/}"
   ok ".env 파일 로드: $ENV_FILE"
 }
@@ -302,6 +307,7 @@ for name in \
   DB_HOST \
   DB_USERNAME \
   DB_PASSWORD \
+  SPRING_JPA_HIBERNATE_DDL_AUTO \
   SPRING_DATA_REDIS_HOST \
   REDIS_PASSWORD \
   MAIL_USERNAME \

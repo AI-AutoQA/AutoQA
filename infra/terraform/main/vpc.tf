@@ -4,7 +4,7 @@
 # 구조:
 #   Public  Subnet (2AZ) ← NAT Gateway, 인터넷 진입점
 #   Private Subnet (2AZ) ← ECS Playwright Worker (인터넷 직접 노애 없음)
-#   DB      Subnet (2AZ) ← RDS (인터넷 단절)
+#   DB      Subnet (2AZ) ← RDS public endpoint, SG에서 외부 EC2 EIP만 허용
 # ──────────────────────────────────────────────────────────────────────────
 
 locals {
@@ -15,8 +15,8 @@ locals {
 # ── VPC ───────────────────────────────────────────────────────────────────
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
-  enable_dns_support   = true   # EC2 내부에서 도메인 이름으로 통신
-  enable_dns_hostnames = true   # RDS 엔드포인트 등 DNS 이름 사용
+  enable_dns_support   = true # EC2 내부에서 도메인 이름으로 통신
+  enable_dns_hostnames = true # RDS 엔드포인트 등 DNS 이름 사용
 
   tags = { Name = "${var.project}-vpc" }
 }
@@ -114,10 +114,17 @@ resource "aws_route_table_association" "private" {
   route_table_id = aws_route_table.private.id
 }
 
-# DB: 인터넷 없음 (VPC 내부 통신만)
+# DB: RDS public endpoint용 IGW 경로.
+# 실제 접근 허용 범위는 aws_security_group.rds의 ext_ec2_eip/32로 제한한다.
 resource "aws_route_table" "db" {
   vpc_id = aws_vpc.main.id
-  tags   = { Name = "${var.project}-rt-db" }
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.main.id
+  }
+
+  tags = { Name = "${var.project}-rt-db" }
 }
 
 resource "aws_route_table_association" "db" {

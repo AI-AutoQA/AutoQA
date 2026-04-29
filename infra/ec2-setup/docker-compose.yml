@@ -21,6 +21,7 @@ services:
       - "127.0.0.1:8080:8080"   # Nginx만 접근, 외부 직접 노출 금지
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: ${SPRING_JPA_HIBERNATE_DDL_AUTO:-update}
 
       # Spring datasource (application-prod.yml)
       SPRING_DATASOURCE_URL: "jdbc:postgresql://${DB_HOST}:${DB_PORT:-5432}/${DB_NAME:-autoqa}"
@@ -81,7 +82,7 @@ services:
       # aws configure 프로파일 공유 (~/.aws)
       - ${HOST_HOME}/.aws:/root/.aws:ro
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "wget -qSO- http://localhost:8080/actuator/health 2>&1 >/dev/null | grep -Eq 'HTTP/[0-9.]+ (200|401|403)'"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -114,8 +115,8 @@ services:
   redis:
     image: redis:7.2-alpine
     restart: unless-stopped
-    # 외부에서는 NAT EIP에서만 접근 허용 (UFW로 제어)
-    # Backend는 localhost, ECS Worker는 EC2 공인 IP로 접속
+    # Backend/Redis Commander access Redis through the Compose network.
+    # ECS/AI workers access this Redis through the EC2 host port restricted by UFW.
     ports:
       - "0.0.0.0:6379:6379"
     command: >

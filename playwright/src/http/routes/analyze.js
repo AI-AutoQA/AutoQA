@@ -32,6 +32,7 @@
 import { Router } from 'express';
 import { runAnalysis }  from '../../core/qa-analysis/runAnalysis.js';
 import { generateJobId } from '../../core/qa-analysis/utils.js';
+import { buildLocalArtifactIndex } from './artifacts.js';
 
 const router = Router();
 
@@ -97,6 +98,7 @@ router.post('/analyze', async (req, res) => {
       stopped_out_of_scope:          'stopped',
       stopped_redirect_out_of_scope: 'stopped',
     }[result.currentPageStatus] ?? 'done';
+    const artifacts = await tryBuildLocalArtifactIndex(jobId);
 
     return res.json({
       jobId,
@@ -108,6 +110,7 @@ router.post('/analyze', async (req, res) => {
       currentPageStatus: result.currentPageStatus,
       reason:            result.reason ?? null,
       outputPath:        result.outputPath,
+      artifacts,
       summary:           result.summary,
     });
   } catch (err) {
@@ -115,6 +118,15 @@ router.post('/analyze', async (req, res) => {
     return res.status(500).json({ error: err.message, jobId });
   }
 });
+
+async function tryBuildLocalArtifactIndex(jobId) {
+  try {
+    return await buildLocalArtifactIndex(jobId);
+  } catch (error) {
+    console.warn(`[analyze] local artifact index unavailable for ${jobId}: ${error.message}`);
+    return null;
+  }
+}
 
 export default router;
 

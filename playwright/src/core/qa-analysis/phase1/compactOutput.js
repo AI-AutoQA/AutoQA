@@ -138,7 +138,7 @@ function buildLocators(node) {
 // ── Purpose / interactionModel classification ────────────────────────────────
 //
 // Exploration-time, NON-INTERACTIVE classification of each kept node.
-// Drives the new `actionCandidates` model in scenario-brief.json so that the
+// Drives the new `actionCandidates` model in analysis-summary.json so that the
 // QA scenario generator (and later the QA executor) knows:
 //   - what each visible element is FOR (purpose)
 //   - whether it requires post-click verification later (interactionModel)
@@ -339,6 +339,10 @@ function toCompactElement(node, pageHost) {
     interactionModel,
     locators:         buildLocators(node),
     bbox:             node.bbox ?? null,
+    x:                node.bbox?.x ?? null,
+    y:                node.bbox?.y ?? null,
+    width:            node.bbox?.width ?? null,
+    height:           node.bbox?.height ?? null,
   };
   if (purpose)        el.purpose = purpose;
   if (safeText)       el.text    = safeText.slice(0, 120);
@@ -347,6 +351,37 @@ function toCompactElement(node, pageHost) {
   if (node.role)      el.role    = node.role;
   if (node.group)     el.group   = node.group;
   return el;
+}
+
+function toCompactNode(node, pageHost) {
+  const cat      = node.functionalCategory ?? 'unknown';
+  const safeText = (node.text ?? '').trim();
+  const { purpose, interactionModel } = classifyPurpose(node, pageHost);
+  const compact = {
+    id:               node.nodeId,
+    category:         cat,
+    tag:              node.tagName,
+    role:             node.role ?? null,
+    selectorHint:     node.selectorHint ?? null,
+    group:            node.group ?? null,
+    qaRelevant:       isQaRelevant(node),
+    actionType:       ACTION_TYPE[cat] ?? 'click',
+    importance:       getImportance(cat),
+    interactionModel,
+    locators:         buildLocators(node),
+    bbox:             node.bbox ?? null,
+    x:                node.bbox?.x ?? null,
+    y:                node.bbox?.y ?? null,
+    width:            node.bbox?.width ?? null,
+    height:           node.bbox?.height ?? null,
+  };
+  if (purpose)        compact.purpose = purpose;
+  if (safeText)       compact.text    = safeText.slice(0, 160);
+  if (node.href)      compact.href    = node.href;
+  if (node.type)      compact.type    = node.type;
+  if (node.label)     compact.label   = node.label;
+  if (node.placeholder) compact.placeholder = node.placeholder;
+  return compact;
 }
 
 // ── Region grouping ──────────────────────────────────────────────────────────
@@ -653,6 +688,7 @@ export function buildCompactReport({
   const pageHost        = inputIdentity?.hostname ?? null;
   const keptNodes       = allNodes.filter(isQaRelevant);
   const droppedCount    = allNodes.length - keptNodes.length;
+  const compactNodes    = allNodes.map((n) => toCompactNode(n, pageHost));
   const compactElements = keptNodes.map((n) => toCompactElement(n, pageHost));
   const compactRegions  = buildRegions(allNodes);
   const compactTriggers = buildCompactTriggerResults(triggerResults);
@@ -707,6 +743,9 @@ export function buildCompactReport({
 
     // ── Meaningful layout regions (grouped) ──────────────────────────────────
     regions: compactRegions,
+
+    // ── All extracted DOM nodes with coordinates for debugging / visual mapping ─
+    nodes: compactNodes,
 
     // ── QA-relevant interactive elements ─────────────────────────────────────
     elements: compactElements,
@@ -1051,13 +1090,13 @@ function toAssertionTarget(el) {
 }
 
 /**
- * Build a minimal scenario-brief.json suitable for direct AI consumption.
+ * Build a minimal analysis-summary.json suitable for direct AI consumption.
  * Pure function over an already-built compact report.
  *
  * @param {object} compactReport — output of buildCompactReport
  * @returns {object} brief
  */
-export function buildScenarioBrief(compactReport) {
+export function buildAnalysisSummary(compactReport) {
   const elements = Array.isArray(compactReport.elements) ? compactReport.elements : [];
 
   // ── Legacy `elements` field (kept for backward compatibility) ───────────

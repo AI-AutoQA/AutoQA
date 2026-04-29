@@ -1,7 +1,9 @@
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+
+import { buildSiteAnalysisSummary } from '../core/qa-analysis/crawl/siteAnalysisSummary.js';
 
 const AWS_REGION = process.env.AWS_REGION || 'ap-northeast-2';
 const AWS_ENDPOINT = process.env.AWS_ENDPOINT_URL;
@@ -75,25 +77,115 @@ export async function fetchJsonArtifact(s3Url) {
 export async function uploadPageAnalysisArtifacts({ jobId, outputPath, finalReport }) {
   const analysisPath = path.join(outputPath, 'final-report.json');
   const summaryPath = path.join(outputPath, 'site-summary.json');
-  const briefPath = path.join(outputPath, 'scenario-brief.json');
+  const analysisSummaryPath = path.join(outputPath, 'analysis-summary.json');
 
-  await ensureJsonFile(summaryPath, buildFallbackSummary(finalReport));
-  await ensureJsonFile(briefPath, await buildAggregateBrief({ jobId, outputPath, finalReport }));
+  const effectiveFinalReport = finalReport ?? JSON.parse(await readFile(analysisPath, 'utf8'));
+
+  await ensureJsonFile(summaryPath, buildFallbackSummary(effectiveFinalReport));
+  await ensureJsonFile(analysisSummaryPath, await buildSiteAnalysisSummary({ jobId, outputPath, finalReport: effectiveFinalReport }));
 
   const bucket = resolveBucket();
   const prefix = buildArtifactPrefix(jobId, 'analysis');
+  const pageImageArtifacts = await uploadPageAnnotatedScreenshots({
+    jobId,
+    outputPath,
+    finalReport: effectiveFinalReport,
+    prefix,
+  });
+  const reportForS3 = attachPageImageArtifacts(effectiveFinalReport, pageImageArtifacts);
 
-  const [briefS3Url, summaryS3Url, analysisS3Url] = await Promise.all([
-    uploadFileArtifact({ jobId, stage: 'analysis', fileName: 'scenario-brief.json', filePath: briefPath }),
+  const [analysisSummaryS3Url, summaryS3Url, analysisS3Url] = await Promise.all([
+    uploadFileArtifact({ jobId, stage: 'analysis', fileName: 'analysis-summary.json', filePath: analysisSummaryPath }),
     uploadFileArtifact({ jobId, stage: 'analysis', fileName: 'site-summary.json', filePath: summaryPath }),
-    uploadFileArtifact({ jobId, stage: 'analysis', fileName: 'final-report.json', filePath: analysisPath }),
+    uploadJsonArtifact({ jobId, stage: 'analysis', fileName: 'final-report.json', payload: reportForS3 }),
   ]);
 
   return {
-    briefS3Url,
+    analysisSummaryS3Url,
+    briefS3Url: analysisSummaryS3Url,
     summaryS3Url,
     analysisS3Url,
+    pageImageArtifacts,
     artifactPrefix: buildS3Url(bucket, prefix),
+  };
+}
+
+async function uploadPageAnnotatedScreenshots({ jobId, outputPath, finalReport, prefix }) {
+  const pages = collectPageArtifacts(finalReport);
+  const uploaded = [];
+
+  for (const page of pages) {
+    const artifactSafeName = page.artifactSafeName;
+    if (!artifactSafeName) continue;
+
+    const imagePath = path.join(outputPath, 'pages', artifactSafeName, 'baseline-annotated.png');
+    try {
+      const s3Url = await uploadFileArtifact({
+        jobId,
+        stage: 'analysis',
+        fileName: 'baseline-annotated.png',
+        filePath: imagePath,
+        key: `${prefix}/pages/${safeKeySegment(artifactSafeName)}/baseline-annotated.png`,
+        contentType: 'image/png',
+      });
+      uploaded.push({
+        pageIndex: page.pageIndex ?? null,
+        pageUrl: page.url ?? null,
+        title: page.title ?? null,
+        artifactSafeName,
+        localPath: `pages/${artifactSafeName}/baseline-annotated.png`,
+        s3Url,
+      });
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        console.warn(`[S3] baseline-annotated.png 없음, 업로드 건너뜀 (${artifactSafeName})`);
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  return uploaded;
+}
+
+function collectPageArtifacts(finalReport) {
+  const byName = new Map();
+  for (const page of finalReport?.pageReports ?? []) {
+    if (!page?.artifactSafeName) continue;
+    byName.set(page.artifactSafeName, {
+      artifactSafeName: page.artifactSafeName,
+      pageIndex: page.pageIndex,
+      url: page.url,
+      title: page.title,
+    });
+  }
+  for (const page of finalReport?.pages ?? []) {
+    if (!page?.artifactSafeName || byName.has(page.artifactSafeName)) continue;
+    byName.set(page.artifactSafeName, {
+      artifactSafeName: page.artifactSafeName,
+      pageIndex: page.pageIndex,
+      url: page.url,
+      title: page.title,
+    });
+  }
+  return [...byName.values()];
+}
+
+function attachPageImageArtifacts(finalReport, pageImageArtifacts) {
+  if (!pageImageArtifacts.length) return finalReport;
+
+  const imageByName = new Map(pageImageArtifacts.map((artifact) => [artifact.artifactSafeName, artifact]));
+  return {
+    ...finalReport,
+    pageImageArtifacts,
+    pageReports: (finalReport?.pageReports ?? []).map((page) => ({
+      ...page,
+      baselineAnnotatedS3Url: imageByName.get(page.artifactSafeName)?.s3Url ?? page.baselineAnnotatedS3Url ?? null,
+    })),
+    pages: (finalReport?.pages ?? []).map((page) => ({
+      ...page,
+      baselineAnnotatedS3Url: imageByName.get(page.artifactSafeName)?.s3Url ?? page.baselineAnnotatedS3Url ?? null,
+    })),
   };
 }
 
@@ -138,55 +230,6 @@ async function ensureJsonFile(filePath, fallbackPayload) {
     await mkdir(path.dirname(filePath), { recursive: true });
     await writeFile(filePath, JSON.stringify(fallbackPayload, null, 2), 'utf8');
   }
-}
-
-async function buildAggregateBrief({ jobId, outputPath, finalReport }) {
-  const pagesDir = path.join(outputPath, 'pages');
-  const briefs = [];
-  const pageIndex = new Map((finalReport?.pages ?? []).map((page) => [page.artifactSafeName, page]));
-
-  try {
-    const entries = await readdir(pagesDir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-
-      const briefPath = path.join(pagesDir, entry.name, 'scenario-brief.json');
-      try {
-        const brief = JSON.parse(await readFile(briefPath, 'utf8'));
-        briefs.push({
-          artifactSafeName: entry.name,
-          url: pageIndex.get(entry.name)?.url ?? brief?.page?.url ?? null,
-          normalizedPath: brief?.page?.normalizedPath ?? null,
-          title: brief?.page?.title ?? null,
-          actionCandidates: brief?.actionCandidates ?? [],
-          assertionHints: brief?.assertionHints ?? [],
-          recommendedTestTypes: brief?.recommendedTestTypes ?? [],
-          sourceBrief: `pages/${entry.name}/scenario-brief.json`,
-        });
-      } catch {
-        // Some pages can be intentionally skipped or degraded and may not have a brief.
-      }
-    }
-  } catch {
-    // Fallback remains useful even when no page-level briefs were generated.
-  }
-
-  return {
-    schemaVersion: '1.0',
-    artifactType: 'site-scenario-brief',
-    producer: 'playwright-worker',
-    jobId: String(jobId),
-    generatedAt: new Date().toISOString(),
-    site: {
-      rootUrl: finalReport?.rootUrl ?? finalReport?.originalUrl ?? null,
-      rootHost: finalReport?.rootHost ?? null,
-      crawlSummary: finalReport?.crawlSummary ?? null,
-      graphStats: finalReport?.graphStats ?? null,
-      siteSummary: finalReport?.siteSummary ?? null,
-    },
-    pageBriefCount: briefs.length,
-    pageBriefs: briefs,
-  };
 }
 
 function buildFallbackSummary(finalReport) {

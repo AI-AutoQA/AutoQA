@@ -31,7 +31,7 @@ import { installNavigationDefense,
 import { computePhase1Quality,
          buildHumanReadableNotes,
          selectAnnotationNodes }                         from './phase1/analysisQuality.js';
-import { buildCompactReport, buildScenarioBrief }                            from './phase1/compactOutput.js';
+import { buildAnalysisSummary, buildCompactReport }                          from './phase1/compactOutput.js';
 
 import { annotateScreenshot }                            from './annotate.js';
 import { classifyNodes, buildLegend }                    from './functionalClassifier.js';
@@ -108,7 +108,7 @@ const CONFIG = {
  * @param {{ jobId: string, originalUrl: string, requestUrl: string }} params
  *   originalUrl — defines the root exploration scope (rootHost)
  *   requestUrl  — the specific page being analyzed in this execution
- * @returns {Promise<{ outputPath: string, currentPageStatus: string, summary: object }>}
+ * @returns {Promise<{ outputPath: string, currentPageStatus: string, finalReport?: object, summary: object }>}
  */
 export async function runAnalysis({
   jobId,
@@ -1552,15 +1552,15 @@ export async function runAnalysis({
 
     await writeJson(path.join(outDir, 'final-report.json'), reportToWrite);
 
-    // ── M2: AI scenario-brief 산출물 분리 ────────────────────────────────
-    // compact final-report 보다 한 단계 더 줄인 brief 를 별도 파일로 작성한다.
-    // AI 시나리오 생성기는 final-report 전체 대신 이 brief 만 읽도록 권장.
+    // ── M2: AI analysis-summary 산출물 분리 ─────────────────────────────
+    // compact final-report 보다 한 단계 더 줄인 summary 를 별도 파일로 작성한다.
+    // AI 시나리오 생성기는 final-report 전체 대신 이 summary 만 읽도록 권장.
     if (CONFIG.OUTPUT_MODE === 'compact') {
       try {
-        const brief = buildScenarioBrief(reportToWrite);
-        await writeJson(path.join(outDir, 'scenario-brief.json'), brief);
+        const analysisSummary = buildAnalysisSummary(reportToWrite);
+        await writeJson(path.join(outDir, 'analysis-summary.json'), analysisSummary);
       } catch (e) {
-        console.warn(`[runAnalysis] scenario-brief 생성 실패: ${e.message}`);
+        console.warn(`[runAnalysis] analysis-summary 생성 실패: ${e.message}`);
       }
     }
 
@@ -1568,6 +1568,7 @@ export async function runAnalysis({
 
     return {
       outputPath:        outDir,
+      finalReport:       reportToWrite,
       currentPageStatus,   // analyzed_new_page | context_destroyed_mid_analysis | auth_succeeded_but_post_auth_unstable
       originalUrl,
       requestUrl,

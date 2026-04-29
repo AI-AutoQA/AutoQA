@@ -87,8 +87,24 @@ export async function resolveAnalysisRef(page, nodeId, analysisElementMap) {
  */
 export function buildAnalysisElementMap(finalReport) {
   const map = {};
+  const aliases = new Map();
+
   for (const el of (finalReport?.elements ?? [])) {
-    if (el.id) map[el.id] = el;
+    const primaryId = el.qualifiedId ?? el.id ?? el.nodeId ?? null;
+    if (primaryId) map[primaryId] = el;
+
+    for (const alias of [el.id, el.nodeId, el.sourceNodeId]) {
+      if (!alias || alias === primaryId) continue;
+      if (!aliases.has(alias)) aliases.set(alias, []);
+      aliases.get(alias).push(el);
+    }
   }
+
+  for (const [alias, matches] of aliases.entries()) {
+    if (matches.length === 1 && !map[alias]) {
+      map[alias] = matches[0];
+    }
+  }
+
   return map;
 }

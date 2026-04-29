@@ -47,6 +47,7 @@
 import { Router } from 'express';
 import { runCrawl }      from '../../core/qa-analysis/crawl/crawlRunner.js';
 import { generateJobId } from '../../core/qa-analysis/utils.js';
+import { buildLocalArtifactIndex } from './artifacts.js';
 
 const router = Router();
 
@@ -205,11 +206,13 @@ router.post('/crawl', async (req, res) => {
       preAuthRequired, preAuthAttempted, preAuthSucceeded, preAuthFailed,
       preAuthReason, authenticatedSessionEstablished, crawlStartedAfterAuth,
     } = crawlResult.finalReport;
+    const artifacts = await tryBuildLocalArtifactIndex(jobId);
 
     return res.json({
       jobId,
       status:             'done',
       outputPath:         crawlResult.outputPath,
+      artifacts,
       stopReason:         crawlResult.finalReport.stopReason,
       crawlSummary,
       pageCount:          pages.length,
@@ -231,5 +234,14 @@ router.post('/crawl', async (req, res) => {
     return res.status(500).json({ error: err.message, jobId });
   }
 });
+
+async function tryBuildLocalArtifactIndex(jobId) {
+  try {
+    return await buildLocalArtifactIndex(jobId);
+  } catch (error) {
+    console.warn(`[crawl-route] local artifact index unavailable for ${jobId}: ${error.message}`);
+    return null;
+  }
+}
 
 export default router;

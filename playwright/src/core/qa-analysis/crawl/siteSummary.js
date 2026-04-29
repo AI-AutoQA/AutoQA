@@ -2,7 +2,7 @@
  * core/qa-analysis/crawl/siteSummary.js
  *
  * Build a compact, site-level QA scenario-planning summary from the per-page
- * scenario-brief.json artifacts produced by Phase 1.
+ * analysis-summary.json artifacts produced by Phase 1.
  *
  * VERSION 1.1 — refined for AI scenario-generation handoff.
  *
@@ -373,13 +373,32 @@ async function listBriefs(jobDir) {
   await Promise.all(entries
     .filter((e) => e.isDirectory())
     .map(async (e) => {
-      const briefPath = path.join(pagesDir, e.name, 'scenario-brief.json');
+      const briefPath = await findPageAnalysisSummaryPath(pagesDir, e.name);
+      if (!briefPath) return;
       try {
         const raw = await fsp.readFile(briefPath, 'utf8');
         briefs.push({ slug: e.name, brief: JSON.parse(raw) });
       } catch { /* not all pages will have a brief */ }
     }));
   return briefs;
+}
+
+async function findPageAnalysisSummaryPath(pagesDir, artifactSafeName) {
+  const preferred = path.join(pagesDir, artifactSafeName, 'analysis-summary.json');
+  try {
+    await fsp.access(preferred);
+    return preferred;
+  } catch {
+    // Backward compatibility for old local outputs.
+  }
+
+  const legacy = path.join(pagesDir, artifactSafeName, 'scenario-brief.json');
+  try {
+    await fsp.access(legacy);
+    return legacy;
+  } catch {
+    return null;
+  }
 }
 
 function pickSiteName(briefs) {

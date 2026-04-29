@@ -12,9 +12,10 @@ pipeline {
     agent any
 
     environment {
-        IMAGE_NAME   = 'autoqa/frontend'
-        IMAGE_TAG    = "${BUILD_NUMBER}"
-        COMPOSE_FILE = '/opt/autoqa/docker-compose.yml'
+        IMAGE_NAME       = 'autoqa/frontend'
+        IMAGE_TAG        = "${BUILD_NUMBER}"
+        COMPOSE_FILE     = '/opt/autoqa/docker-compose.yml'
+        COMPOSE_ENV_FILE = '/opt/autoqa/.env'
     }
 
     stages {
@@ -61,7 +62,10 @@ pipeline {
         stage('배포') {
             steps {
                 sh """
-                    docker compose -f ${COMPOSE_FILE} up -d --no-deps --force-recreate frontend
+                    docker compose \
+                        --env-file ${COMPOSE_ENV_FILE} \
+                        -f ${COMPOSE_FILE} \
+                        up -d --no-deps --force-recreate frontend
                 """
             }
         }

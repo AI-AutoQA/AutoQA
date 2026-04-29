@@ -20,42 +20,68 @@ services:
     ports:
       - "127.0.0.1:8080:8080"   # Nginx만 접근, 외부 직접 노출 금지
     environment:
-      SPRING_PROFILES_ACTIVE: prod
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
 
-      # DB
+      # Spring datasource (application-prod.yml)
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://${DB_HOST}:${DB_PORT:-5432}/${DB_NAME:-autoqa}"
+      SPRING_DATASOURCE_USERNAME: ${DB_USERNAME}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+
+      # Legacy DB aliases kept for older scripts/debugging
       DB_HOST: ${DB_HOST}
-      DB_PORT: 5432
+      DB_PORT: ${DB_PORT:-5432}
       DB_NAME: ${DB_NAME:-autoqa}
       DB_USERNAME: ${DB_USERNAME}
       DB_PASSWORD: ${DB_PASSWORD}
 
-      # Redis (EC2 Docker Redis - localhost)
-      REDIS_HOST: "127.0.0.1"
-      REDIS_PORT: 6379
+      # Redis (Compose service name)
+      SPRING_DATA_REDIS_HOST: ${SPRING_DATA_REDIS_HOST:-redis}
+      SPRING_DATA_REDIS_PORT: ${REDIS_PORT:-6379}
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_HOST: ${SPRING_DATA_REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       REDIS_TLS: "false"
 
-      # SQS
+      # Mail / JWT / CORS
+      MAIL_USERNAME: ${MAIL_USERNAME}
+      MAIL_PASSWORD: ${MAIL_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_ACCESS_TOKEN_VALIDITY: ${JWT_ACCESS_TOKEN_VALIDITY:-600000}
+      JWT_REFRESH_TOKEN_VALIDITY: ${JWT_REFRESH_TOKEN_VALIDITY:-1209600000}
+      CORS_VALID_URL: ${CORS_VALID_URL}
+
+      # AWS / SQS / SNS (application-prod.yml)
       AWS_REGION: ${AWS_REGION:-ap-northeast-2}
-      SQS_ANALYZE_URL: ${SQS_ANALYZE_URL}
-      SQS_EXECUTE_URL: ${SQS_EXECUTE_URL}
-      SQS_AI_URL: ${SQS_AI_URL}
-      SQS_RESULT_URL: ${SQS_RESULT_URL}
-      SQS_ANALYZE_QUEUE_URL: ${SQS_ANALYZE_URL}
-      SQS_EXECUTE_QUEUE_URL: ${SQS_EXECUTE_URL}
-      SQS_AI_QUEUE_URL: ${SQS_AI_URL}
-      SQS_RESULT_QUEUE_URL: ${SQS_RESULT_URL}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_PROFILE: ${AWS_PROFILE:-autoqa-app}
+
+      SQS_PAGE_ANALYSIS_QUEUE_URL: ${SQS_PAGE_ANALYSIS_QUEUE_URL:-${SQS_ANALYZE_URL}}
+      SQS_PAGE_ANALYSIS_RESULT_QUEUE_URL: ${SQS_PAGE_ANALYSIS_RESULT_QUEUE_URL:-${SQS_RESULT_QUEUE_URL:-${SQS_RESULT_URL}}}
+      SQS_SCENARIO_QUEUE_URL: ${SQS_SCENARIO_QUEUE_URL:-${SQS_AI_URL}}
+      SQS_SCENARIO_RESULT_QUEUE_URL: ${SQS_SCENARIO_RESULT_QUEUE_URL:-${SQS_RESULT_QUEUE_URL:-${SQS_RESULT_URL}}}
+      SQS_EXECUTE_QUEUE_URL: ${SQS_EXECUTE_QUEUE_URL:-${SQS_EXECUTE_URL}}
+      SQS_EXECUTE_RESULT_QUEUE_URL: ${SQS_EXECUTE_RESULT_QUEUE_URL:-${SQS_RESULT_QUEUE_URL:-${SQS_RESULT_URL}}}
+      SNS_TOPIC_ARN: ${SNS_TOPIC_ARN}
+
+      # Backward-compatible queue aliases
+      SQS_ANALYZE_URL: ${SQS_PAGE_ANALYSIS_QUEUE_URL:-${SQS_ANALYZE_URL}}
+      SQS_EXECUTE_URL: ${SQS_EXECUTE_QUEUE_URL:-${SQS_EXECUTE_URL}}
+      SQS_AI_URL: ${SQS_SCENARIO_QUEUE_URL:-${SQS_AI_URL}}
+      SQS_RESULT_URL: ${SQS_RESULT_QUEUE_URL:-${SQS_RESULT_URL}}
+      SQS_ANALYZE_QUEUE_URL: ${SQS_PAGE_ANALYSIS_QUEUE_URL:-${SQS_ANALYZE_URL}}
+      SQS_AI_QUEUE_URL: ${SQS_SCENARIO_QUEUE_URL:-${SQS_AI_URL}}
+      SQS_RESULT_QUEUE_URL: ${SQS_RESULT_QUEUE_URL:-${SQS_RESULT_URL}}
 
       # S3
       S3_BUCKET: ${S3_ARTIFACTS_BUCKET}
-
-      AWS_PROFILE: autoqa-app
 
     volumes:
       # aws configure 프로파일 공유 (~/.aws)
       - ${HOST_HOME}/.aws:/root/.aws:ro
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health >/dev/null 2>&1 || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3

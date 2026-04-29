@@ -109,6 +109,32 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # ── Redis Commander (Redis 조회 UI) ───────────────────────────────────────
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8082:8081"   # Nginx(8081)만 접근
+    environment:
+      REDIS_HOSTS: local:redis:6379:0:${REDIS_PASSWORD}
+      HTTP_USER: ${REDIS_COMMANDER_USER:-admin}
+      HTTP_PASSWORD: ${REDIS_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"require('http').get('http://127.0.0.1:8081/', r => process.exit(r.statusCode < 500 ? 0 : 1)).on('error', () => process.exit(1))\""]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+
   # ── Jenkins CI/CD ─────────────────────────────────────────────────────────
   jenkins:
     build:
@@ -118,7 +144,7 @@ services:
     restart: unless-stopped
     user: root          # Docker 소켓 접근에 필요
     ports:
-      - "127.0.0.1:8081:8080"   # Nginx(8443)만 접근
+      - "127.0.0.1:8083:8080"   # Nginx(8443)만 접근
     volumes:
       - ${HOST_HOME}/ec2-setup/jenkins-home:/var/jenkins_home
       - /var/run/docker.sock:/var/run/docker.sock

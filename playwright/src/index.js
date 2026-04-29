@@ -61,8 +61,8 @@ if (queueConfigs.length > 0) {
 function resolveQueueConfigs() {
   const candidates = [
     { queueName: 'legacy', queueUrl: process.env.SQS_QUEUE_URL },
-    { queueName: 'analyze', queueUrl: process.env.ANALYZE_QUEUE_URL },
-    { queueName: 'execute', queueUrl: process.env.EXECUTE_QUEUE_URL },
+    { queueName: 'analyze', queueUrl: process.env.ANALYZE_QUEUE_URL || process.env.SQS_ANALYZE_QUEUE_URL },
+    { queueName: 'execute', queueUrl: process.env.EXECUTE_QUEUE_URL || process.env.SQS_EXECUTE_QUEUE_URL },
   ];
 
   const seen = new Set();

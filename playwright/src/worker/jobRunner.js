@@ -38,6 +38,14 @@ import { runAnalysis }      from '../core/qa-analysis/runAnalysis.js';
 import { runCrawl }         from '../core/qa-analysis/crawl/crawlRunner.js';
 import { runScenarioSuite } from '../core/qa-execution/index.js';
 import { generateJobId }    from '../core/qa-analysis/utils.js';
+import {
+  buildArtifactPrefix,
+  buildS3Url,
+  fetchJsonArtifact,
+  isS3Configured,
+  uploadJsonArtifact,
+  uploadPageAnalysisArtifacts,
+} from '../infra/s3Artifacts.js';
 import { publishResultEvent } from './resultPublisher.js';
 
 /**
@@ -59,6 +67,9 @@ export async function runJob(job, context = {}) {
     testType       = 'smoke',
     suite          = null,
     analysisReport = null,
+    analysisS3Url  = null,
+    suiteS3Url     = null,
+    executionOptions = null,
     credentials    = null,
     authHints      = null,
     crawlOptions   = null,
@@ -94,12 +105,16 @@ export async function runJob(job, context = {}) {
 
     let outcome;
     switch (effectiveTestType) {
+      case 'page-analysis':
+        outcome = await handlePageAnalysis({ jobId: effectiveJobId, baseUrl: targetUrl, credentials, authHints, crawlOptions, log });
+        break;
+
       case 'crawl':
         outcome = await handleCrawl({ jobId: effectiveJobId, baseUrl: targetUrl, credentials, authHints, crawlOptions, log });
         break;
 
       case 'scenario':
-        outcome = await handleScenario({ suite, analysisReport, credentials, log });
+        outcome = await handleScenario({ jobId: effectiveJobId, suite, analysisReport, analysisS3Url, suiteS3Url, credentials, executionOptions, log });
         break;
 
       case 'scenario-generate':
@@ -186,6 +201,49 @@ export async function runJob(job, context = {}) {
 
 // ── Handlers ────────────────────────────────────────────────────────────────
 
+async function handlePageAnalysis({ jobId, baseUrl, credentials, authHints, crawlOptions, log }) {
+  if (!baseUrl) throw new Error('pageUrl is required for PAGE_ANALYSIS');
+  await log(`페이지 분석 시작: ${baseUrl}`);
+
+  const result = await runCrawl({
+    jobId:        String(jobId),
+    originalUrl:  baseUrl,
+    requestUrl:   null,
+    crawlOptions: crawlOptions ?? {},
+    credentials:  credentials  ?? null,
+    authHints:    authHints    ?? null,
+  });
+
+  let artifacts = {};
+  let reportUrl = result?.outputPath ?? null;
+
+  if (isS3Configured()) {
+    await log('페이지 분석 산출물 S3 업로드 시작');
+    artifacts = await uploadPageAnalysisArtifacts({
+      jobId,
+      outputPath: result.outputPath,
+      finalReport: result.finalReport,
+    });
+    reportUrl = artifacts.analysisS3Url;
+  }
+
+  const summary = result?.finalReport?.crawlSummary ?? {};
+  const totalPages = result?.finalReport?.pages?.length ?? summary.totalQueueEnqueued ?? 1;
+  const failedPages = summary.totalPagesFailed ?? 0;
+  const passedPages = Math.max(totalPages - failedPages, 0);
+
+  return {
+    status:      failedPages > 0 && passedPages === 0 ? 'FAILED' : 'PASSED',
+    totalTests:  totalPages,
+    passedTests: passedPages,
+    failedTests: failedPages,
+    reportUrl,
+    pages:       result?.finalReport?.pages ?? [],
+    summary,
+    ...artifacts,
+  };
+}
+
 async function handleAnalyze({ jobId, baseUrl, log }) {
   if (!baseUrl) throw new Error('baseUrl is required for analyze');
   await log(`단일 페이지 분석: ${baseUrl}`);
@@ -220,45 +278,92 @@ async function handleCrawl({ jobId, baseUrl, credentials, authHints, crawlOption
   const totalPages = result?.finalReport?.pages?.length ?? summary.totalQueueEnqueued ?? 1;
   const failedPages = summary.totalPagesFailed ?? 0;
   const passedPages = Math.max(totalPages - failedPages, 0);
+  let artifacts = {};
+  let reportUrl = result?.outputPath ?? null;
+
+  if (isS3Configured()) {
+    await log('분석 산출물 S3 업로드 시작');
+    artifacts = await uploadPageAnalysisArtifacts({
+      jobId,
+      outputPath: result.outputPath,
+      finalReport: result.finalReport,
+    });
+    reportUrl = artifacts.analysisS3Url;
+  }
 
   return {
     status:      failedPages > 0 && passedPages === 0 ? 'FAILED' : 'PASSED',
     totalTests:  totalPages,
     passedTests: passedPages,
     failedTests: failedPages,
-    reportUrl:   result?.outputPath ?? null,
+    reportUrl,
     pages:       result?.finalReport?.pages ?? [],
     summary,
+    ...artifacts,
   };
 }
 
-async function handleScenario({ suite, analysisReport, credentials, log }) {
-  if (!suite) throw new Error('suite payload is required for scenario testType');
-  await log(`시나리오 스위트 실행: ${suite.suiteId ?? '(unnamed)'}`);
+async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, suiteS3Url, credentials, executionOptions, log }) {
+  let effectiveSuite = suite;
+  if (!effectiveSuite && suiteS3Url) {
+    await log(`시나리오 스위트 S3 로드: ${suiteS3Url}`);
+    effectiveSuite = await fetchJsonArtifact(suiteS3Url);
+  }
+  if (!effectiveSuite) throw new Error('suite payload or suiteS3Url is required for QA_EXECUTE');
 
-  const { suiteReport, runId } = await runScenarioSuite({
-    suite,
-    analysisReport,
+  let effectiveAnalysisReport = analysisReport;
+  if (!effectiveAnalysisReport && analysisS3Url) {
+    await log(`분석 리포트 S3 로드: ${analysisS3Url}`);
+    effectiveAnalysisReport = await fetchJsonArtifact(analysisS3Url);
+  }
+
+  await log(`시나리오 스위트 실행: ${effectiveSuite.suiteId ?? '(unnamed)'}`);
+
+  const { suiteReport, runId, outputDir } = await runScenarioSuite({
+    suite: effectiveSuite,
+    analysisReport: effectiveAnalysisReport,
     credentials: credentials ?? {},
-    headless:    true,
+    headless:    executionOptions?.headless ?? true,
+    maxParallelScenarios: executionOptions?.maxParallelScenarios,
   });
 
-  const total  = suiteReport?.summary?.total  ?? suiteReport?.scenarios?.length ?? 0;
-  const passed = suiteReport?.summary?.passed ?? 0;
-  const failed = suiteReport?.summary?.failed ?? Math.max(total - passed, 0);
+  const summary = buildExecuteSummary(suiteReport);
+  const total  = summary.totalScenarios;
+  const passed = summary.passed;
+  const failed = summary.failed;
+  const status = normalizeExecuteStatus(suiteReport?.status);
+
+  let resultS3Url = null;
+  let artifactPrefix = null;
+  if (isS3Configured()) {
+    await log('QA 실행 결과 S3 업로드 시작');
+    resultS3Url = await uploadJsonArtifact({
+      jobId,
+      stage: 'execute',
+      fileName: 'suite-report.json',
+      payload: suiteReport,
+    });
+    const bucket = process.env.S3_BUCKET || process.env.S3_ARTIFACTS_BUCKET || process.env.AWS_S3_BUCKET;
+    artifactPrefix = buildS3Url(bucket, `${buildArtifactPrefix(jobId, 'execute')}/`);
+  }
+
+  const reportUrl = resultS3Url ?? outputDir ?? `outputs/qa-runs/${runId}/`;
 
   return {
-    status:      suiteReport?.status === 'passed' ? 'PASSED' : 'FAILED',
+    status,
     totalTests:  total,
     passedTests: passed,
     failedTests: failed,
-    reportUrl:   `outputs/qa-runs/${runId}/`,
-    summary:     suiteReport?.summary ?? null,
+    reportUrl,
+    resultS3Url,
+    artifactPrefix,
+    summary,
   };
 }
 
 function normalizeJobType(jobType, testType) {
   if (jobType) return jobType;
+  if (testType === 'page-analysis') return 'PAGE_ANALYSIS';
   if (testType === 'crawl') return 'PAGE_DISCOVER';
   if (testType === 'scenario') return 'QA_EXECUTE';
   if (testType === 'analyze' || testType === 'smoke') return 'PAGE_ELEMENT_DISCOVER';
@@ -267,6 +372,8 @@ function normalizeJobType(jobType, testType) {
 
 function normalizeTestType(jobType, testType) {
   switch (jobType) {
+    case 'PAGE_ANALYSIS':
+      return 'page-analysis';
     case 'PAGE_DISCOVER':
       return 'crawl';
     case 'PAGE_ELEMENT_DISCOVER':
@@ -299,6 +406,11 @@ function buildResultEvent({ job, context, jobId, jobType, testType, status, dura
     totalTests: outcome?.totalTests ?? null,
     passedTests: outcome?.passedTests ?? null,
     failedTests: outcome?.failedTests ?? null,
+    briefS3Url: outcome?.briefS3Url ?? undefined,
+    summaryS3Url: outcome?.summaryS3Url ?? undefined,
+    analysisS3Url: outcome?.analysisS3Url ?? undefined,
+    resultS3Url: outcome?.resultS3Url ?? undefined,
+    artifactPrefix: outcome?.artifactPrefix ?? undefined,
     summary: outcome?.summary ?? null,
     pages: outcome?.pages ?? undefined,
     errorMessage,
@@ -306,6 +418,41 @@ function buildResultEvent({ job, context, jobId, jobType, testType, status, dura
 }
 
 function terminalEventType(jobType, status) {
-  const suffix = status === 'PASSED' ? 'DONE' : 'FAILED';
+  const normalizedStatus = String(status || '').toUpperCase();
+  const isDone = normalizedStatus === 'PASSED' || (jobType === 'QA_EXECUTE' && normalizedStatus === 'PARTIAL');
+  const suffix = isDone ? 'DONE' : 'FAILED';
   return `${jobType || 'PLAYWRIGHT_JOB'}_${suffix}`;
+}
+
+function normalizeExecuteStatus(status) {
+  switch (String(status || '').toLowerCase()) {
+    case 'passed':
+      return 'PASSED';
+    case 'partial':
+    case 'blocked':
+      return 'PARTIAL';
+    default:
+      return 'FAILED';
+  }
+}
+
+function buildExecuteSummary(suiteReport) {
+  const suiteSummary = suiteReport?.summary ?? {};
+  const scenarioReports = suiteReport?.scenarioReports ?? [];
+  let assertionPassedCount = 0;
+  let assertionFailedCount = 0;
+
+  for (const report of scenarioReports) {
+    assertionPassedCount += report?.summary?.assertionPassedCount ?? 0;
+    assertionFailedCount += report?.summary?.assertionFailedCount ?? 0;
+  }
+
+  return {
+    totalScenarios: suiteSummary.totalScenarios ?? scenarioReports.length ?? 0,
+    passed: suiteSummary.passed ?? 0,
+    partial: suiteSummary.partial ?? 0,
+    failed: suiteSummary.failed ?? Math.max((suiteSummary.totalScenarios ?? scenarioReports.length ?? 0) - (suiteSummary.passed ?? 0), 0),
+    assertionPassedCount,
+    assertionFailedCount,
+  };
 }

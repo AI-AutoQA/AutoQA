@@ -229,7 +229,8 @@ async function handlePageAnalysis({ jobId, baseUrl, credentials, authHints, craw
 
   const summary = result?.finalReport?.crawlSummary ?? {};
   const totalPages = result?.finalReport?.pages?.length ?? summary.totalQueueEnqueued ?? 1;
-  const failedPages = summary.totalPagesFailed ?? 0;
+  const manualVerificationPages = summary.totalManualVerificationRequired ?? 0;
+  const failedPages = (summary.totalPagesFailed ?? 0) + manualVerificationPages;
   const passedPages = Math.max(totalPages - failedPages, 0);
 
   return {
@@ -237,6 +238,7 @@ async function handlePageAnalysis({ jobId, baseUrl, credentials, authHints, craw
     totalTests:  totalPages,
     passedTests: passedPages,
     failedTests: failedPages,
+    manualVerificationRequired: manualVerificationPages,
     reportUrl,
     pages:       result?.finalReport?.pages ?? [],
     summary,

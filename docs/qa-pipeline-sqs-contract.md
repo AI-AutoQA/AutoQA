@@ -139,12 +139,22 @@ URL 하나를 입력받아 사이트 탐색과 페이지별 요소 분석을 한
   "crawlOptions": {
     "maxPages": 20,
     "maxDepth": 3,
-    "maxParallelPages": 3
+    "maxParallelPages": 3,
+    "requestDelayMs": 750,
+    "blockResources": false,
+    "respectRobotsTxt": true
   },
   "requestedAt": "2026-04-28T05:00:00.000Z",
   "traceId": "job-20260428-001"
 }
 ```
+
+- `crawlOptions.respectRobotsTxt`는 기본값이 `true`입니다.
+- `true`이면 같은 origin의 `robots.txt`를 조회하고 명시적인 `Disallow` 대상 URL은 분석 큐에 넣지 않습니다.
+- 내부/소유 사이트처럼 정책상 허용된 대상에서만 `false`로 내려 기존 방식처럼 `robots.txt` 게이트 없이 탐색합니다.
+- `crawlOptions.requestDelayMs`는 같은 frontier 안에서 페이지 분석 시작 시점을 분산하는 rate limit 옵션입니다. 기본값은 `750`이며, `0`이면 비활성화합니다.
+- CAPTCHA, Turnstile, Cloudflare browser verification 등 자동화 챌린지가 감지되면 Playwright는 우회/자동 풀이를 시도하지 않고 해당 페이지를 `manual_verification_required`로 종료합니다.
+- 비시각 대량 점검에서만 `crawlOptions.blockResources=true` 또는 Worker 환경변수 `BLOCK_ANALYSIS_RESOURCES=true`를 사용해 이미지/폰트/미디어 요청을 차단할 수 있습니다. 기본값은 `false`입니다.
 
 ### 성공 이벤트 payload
 
@@ -163,6 +173,7 @@ URL 하나를 입력받아 사이트 탐색과 페이지별 요소 분석을 한
   "summary": {
     "totalPagesAnalyzed": 12,
     "totalPagesFailed": 0,
+    "totalManualVerificationRequired": 0,
     "totalNodes": 1360,
     "totalInteractiveCandidates": 184
   },

@@ -10,6 +10,7 @@ export const ERROR_CODES = {
   CONTEXT_DESTROYED:   'context_destroyed',
   RENDER_UNSTABLE:     'render_unstable',
   MODAL_BLOCKED:       'modal_blocked',
+  MANUAL_VERIFICATION_REQUIRED: 'manual_verification_required',
   CAPTURE_FAILED:      'capture_failed',
   UNSUPPORTED_STEP:    'unsupported_step',
   UNSUPPORTED_MATCHER: 'unsupported_matcher',

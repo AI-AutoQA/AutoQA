@@ -660,6 +660,8 @@ export function buildCompactReport({
   analysisRetryAttempted,
   analysisRetrySucceeded,
   liteExtractionUsed,
+  locatorFallbackExtractionUsed = false,
+  cdpSnapshotExtractionUsed = false,
   stabResult,
   introOverlay,
 
@@ -807,6 +809,8 @@ export function buildCompactReport({
         analysisRetryAttempted,
         analysisRetrySucceeded,
         liteExtractionUsed,
+        locatorFallbackExtractionUsed,
+        cdpSnapshotExtractionUsed,
       },
     },
   };

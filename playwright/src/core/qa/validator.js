@@ -15,6 +15,7 @@
  *  - variable references are well-formed
  *  - timeout / retry values are positive numbers
  *  - safety flags are present in defaults
+ *  - targetRef nodeIds match the active page when an analysis report is provided
  *
  * Returns:
  *  { valid: boolean, errors: string[], warnings: string[] }
@@ -45,6 +46,8 @@ const SUPPORTED_STEP_TYPES   = STEP_CONTRACT    ? Object.keys(STEP_CONTRACT.step
 const SUPPORTED_MATCHERS     = MATCHER_REGISTRY ? Object.keys(MATCHER_REGISTRY.matchers)  : [];
 const SUPPORTED_SIGNALS      = SIGNAL_REGISTRY  ? Object.keys(SIGNAL_REGISTRY.signals)    : [];
 const SUPPORTED_CAPTURE_KINDS = CAPTURE_KINDS   ? Object.keys(CAPTURE_KINDS.captureKinds) : [];
+const MAX_TIMEOUT_MS = 120_000;
+const MAX_WAIT_FOR_TIMEOUT_MS = 60_000;
 
 // Variable reference pattern: ${anything}
 const VAR_REF_RE = /\$\{[^}]+\}/g;
@@ -55,18 +58,20 @@ const VALID_NAMESPACES = ['data.', 'credential.', 'captured.', 'runtime.'];
  * Validate a complete scenario suite JSON object.
  *
  * @param {object} suite
+ * @param {{ analysisReport?: object }} [options]
  * @returns {{ valid: boolean, errors: string[], warnings: string[] }}
  */
-export function validateSuite(suite) {
+export function validateSuite(suite, options = {}) {
   const errors   = [];
   const warnings = [];
+  const analysisElementMap = buildAnalysisElementMap(options.analysisReport);
 
   // ── Suite-level required fields ─────────────────────────────────────────────
-  if (!suite.suiteId)   errors.push('[suite] Missing required field: suiteId');
-  if (!suite.scenarios) errors.push('[suite] Missing required field: scenarios');
-  if (!suite.environment?.baseURL && !suite.baseURL) warnings.push('[suite] baseURL is not set (environment.baseURL or baseURL); relative goto URLs may fail');
+  if (!suite?.suiteId)   errors.push('[suite] Missing required field: suiteId');
+  if (!suite?.scenarios) errors.push('[suite] Missing required field: scenarios');
+  if (!suite?.environment?.baseURL && !suite?.baseURL) warnings.push('[suite] baseURL is not set (environment.baseURL or baseURL); relative goto URLs may fail');
 
-  if (!Array.isArray(suite.scenarios)) {
+  if (!Array.isArray(suite?.scenarios)) {
     errors.push('[suite] "scenarios" must be an array');
     return { valid: errors.length === 0, errors, warnings };
   }
@@ -76,11 +81,15 @@ export function validateSuite(suite) {
   if (defaultPolicy.maxStepRetries !== undefined && typeof defaultPolicy.maxStepRetries !== 'number') {
     errors.push('[defaults] maxStepRetries must be a number');
   }
-  if (defaultPolicy.timeoutMs !== undefined && defaultPolicy.timeoutMs <= 0) {
+  if (defaultPolicy.timeoutMs !== undefined && (typeof defaultPolicy.timeoutMs !== 'number' || defaultPolicy.timeoutMs <= 0)) {
     errors.push('[defaults] timeoutMs must be a positive number');
+  } else if (defaultPolicy.timeoutMs > MAX_TIMEOUT_MS) {
+    errors.push(`[defaults] timeoutMs must be <= ${MAX_TIMEOUT_MS}`);
   }
 
   // ── Scenarios ────────────────────────────────────────────────────────────────
+  const baseURL = suite.environment?.baseURL ?? suite.baseURL ?? options.analysisReport?.site?.rootUrl ?? null;
+
   for (const [si, scenario] of suite.scenarios.entries()) {
     const sctx = `[scenario ${scenario.scenarioId ?? si}]`;
 
@@ -99,14 +108,124 @@ export function validateSuite(suite) {
     // Collect declared data keys for variable ref validation
     const dataKeys     = Object.keys(scenario.data ?? {});
     const capturedKeys = new Set();
+    let activePath     = null;
 
     for (const [stpi, step] of allSteps.entries()) {
       const ctx = `${sctx} step[${step.stepId ?? stpi}]`;
       validateStep(step, ctx, dataKeys, capturedKeys, errors, warnings);
+      activePath = validateAnalysisTargetContext(step, ctx, activePath, baseURL, analysisElementMap, errors, warnings);
     }
   }
 
   return { valid: errors.length === 0, errors, warnings };
+}
+
+// ── Analysis-aware validation ────────────────────────────────────────────────
+
+function validateAnalysisTargetContext(step, ctx, activePath, baseURL, elementMap, errors, warnings) {
+  if (step?.type === 'goto') {
+    activePath = normalizePath(step.url, baseURL) ?? activePath;
+  }
+
+  const nodeId = step?.targetRef?.nodeId ?? step?.assertion?.targetRef?.nodeId ?? null;
+  if (!nodeId || !elementMap) return nextActivePath(step, activePath);
+
+  const node = elementMap[nodeId];
+  if (!node) {
+    errors.push(`${ctx} targetRef.nodeId "${nodeId}" does not exist in the loaded analysis report`);
+    return nextActivePath(step, activePath);
+  }
+
+  const nodePath = normalizePath(node.pageUrl, baseURL);
+  if (activePath && nodePath && activePath !== nodePath) {
+    errors.push(`${ctx} targetRef.nodeId "${nodeId}" belongs to page "${nodePath}" but the scenario is on "${activePath}". Add a goto to the node page or choose a node from the active page.`);
+  }
+
+  if (step.type === 'click') {
+    validateClickTargetActionability(step, ctx, node, errors, warnings);
+  }
+
+  return nextActivePath(step, activePath);
+}
+
+function validateClickTargetActionability(step, ctx, node, errors, warnings) {
+  if (isActionableNode(node)) return;
+
+  const descriptor = [node.category, node.tag, node.role].filter(Boolean).join('/') || 'unknown target';
+  const message = `${ctx} click target "${node.qualifiedId ?? node.id ?? node.nodeId}" looks like a container (${descriptor}) rather than an actionable leaf element`;
+
+  if (expectsNavigationSignal(step)) {
+    errors.push(`${message}; navigation assertions should target a link/button, not a section container.`);
+  } else {
+    warnings.push(message);
+  }
+}
+
+function nextActivePath(step, activePath) {
+  if (step?.type === 'click' && hasExpectedSignal(step, 'urlChanged')) return null;
+  return activePath;
+}
+
+function expectsNavigationSignal(step) {
+  return hasExpectedSignal(step, 'urlChanged', 'popupOpened', 'popupUrlContains');
+}
+
+function hasExpectedSignal(step, ...types) {
+  const wanted = new Set(types);
+  return (step?.expectedSignals ?? []).some(signal => wanted.has(signal?.type) && signal.required !== false);
+}
+
+function isActionableNode(node) {
+  const tag = String(node?.tag ?? '').toLowerCase();
+  const role = String(node?.role ?? '').toLowerCase();
+  const category = String(node?.category ?? '').toLowerCase();
+
+  if (node?.href || node?.targetUrl) return true;
+  if (['a', 'button', 'input', 'select', 'textarea', 'summary', 'option'].includes(tag)) return true;
+  if (['button', 'link', 'menuitem', 'tab', 'checkbox', 'radio', 'switch', 'option'].includes(role)) return true;
+  if (['button', 'link', 'tab', 'input', 'search', 'login'].includes(category)) return true;
+  return false;
+}
+
+function normalizePath(value, baseURL) {
+  if (!value || typeof value !== 'string') return null;
+  try {
+    const url = new URL(value, baseURL || 'http://autoqa.local');
+    return canonicalPath(url.pathname);
+  } catch {
+    if (!value.startsWith('/')) return null;
+    return canonicalPath(value.split(/[?#]/)[0]);
+  }
+}
+
+function canonicalPath(pathname) {
+  if (!pathname) return '/';
+  const withoutTrailing = pathname.replace(/\/+$/, '');
+  return withoutTrailing || '/';
+}
+
+function buildAnalysisElementMap(analysisReport) {
+  if (!analysisReport || !Array.isArray(analysisReport.elements)) return null;
+
+  const map = {};
+  const aliases = new Map();
+
+  for (const el of analysisReport.elements) {
+    const primaryId = el.qualifiedId ?? el.id ?? el.nodeId ?? null;
+    if (primaryId) map[primaryId] = el;
+
+    for (const alias of [el.id, el.nodeId, el.sourceNodeId]) {
+      if (!alias || alias === primaryId) continue;
+      if (!aliases.has(alias)) aliases.set(alias, []);
+      aliases.get(alias).push(el);
+    }
+  }
+
+  for (const [alias, matches] of aliases.entries()) {
+    if (matches.length === 1 && !map[alias]) map[alias] = matches[0];
+  }
+
+  return map;
 }
 
 // ── Step-level validation ─────────────────────────────────────────────────────
@@ -178,6 +297,15 @@ function validateStep(step, ctx, dataKeys, capturedKeys, errors, warnings) {
   // ── timeout values ───────────────────────────────────────────────────────
   if (step.timeoutMs !== undefined && (typeof step.timeoutMs !== 'number' || step.timeoutMs <= 0)) {
     errors.push(`${ctx} timeoutMs must be a positive number`);
+  } else if (step.timeoutMs > MAX_TIMEOUT_MS) {
+    errors.push(`${ctx} timeoutMs must be <= ${MAX_TIMEOUT_MS}`);
+  }
+
+  if (step.type === 'waitFor' && step.waitFor?.kind === 'timeout') {
+    const ms = step.waitFor.ms;
+    if (ms !== undefined && (!Number.isInteger(ms) || ms < 0 || ms > MAX_WAIT_FOR_TIMEOUT_MS)) {
+      errors.push(`${ctx} waitFor.ms must be an integer between 0 and ${MAX_WAIT_FOR_TIMEOUT_MS}`);
+    }
   }
 
   // ── expectedSignals ──────────────────────────────────────────────────────

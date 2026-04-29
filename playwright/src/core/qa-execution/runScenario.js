@@ -96,7 +96,7 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     if (result.status === 'failed' && maxRetries > 0) {
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
         log(`┃  🔄 재시도 ${attempt}/${maxRetries} — [${step.stepId ?? step.type}]`);
-        await new Promise(r => setTimeout(r, 600));
+        await waitBeforeRetry(page);
         try { await quickDismissPopups(page, { silent: true }); } catch { /* ignore */ }
         const retried = await executeStep(page, step, state, elementMap, policy, { outputDir });
         stepRetryCount = attempt;
@@ -260,6 +260,11 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
   }
 
   return results;
+}
+
+async function waitBeforeRetry(page) {
+  await page.waitForLoadState('domcontentloaded', { timeout: 1_000 }).catch(() => {});
+  await page.waitForLoadState('networkidle', { timeout: 1_000 }).catch(() => {});
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────

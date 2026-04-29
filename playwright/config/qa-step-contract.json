@@ -26,7 +26,7 @@
       "allowedSignals": ["elementVisible", "networkRequest", "domChanged"]
     },
     "click": {
-      "description": "Click a resolved element. If urlChanged signal is declared, wraps in waitForURL.",
+      "description": "Click a resolved element. Use urlChanged for same-page navigation and popupUrlContains/popupOpened for target=_blank or window.open navigation.",
       "requiredFields": ["targetRef"],
       "optionalFields": ["resolution", "timeoutMs", "expectedSignals"],
       "targetRequired": true,
@@ -34,7 +34,7 @@
       "navigates": false,
       "autoCapturesPreClickState": true,
       "screenshotAttachedByDefault": false,
-      "allowedSignals": ["urlChanged", "urlChangedOptional", "networkRequest", "domChanged", "domChangedOptional", "scrollChanged"]
+      "allowedSignals": ["urlChanged", "urlChangedOptional", "popupOpened", "popupUrlContains", "networkRequest", "domChanged", "domChangedOptional", "scrollChanged"]
     },
     "expect": {
       "description": "Assert a condition using a registered matcher. Does not interact with the page.",
@@ -86,7 +86,7 @@
       "allowedSignals": ["scrollChanged"]
     },
     "waitFor": {
-      "description": "Wait for a condition: element visibility, a duration, or a network event.",
+      "description": "Wait for a condition: element visibility, a bounded duration, or a network event.",
       "requiredFields": [],
       "optionalFields": ["targetRef", "resolution", "waitFor", "timeoutMs"],
       "targetRequired": false,
@@ -97,7 +97,7 @@
       "allowedSignals": ["elementVisible", "networkRequest", "domChanged"],
       "waitForFields": {
         "kind": { "type": "string", "enum": ["visible", "hidden", "attached", "detached", "timeout"], "required": true },
-        "ms": { "type": "number", "description": "Only for kind=timeout" }
+        "ms": { "type": "number", "description": "Only for kind=timeout; bounded by validator to 60000ms" }
       }
     },
     "select": {

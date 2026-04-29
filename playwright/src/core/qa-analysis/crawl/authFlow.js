@@ -23,7 +23,8 @@
 import path from 'path';
 import fs   from 'fs/promises';
 
-import { createFreshContext, navigateTo } from '../browser.js';
+import { createFreshContext, navigateTo, waitForPageSettled } from '../browser.js';
+import { detectAutomationChallenge }      from '../phase1/renderReadinessChecker.js';
 
 // ── Field selector heuristics ────────────────────────────────────────────────
 // Tried in order; the first visible element wins.
@@ -110,7 +111,13 @@ export async function attemptGenericLogin(browser, loginUrl, credentials, storag
     const page = await ctx.newPage();
 
     await navigateTo(page, loginUrl);
-    await page.waitForTimeout(600);
+    await waitForPageSettled(page, { networkIdleTimeoutMs: 3_000, stabilityTimeoutMs: 1_500 });
+
+    const initialChallenge = await detectAutomationChallenge(page);
+    if (initialChallenge.present) {
+      console.log(`[authFlow] login requires manual verification on ${authHost}`);
+      return { success: false, reason: 'manual_verification_required', storageStatePath: null, authHost };
+    }
 
     // ── Locate username field ──────────────────────────────────────────────────
     let usernameField = null;
@@ -149,10 +156,8 @@ export async function attemptGenericLogin(browser, loginUrl, credentials, storag
     // ── Fill fields (values are never echoed in logs) ────────────────────────
     await usernameField.click();
     await usernameField.fill(credentials.username);
-    await page.waitForTimeout(150);
     await passwordField.click();
     await passwordField.fill(credentials.password);
-    await page.waitForTimeout(150);
 
     // ── Submit ────────────────────────────────────────────────────────────────
     let submitted = false;
@@ -178,11 +183,16 @@ export async function attemptGenericLogin(browser, loginUrl, credentials, storag
       ]).catch(() => {});
     }
 
-    await page.waitForTimeout(800);
+    await waitForPageSettled(page, { networkIdleTimeoutMs: 4_000, stabilityTimeoutMs: 2_000 });
 
     // ── Heuristic success check ────────────────────────────────────────────────
     const currentUrl  = page.url();
     const urlChanged  = currentUrl !== loginUrl;
+    const postSubmitChallenge = await detectAutomationChallenge(page);
+    if (postSubmitChallenge.present) {
+      console.log(`[authFlow] login challenge appeared after submit on ${authHost}`);
+      return { success: false, reason: 'manual_verification_required', storageStatePath: null, authHost };
+    }
     const bodyText    = await page.textContent('body').catch(() => '');
     const lower       = bodyText.toLowerCase();
     const hasError    = ERROR_KEYWORDS.some((kw) => lower.includes(kw.toLowerCase()));
@@ -272,8 +282,13 @@ export async function attemptLoginOnPage(page, credentials, authHints, storageSt
   const loginUrl = page.url();
 
   try {
-    // Small wait so any JS-rendered form has time to appear
-    await page.waitForTimeout(400).catch(() => {});
+    await waitForPageSettled(page, { networkIdleTimeoutMs: 3_000, stabilityTimeoutMs: 1_500 }).catch(() => {});
+
+    const initialChallenge = await detectAutomationChallenge(page);
+    if (initialChallenge.present) {
+      console.log(`[authFlow] attemptLoginOnPage: manual verification required on ${authHost}`);
+      return { success: false, reason: 'manual_verification_required', storageStatePath: null, authHost };
+    }
 
     // ── Locate username field ──────────────────────────────────────────────────
     let usernameField = null;
@@ -312,10 +327,8 @@ export async function attemptLoginOnPage(page, credentials, authHints, storageSt
     // ── Fill fields ────────────────────────────────────────────────────────────
     await usernameField.click();
     await usernameField.fill(credentials.username);
-    await page.waitForTimeout(150).catch(() => {});
     await passwordField.click();
     await passwordField.fill(credentials.password);
-    await page.waitForTimeout(150).catch(() => {});
 
     // ── Submit ─────────────────────────────────────────────────────────────────
     let submitted = false;
@@ -340,12 +353,17 @@ export async function attemptLoginOnPage(page, credentials, authHints, storageSt
       ]).catch(() => {});
     }
 
-    // Extra settle time for post-login redirects / SPA hydration
-    await page.waitForTimeout(1_200).catch(() => {});
+    await waitForPageSettled(page, { networkIdleTimeoutMs: 4_000, stabilityTimeoutMs: 2_000 }).catch(() => {});
 
     // ── Heuristic success check ────────────────────────────────────────────────
     const currentUrl = page.url();
     const urlChanged = currentUrl !== loginUrl;
+
+    const postSubmitChallenge = await detectAutomationChallenge(page);
+    if (postSubmitChallenge.present) {
+      console.log(`[authFlow] attemptLoginOnPage: challenge appeared after submit on ${authHost}`);
+      return { success: false, reason: 'manual_verification_required', storageStatePath: null, authHost };
+    }
 
     // If a success URL pattern was provided, check it first (stronger signal)
     if (authHints?.postLoginSuccessUrlPattern) {

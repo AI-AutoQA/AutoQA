@@ -47,7 +47,9 @@ export async function annotateScreenshot(page, nodes, outputPath, screenshotOpts
     code:     n.functionalCategoryCode    ?? null,   // null → show only index
   }));
 
-  await page.evaluate((items) => {
+  let overlayInjected = false;
+  try {
+    await page.evaluate((items) => {
     const OVERLAY_ID = '__dom_analyzer_overlay__';
     document.getElementById(OVERLAY_ID)?.remove();
 
@@ -97,7 +99,11 @@ export async function annotateScreenshot(page, nodes, outputPath, screenshotOpts
 
     // Append to <html> rather than <body> so it always renders on top
     document.documentElement.appendChild(container);
-  }, items);
+    }, items);
+    overlayInjected = true;
+  } catch (err) {
+    console.warn(`[annotate] overlay injection skipped: ${err.message?.slice(0, 160) ?? err}`);
+  }
 
   // Determine screenshot options.
   // When the caller provides explicit opts (e.g. { clip } for changedRegion mode
@@ -112,7 +118,10 @@ export async function annotateScreenshot(page, nodes, outputPath, screenshotOpts
       width:  Math.max(document.documentElement.scrollWidth,  document.body.scrollWidth),
       height: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight),
     })).catch(() => ({ width: 0, height: 0 }));
-    resolvedOpts = (dimensions.height > 15000 || dimensions.width > 8000)
+    const safeDimensions = dimensions && typeof dimensions === 'object'
+      ? dimensions
+      : { width: 0, height: 0 };
+    resolvedOpts = (safeDimensions.height > 15000 || safeDimensions.width > 8000)
       ? { fullPage: false }
       : { fullPage: true };
   }
@@ -134,9 +143,13 @@ export async function annotateScreenshot(page, nodes, outputPath, screenshotOpts
   }
 
   // Remove the overlay so subsequent page interactions are unaffected
-  await page.evaluate(() => {
-    document.getElementById('__dom_analyzer_overlay__')?.remove();
-  });
+  if (overlayInjected) {
+    await page.evaluate(() => {
+      document.getElementById('__dom_analyzer_overlay__')?.remove();
+    }).catch((err) => {
+      console.warn(`[annotate] overlay cleanup skipped: ${err.message?.slice(0, 160) ?? err}`);
+    });
+  }
 
   if (screenshotErr && resolvedOpts.fullPage) {
     // Already recovered above; swallow to prevent double-throw

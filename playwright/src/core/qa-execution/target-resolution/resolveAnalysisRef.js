@@ -22,6 +22,23 @@ export async function resolveAnalysisRef(page, nodeId, analysisElementMap) {
   const node = analysisElementMap?.[nodeId];
   if (!node || !Array.isArray(node.locators) || node.locators.length === 0) return null;
 
+  const pageMismatch = getPagePathMismatch(node.pageUrl, page.url());
+  if (pageMismatch) {
+    return {
+      locator: null,
+      resolutionResult: {
+        method:               'analysisRefPageMismatch',
+        nodeId,
+        locatorKind:          null,
+        locatorValue:         null,
+        wasFallbackUsed:      false,
+        resolvedElementCount: 0,
+        expectedPagePath:     pageMismatch.expected,
+        actualPagePath:       pageMismatch.actual,
+      },
+    };
+  }
+
   const sorted = [...node.locators].sort((a, b) => {
     const ai = STRATEGY_PRIORITY.indexOf(a.strategy);
     const bi = STRATEGY_PRIORITY.indexOf(b.strategy);
@@ -107,4 +124,23 @@ export function buildAnalysisElementMap(finalReport) {
   }
 
   return map;
+}
+
+function getPagePathMismatch(nodePageUrl, currentPageUrl) {
+  const expected = normalizeHttpPath(nodePageUrl);
+  const actual = normalizeHttpPath(currentPageUrl);
+  if (!expected || !actual || expected === actual) return null;
+  return { expected, actual };
+}
+
+function normalizeHttpPath(value) {
+  if (!value || typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+    return path;
+  } catch {
+    return null;
+  }
 }

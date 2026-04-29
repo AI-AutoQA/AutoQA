@@ -11,18 +11,21 @@
 import fs   from 'fs/promises';
 import path from 'path';
 
-import { launchBrowser, createFreshContext, navigateTo } from './browser.js';
+import { launchBrowser, createFreshContext, navigateTo, waitForPageSettled } from './browser.js';
 
 import { stabilizePage }                                 from './phase1/pageStabilizer.js';
 import { detectIntroOverlayForAnalysis,
          dismissIntroOverlayForAnalysis }                from './phase1/introOverlayDetector.js';
 import { installPopupAutoCloser }                        from '../shared/popupDismisser.js';
 import { checkRenderReadiness,
+         detectAutomationChallenge,
          inspectFrames }                                 from './phase1/renderReadinessChecker.js';
 import { extractStaticNodes,
          getPageMeta,
          getPageLinks,
-         extractStaticNodesLite }                        from './phase1/staticAnalysis.js';
+         extractStaticNodesLite,
+         extractStaticNodesLocatorFallback,
+         extractStaticNodesCdpSnapshotFallback }         from './phase1/staticAnalysis.js';
 import { installNavigationDefense,
          lockNavigationDefense,
          getDefenseState,
@@ -94,6 +97,8 @@ const CONFIG = {
   POST_AUTH_READY_QUIET_WINDOW_MS:        parseInt(process.env.POST_AUTH_READY_QUIET_WINDOW || '600',   10),
   MIN_EVALUATE_SUCCESSES_BEFORE_ANALYSIS: parseInt(process.env.MIN_EVALUATE_SUCCESSES       || '2',     10),
   MAX_POST_AUTH_READINESS_WAIT_MS:        parseInt(process.env.MAX_POST_AUTH_READINESS_WAIT  || '12000', 10),
+  AUTOMATION_CHALLENGE_DETECTION_ENABLED: process.env.AUTOMATION_CHALLENGE_DETECTION !== 'false',
+  STOP_ON_AUTOMATION_CHALLENGE: process.env.STOP_ON_AUTOMATION_CHALLENGE !== 'false',
   // Attempt one fresh-context retry when DOM extraction returns 0 nodes
   ANALYSIS_RETRY_ON_EMPTY_DOM:    process.env.ANALYSIS_RETRY_ON_EMPTY_DOM !== 'false',
   // Output mode: 'compact' (default, QA-oriented) | 'debug' (full extraction detail)
@@ -124,6 +129,7 @@ export async function runAnalysis({
   sharedGraph      = null,
   pageOutDir       = null,
   storageStatePath = null,
+  blockResources   = null,
   // ── Async worker count overrides (null → fall back to CONFIG / env defaults) ─
   // maxParallelPreflightChecks: concurrent preflight HTTP checks for this page
   maxParallelPreflightChecks = null,
@@ -242,6 +248,8 @@ export async function runAnalysis({
   // In crawl mode (sharedBrowser provided) we must NOT close it when we are done.
   let browser      = sharedBrowser ?? null;
   let _ownsBrowser = !sharedBrowser;
+  let baseCtx      = null;
+  let baseCtxClosed = false;
   if (!browser) {
     browser      = await launchBrowser();
     _ownsBrowser = true;
@@ -267,7 +275,7 @@ export async function runAnalysis({
     let linksExtractedAtTime      = null;
     let postAuthDomProbeResult    = null;
 
-    const baseCtx  = await createFreshContext(browser, { storageState: storageStatePath });
+    baseCtx = await createFreshContext(browser, { storageState: storageStatePath, blockResources });
     // Nav defense starts in ALLOW mode — SPA can redirect freely during initial load
     if (navDefenseEnabled) await installNavigationDefense(baseCtx);
 
@@ -299,8 +307,7 @@ export async function runAnalysis({
         console.log(`[post-auth] second-pass re-entry → ${reentryUrl}`);
         try {
           await basePage.goto(reentryUrl, { waitUntil: 'load', timeout: 35_000 });
-          await basePage.waitForLoadState('networkidle', { timeout: 6_000 }).catch(() => {});
-          await basePage.waitForTimeout(800);
+          await waitForPageSettled(basePage, { networkIdleTimeoutMs: 6_000, stabilityTimeoutMs: 2_000 });
           analysisContextReused = true;
           finalEffectiveAnalysisUrl = basePage.url();
           console.log(`[post-auth] re-entry complete — final URL: ${finalEffectiveAnalysisUrl}`);
@@ -342,6 +349,59 @@ export async function runAnalysis({
     if (CONFIG.OUTPUT_MODE !== 'compact') {
       await writeJson(path.join(outDir, 'render-readiness.json'), readinessResult);
     }
+
+    let automationChallenge = null;
+    if (CONFIG.AUTOMATION_CHALLENGE_DETECTION_ENABLED) {
+      automationChallenge = await detectAutomationChallenge(basePage);
+      if (automationChallenge.present) {
+        console.log(`[challenge] detected ${automationChallenge.challengeTypes.join(', ') || 'automation challenge'} — manual verification required`);
+        await writeJson(path.join(outDir, 'automation-challenge.json'), automationChallenge).catch(() => {});
+
+        if (CONFIG.STOP_ON_AUTOMATION_CHALLENGE) {
+          const jobDirName = path.basename(outDir);
+          const challengeScreenshot = path.join(outDir, 'challenge.png');
+          const challengeFinalUrl = (() => { try { return basePage.url(); } catch { return requestUrl; } })();
+          await basePage.screenshot({ path: challengeScreenshot, fullPage: false }).catch(() => {});
+          await baseCtx.close().catch(() => {});
+          baseCtxClosed = true;
+
+          const challengeReport = buildManualVerificationReport({
+            jobId,
+            startedAt,
+            originalUrl,
+            requestUrl,
+            rootHost,
+            requestHost,
+            finalUrl: challengeFinalUrl,
+            readinessResult,
+            automationChallenge,
+            jobDirName,
+          });
+          await writeJson(path.join(outDir, 'final-report.json'), challengeReport);
+          console.log(`[challenge] stopped → ${outDir}`);
+
+          return {
+            outputPath:        outDir,
+            finalReport:       challengeReport,
+            currentPageStatus: 'manual_verification_required',
+            originalUrl,
+            requestUrl,
+            rootHost,
+            requestHost,
+            reason:            'automation challenge detected; manual verification required',
+            nextQueueUrls:     [],
+            authGatedUrls:     [],
+            inputPage:         null,
+            summary: {
+              phase1: { automationChallenge, rawNodeCount: 0, finalLabeledNodeCount: 0 },
+              phase3: { discoveredUrlCount: 0, filteredUrlCount: 0, queueReadyCount: 0, holdCount: 0 },
+              graphUpdate: { inputNodeCreated: false, candidateNodeCreated: 0, graphEdgeCreatedCount: 0 },
+            },
+          };
+        }
+      }
+    }
+
     if (readinessResult.degradedMode) {
       console.log(`[render-readiness] DEGRADED — proceeding anyway: ${readinessResult.message}`);
       // In post-auth mode we have already performed the second-pass re-entry above,
@@ -350,13 +410,12 @@ export async function runAnalysis({
       if (!postAuthMode) {
         console.log('[render-readiness] waiting for current navigation to settle …');
         await basePage.waitForLoadState('domcontentloaded', { timeout: 12_000 }).catch(() => {});
-        await basePage.waitForTimeout(1_000).catch(() => {});
+        await waitForPageSettled(basePage, { networkIdleTimeoutMs: 3_000, stabilityTimeoutMs: 2_000 });
 
         console.log(`[render-readiness] re-navigating to ${requestUrl} for stable context …`);
         try {
           await basePage.goto(requestUrl, { waitUntil: 'load', timeout: 30_000 });
-          await basePage.waitForLoadState('networkidle', { timeout: 6_000 }).catch(() => {});
-          await basePage.waitForTimeout(1_000);
+          await waitForPageSettled(basePage, { networkIdleTimeoutMs: 6_000, stabilityTimeoutMs: 2_000 });
         } catch (navErr) {
           console.log(`[render-readiness] re-navigate failed (${navErr.message}) — continuing`);
         }
@@ -415,9 +474,7 @@ export async function runAnalysis({
           `[intro-overlay] dismiss 완료 — action=${dismissResult.action}` +
           ` waited=${dismissResult.waitedMs}ms hidden=${dismissResult.hidden}`
         );
-        // 인트로 제거 직후 하이드레이션이 끝날 시간을 준다.
-        await basePage.waitForTimeout(800).catch(() => {});
-        await basePage.waitForLoadState('networkidle', { timeout: 3_000 }).catch(() => {});
+        await waitForPageSettled(basePage, { networkIdleTimeoutMs: 3_000, stabilityTimeoutMs: 2_000 });
       } else {
         console.log('[intro-overlay] 감지되지 않음');
       }
@@ -553,6 +610,8 @@ export async function runAnalysis({
 
     // Lite-mode fallback: when full extraction degraded, try fast semantic-only extraction on same page.
     let liteExtractionUsed = false;
+    let locatorFallbackExtractionUsed = false;
+    let cdpSnapshotExtractionUsed = false;
     if (nodeResult.nodes.length === 0 && evaluateDegradation.extractStaticNodes.degraded) {
       console.log('[phase1-lite] full extraction degraded — trying lite semantic fallback on same page …');
       const liteResult = await extractStaticNodesLite(basePage);
@@ -567,7 +626,33 @@ export async function runAnalysis({
         evaluateDegradation.extractStaticNodes.liteRecovery = true;
         console.log(`[phase1-lite] recovered ${liteResult.nodes.length} semantic nodes via lite extraction`);
       } else {
-        console.log(`[phase1-lite] lite extraction also yielded 0 nodes (${liteResult.extractedVia}) — will try full retry`);
+        console.log(`[phase1-lite] lite extraction also yielded 0 nodes (${liteResult.extractedVia}) — trying locator fallback`);
+        const locatorResult = await extractStaticNodesLocatorFallback(basePage);
+        if (locatorResult.nodes.length > 0) {
+          nodeResult.nodes        = locatorResult.nodes;
+          nodeResult.droppedNodes = [];
+          nodeResult.extractedVia = locatorResult.extractedVia;
+          locatorFallbackExtractionUsed = true;
+          staticNodesExtractedAtUrl  = (() => { try { return basePage.url(); } catch { return finalEffectiveAnalysisUrl; } })();
+          staticNodesExtractedAtTime = new Date().toISOString();
+          evaluateDegradation.extractStaticNodes.locatorRecovery = true;
+          console.log(`[phase1-locator] recovered ${locatorResult.nodes.length} nodes via locator fallback (errors=${locatorResult.locatorErrors})`);
+        } else {
+          console.log(`[phase1-locator] locator fallback also yielded 0 nodes (errors=${locatorResult.locatorErrors}) — trying CDP snapshot fallback`);
+          const cdpResult = await extractStaticNodesCdpSnapshotFallback(basePage);
+          if (cdpResult.nodes.length > 0) {
+            nodeResult.nodes        = cdpResult.nodes;
+            nodeResult.droppedNodes = [];
+            nodeResult.extractedVia = cdpResult.extractedVia;
+            cdpSnapshotExtractionUsed = true;
+            staticNodesExtractedAtUrl  = (() => { try { return basePage.url(); } catch { return finalEffectiveAnalysisUrl; } })();
+            staticNodesExtractedAtTime = new Date().toISOString();
+            evaluateDegradation.extractStaticNodes.cdpSnapshotRecovery = true;
+            console.log(`[phase1-cdp] recovered ${cdpResult.nodes.length} nodes via CDP DOMSnapshot (layout=${cdpResult.cdpSnapshotStats?.layoutCount ?? 0})`);
+          } else {
+            console.log(`[phase1-cdp] CDP snapshot fallback also yielded 0 nodes (${cdpResult.extractedVia}) — will try full retry`);
+          }
+        }
       }
     }
 
@@ -598,7 +683,9 @@ export async function runAnalysis({
       ` nodes=${firstPassQuality.rawNodeCount} links=${firstPassQuality.totalLinks}` +
       ` domOk=${firstPassQuality.domExtractionSucceeded}` +
       (firstPassQuality.emptyResultCause ? ` cause=${firstPassQuality.emptyResultCause}` : '') +
-      (liteExtractionUsed ? ' [lite-mode]' : '')
+      (liteExtractionUsed ? ' [lite-mode]' : '') +
+      (locatorFallbackExtractionUsed ? ' [locator-fallback]' : '') +
+      (cdpSnapshotExtractionUsed ? ' [cdp-snapshot]' : '')
     );
 
     // Analysis retry — when first pass yielded 0 nodes, attempt once more in a fresh defended context
@@ -618,7 +705,7 @@ export async function runAnalysis({
 
       let retryCtx = null;
       try {
-        retryCtx = await createFreshContext(browser, { storageState: storageStatePath });
+        retryCtx = await createFreshContext(browser, { storageState: storageStatePath, blockResources });
         if (navDefenseEnabled) {
           await installNavigationDefense(retryCtx);
         }
@@ -658,7 +745,29 @@ export async function runAnalysis({
 
         // Re-extract DOM
         const retryMeta = await getPageMeta(retryPage).catch(() => null);
-        const retryNodeResult = await extractStaticNodes(retryPage, CONFIG.NODE_FILTER).catch(() => null);
+        let retryNodeResult = await extractStaticNodes(retryPage, CONFIG.NODE_FILTER).catch(() => null);
+        if ((retryNodeResult?.nodes?.length ?? 0) === 0) {
+          const retryLiteResult = await extractStaticNodesLite(retryPage).catch(() => null);
+          if ((retryLiteResult?.nodes?.length ?? 0) > 0) {
+            retryNodeResult = retryLiteResult;
+            liteExtractionUsed = true;
+            console.log(`[phase1-retry] lite fallback recovered ${retryLiteResult.nodes.length} nodes`);
+          } else {
+            const retryLocatorResult = await extractStaticNodesLocatorFallback(retryPage).catch(() => null);
+            if ((retryLocatorResult?.nodes?.length ?? 0) > 0) {
+              retryNodeResult = retryLocatorResult;
+              locatorFallbackExtractionUsed = true;
+              console.log(`[phase1-retry] locator fallback recovered ${retryLocatorResult.nodes.length} nodes (errors=${retryLocatorResult.locatorErrors ?? 0})`);
+            } else {
+              const retryCdpResult = await extractStaticNodesCdpSnapshotFallback(retryPage).catch(() => null);
+              if ((retryCdpResult?.nodes?.length ?? 0) > 0) {
+                retryNodeResult = retryCdpResult;
+                cdpSnapshotExtractionUsed = true;
+                console.log(`[phase1-retry] CDP snapshot fallback recovered ${retryCdpResult.nodes.length} nodes (layout=${retryCdpResult.cdpSnapshotStats?.layoutCount ?? 0})`);
+              }
+            }
+          }
+        }
         const retryLinks      = await getPageLinks(retryPage).catch(() => null);
 
         const retryNodes     = retryNodeResult?.nodes ?? [];
@@ -739,6 +848,7 @@ export async function runAnalysis({
       const stopReason = `final rendered URL moved to ${finalRenderedHost}, outside root host ${rootHost}`;
       console.log(`[scope] STOP (redirect) — ${stopReason}`);
       await baseCtx.close();
+      baseCtxClosed = true;
 
       const stoppedReport = {
         jobId,
@@ -867,7 +977,7 @@ export async function runAnalysis({
     // Per requirements, baseline analysis must proceed directly to the final
     // report. No trigger candidates are discovered or executed; downstream
     // counters and report fields use empty stubs.
-    await baseCtx.close();
+    // Context is closed after final defense-state collection below.
 
     const allCandidates = [];
     const triggerResults = [];
@@ -908,6 +1018,8 @@ export async function runAnalysis({
     if (finalDefenseState) {
       blockedNavigationCount += finalDefenseState.blocked;
     }
+    await baseCtx.close();
+    baseCtxClosed = true;
 
     const phase1Summary = {
       // ── Raw vs. labeled node counts ─────────────────────────────────────────
@@ -948,6 +1060,12 @@ export async function runAnalysis({
         partiallyBlocked:      stabResult.partiallyBlocked,
       },
       evaluateDegradation,
+      fallbackExtraction: {
+        liteExtractionUsed,
+        locatorFallbackExtractionUsed,
+        cdpSnapshotExtractionUsed,
+        extractedVia: nodeResult.extractedVia ?? null,
+      },
     };
 
     console.log('[phase1] complete');
@@ -1380,6 +1498,8 @@ export async function runAnalysis({
         analysisRetryImprovedNodeCount,
         // Lite-mode fallback tracking
         liteExtractionUsed,
+        locatorFallbackExtractionUsed,
+        cdpSnapshotExtractionUsed,
         // Quality gate fields
         phase1QualityState:       finalQuality.phase1QualityState,
         domExtractionSucceeded:   finalQuality.domExtractionSucceeded,
@@ -1537,6 +1657,8 @@ export async function runAnalysis({
           analysisRetryAttempted,
           analysisRetrySucceeded,
           liteExtractionUsed,
+          locatorFallbackExtractionUsed,
+          cdpSnapshotExtractionUsed,
           stabResult,
           introOverlay,
           queueItems,
@@ -1609,11 +1731,78 @@ export async function runAnalysis({
     };
 
   } finally {
+    if (baseCtx && !baseCtxClosed) await baseCtx.close().catch(() => {});
     if (_ownsBrowser && browser) await browser.close().catch(() => {});
   }
 }
 
 // ── Private helpers ────────────────────────────────────────────────────────────
+
+function buildManualVerificationReport({
+  jobId,
+  startedAt,
+  originalUrl,
+  requestUrl,
+  rootHost,
+  requestHost,
+  finalUrl,
+  readinessResult,
+  automationChallenge,
+  jobDirName,
+}) {
+  const hostname = (() => { try { return new URL(finalUrl).hostname; } catch { return requestHost; } })();
+  const normalizedPath = (() => { try { return new URL(finalUrl).pathname || '/'; } catch { return '/'; } })();
+
+  return {
+    jobId,
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    currentPageStatus: 'manual_verification_required',
+    status: 'manual_verification_required',
+    input: { originalUrl, requestUrl },
+    scope: {
+      rootHost,
+      requestHost,
+      requestAllowed: true,
+      finalRenderedHost: hostname,
+      finalRenderedAllowed: hostname === rootHost,
+      stopReason: 'automation_challenge_detected',
+    },
+    page: {
+      finalUrl,
+      title: null,
+      hostname,
+      normalizedPath,
+      status: 'manual_verification_required',
+      screenshots: {
+        baseline: toRelPath('outputs', jobDirName, 'challenge.png'),
+      },
+    },
+    automationChallenge: {
+      present: true,
+      challengeTypes: automationChallenge.challengeTypes,
+      evidence: automationChallenge.evidence,
+      action: automationChallenge.action,
+      note: 'Automation stopped intentionally. CAPTCHA and bot-check challenges require manual verification and are not solved or bypassed by AutoQA.',
+      artifactFile: toRelPath('outputs', jobDirName, 'automation-challenge.json'),
+    },
+    renderReadiness: {
+      degradedMode: readinessResult.degradedMode,
+      readinessScore: readinessResult.readinessScore,
+      message: readinessResult.message ?? null,
+      warnings: readinessResult.warnings ?? [],
+    },
+    nodeSummary: { totalNodes: 0, sourcePageCount: 0 },
+    elementSummary: { totalElements: 0, sourcePageCount: 0 },
+    nodes: [],
+    elements: [],
+    phase1: null,
+    phase3: null,
+    graphUpdate: null,
+    candidateSummary: null,
+    queueSummary: null,
+  };
+}
 
 async function writeJson(filePath, data) {
   await fs.writeFile(filePath, JSON.stringify(data, null, 2), 'utf8');

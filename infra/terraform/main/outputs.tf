@@ -118,7 +118,7 @@ output "ai_instance_id" {
 }
 
 output "ai_ec2_public_ip" {
-  description = "AI EC2 공인 IP (Spot 종료 후 재할당 시 변경될 수 있음)"
+  description = "AI EC2 공인 IP (Stop/Start 후 재할당 시 변경될 수 있음)"
   value       = aws_instance.ai.public_ip
 }
 

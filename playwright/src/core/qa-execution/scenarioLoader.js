@@ -13,7 +13,25 @@ export function loadScenarios(suite, scenarioIds) {
 export async function loadAnalysisReport(suite) {
   const jobId = suite?.analysisJobId ?? suite?.analysisContext?.analysisJobId;
   if (!jobId) return null;
-  const jobDir = join(OUTPUTS_DIR, jobId);
+
+  const candidateJobDirs = [
+    join(OUTPUTS_DIR, 'web', jobId),
+    join(OUTPUTS_DIR, jobId),
+  ];
+
+  for (const jobDir of candidateJobDirs) {
+    const rootCandidate = join(jobDir, 'final-report.json');
+    const rootReport = await tryReadJson(rootCandidate);
+    if (rootReport) return rootReport;
+
+    const pageReport = await tryReadFirstPageReport(jobDir);
+    if (pageReport) return pageReport;
+  }
+
+  return null;
+}
+
+async function tryReadFirstPageReport(jobDir) {
   try {
     const pagesDir = join(jobDir, 'pages');
     const entries = await readdir(pagesDir, { withFileTypes: true });
@@ -24,8 +42,7 @@ export async function loadAnalysisReport(suite) {
       if (report) return report;
     }
   } catch { /* pages dir may not exist */ }
-  const rootCandidate = join(jobDir, 'final-report.json');
-  return tryReadJson(rootCandidate);
+  return null;
 }
 
 async function tryReadJson(p) {

@@ -24,21 +24,35 @@ function makeLogger() {
 export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, headless, stopOnFailure, maxParallelScenarios, record = true, runType, selection } = {}) {
   const { log, lines: executionLog } = makeLogger();
 
-  // 1. Validate
+  // 1. Load analysis report before validation so targetRef/page consistency can be checked.
   log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
   log(`Suite: ${suite?.suiteId ?? '(unknown)'}  ${suite?.title ?? ''}`);
-  const validation = await validateSuite(suite);
+
+  let analysis = analysisReport ?? null;
+  let reportSource = '직접 제공';
+  if (!analysis) {
+    analysis = await loadAnalysisReport(suite);
+    const jobId = suite?.analysisContext?.analysisJobId ?? suite?.analysisJobId;
+    reportSource = analysis ? `자동 로드 (jobId=${jobId})` : '없음';
+  }
+  log(`분석 리포트: ${analysis ? `로드 완료 [${reportSource}]  요소 수=${analysis.elements?.length ?? 0}` : '없음 — locatorFallback 전용으로 실행'}`);
+
+  // 2. Validate
+  const validation = await validateSuite(suite, { analysisReport: analysis });
   if (!validation.valid) {
     log(`❌ 유효성 검사 실패 (${validation.errors.length}개 오류):`);
     validation.errors.forEach(e => log(`   • ${e}`));
-    throw new Error(`스위트 유효성 검사 실패:\n${validation.errors.join('\n')}`);
+    const err = new Error(`스위트 유효성 검사 실패:\n${validation.errors.join('\n')}`);
+    err.validationErrors = validation.errors;
+    err.validationWarnings = validation.warnings ?? [];
+    throw err;
   }
   if (validation.warnings?.length) {
     validation.warnings.forEach(w => log(`   ⚠ ${w}`));
   }
   log(`✔ 유효성 검사 통과`);
 
-  // 2. Load defaults + scenarios
+  // 3. Load defaults + scenarios
   const suiteDefaults = resolveDefaults(suite, {
     headless:             headless             ?? undefined,
     stopOnFailure:        stopOnFailure        ?? undefined,
@@ -55,16 +69,6 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
   }
   if (scenarios.length === 0) throw new Error('스위트에서 매칭되는 시나리오를 찾을 수 없습니다.');
   log(`runType=${suiteDefaults.runType ?? '-'}  실행할 시나리오: ${scenarios.length}개  [${scenarios.map(s => s.scenarioId).join(', ')}]`);
-
-  // 3. Load analysis report
-  let analysis = analysisReport ?? null;
-  let reportSource = '직접 제공';
-  if (!analysis) {
-    analysis = await loadAnalysisReport(suite);
-    const jobId = suite?.analysisContext?.analysisJobId ?? suite?.analysisJobId;
-    reportSource = analysis ? `자동 로드 (jobId=${jobId})` : '없음';
-  }
-  log(`분석 리포트: ${analysis ? `로드 완료 [${reportSource}]  요소 수=${analysis.elements?.length ?? 0}` : '없음 — locatorFallback 전용으로 실행'}`);
 
   // 4. Prepare output dirs (runId assigned now so video dirs exist before context opens)
   // Use timestamp-prefixed ID so directories sort chronologically on the filesystem.

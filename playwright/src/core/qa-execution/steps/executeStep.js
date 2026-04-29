@@ -3,6 +3,7 @@ import { setupSignals, collectSignals } from '../signals/waitForSignals.js';
 import { ERROR_CODES }                 from '../errors/errorCodes.js';
 import { normalizePlaywrightError }    from '../errors/normalizePlaywrightError.js';
 import { showStepFocus }               from '../visual/focusIndicator.js';
+import { detectAutomationChallenge }    from '../../qa-analysis/phase1/renderReadinessChecker.js';
 
 import { executeGotoStep }          from './executeGotoStep.js';
 import { executeFillStep }          from './executeFillStep.js';
@@ -19,6 +20,7 @@ import { executePressStep }         from './executePressStep.js';
 
 /** Steps that do NOT need an element locator. */
 const PAGE_SCOPE_TYPES = new Set(['goto', 'scroll', 'expect', 'press', 'waitFor']);
+const MAX_STEP_TIMEOUT_MS = 120_000;
 
 const HANDLERS = {
   goto:            executeGotoStep,
@@ -56,6 +58,8 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
   const startedAt = new Date().toISOString();
   const t0        = Date.now();
   const handler   = HANDLERS[step.type];
+  const stepTimeoutMs = resolveStepTimeout(step, policy);
+  const deadline = Date.now() + stepTimeoutMs;
 
   if (!handler) {
     const msg = `지원하지 않는 스텝 유형: "${step.type}"`;
@@ -80,7 +84,6 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
         error: `요소를 찾을 수 없음: 스텝 "${step.stepId ?? step.type}" — analysisRef 및 locatorFallback 모두 실패`,
         logs: [`[target] nodeId=${resolutionResult?.nodeId}  locatorKind=${resolutionResult?.locatorKind}  value=${resolutionResult?.locatorValue}`],
         resolutionResult,
-        logs: [],
       });
     }
   }
@@ -94,12 +97,35 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
   // 있도록 캡션 + 펄스 링을 잠깐 띄웁니다. goto/스크롤처럼 navigation 이
   // 발생하는 스텝은 어차피 직후 페이지가 갈아엎이므로 페이지 컨텍스트
   // 손실에 안전한 best-effort 호출입니다.
-  await showStepFocus(page, step, locator);
+  await showStepFocus(page, step, locator).catch(() => {});
 
   // ── Run the step handler ─────────────────────────────────────────────────
   let handlerResult;
   try {
-    handlerResult = await handler(page, step, state, elementMap, policy, locator, ctx);
+    handlerResult = await withTimeout(
+      handler(page, step, state, elementMap, policy, locator, ctx),
+      remainingTimeoutMs(deadline),
+      `Timeout ${stepTimeoutMs}ms exceeded while running step "${step.stepId ?? step.type}"`,
+    );
+    if (handlerResult.status === 'passed' && shouldStopOnAutomationChallenge(policy)) {
+      const challenge = await withTimeout(
+        detectAutomationChallenge(page),
+        remainingTimeoutMs(deadline),
+        `Timeout ${stepTimeoutMs}ms exceeded while checking automation challenge for step "${step.stepId ?? step.type}"`,
+      ).catch(() => null);
+      if (challenge?.present) {
+        handlerResult = {
+          status: 'failed',
+          errorCode: ERROR_CODES.MANUAL_VERIFICATION_REQUIRED,
+          error: '자동화 챌린지가 감지되어 수동 확인이 필요합니다.',
+          logs: [
+            `challengeTypes=${challenge.challengeTypes.join(',') || 'unknown'}`,
+            'CAPTCHA/봇 검증은 자동 풀이 또는 우회를 시도하지 않습니다.',
+          ],
+          automationChallenge: challenge,
+        };
+      }
+    }
   } catch (e) {
     const { code, message } = normalizePlaywrightError(e);
     handlerResult = {
@@ -111,7 +137,21 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
   }
 
   // ── Collect signal results ───────────────────────────────────────────────
-  const signalResults = await collectSignals(observations);
+  let signalResults = [];
+  try {
+    signalResults = await withTimeout(
+      collectSignals(observations),
+      remainingTimeoutMs(deadline),
+      `Timeout ${stepTimeoutMs}ms exceeded while collecting signals for step "${step.stepId ?? step.type}"`,
+    );
+  } catch (e) {
+    const { code, message } = normalizePlaywrightError(e);
+    if (handlerResult.status === 'passed') {
+      handlerResult.status = 'failed';
+      handlerResult.errorCode = code;
+      handlerResult.error = message;
+    }
+  }
 
   // Required signal failures degrade the step status.
   const failedRequired = signalResults.filter(s => s.required && !s.passed);
@@ -132,6 +172,28 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
 
 function elapsed(t0) { return Date.now() - t0; }
 
+function resolveStepTimeout(step, policy) {
+  const raw = Number(step.timeoutMs ?? policy.timeoutMs ?? 10_000);
+  if (!Number.isFinite(raw) || raw <= 0) return 10_000;
+  return Math.min(Math.floor(raw), MAX_STEP_TIMEOUT_MS);
+}
+
+function remainingTimeoutMs(deadline) {
+  return Math.max(1, deadline - Date.now());
+}
+
+function shouldStopOnAutomationChallenge(policy) {
+  return policy?.safety?.stopOnAutomationChallenge ?? process.env.QA_STOP_ON_AUTOMATION_CHALLENGE !== 'false';
+}
+
+function withTimeout(promise, timeoutMs, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 function buildResult(step, status, startedAt, durationMs, extra = {}) {
   const finishedAt = new Date(Date.parse(startedAt) + durationMs).toISOString();
   return {
@@ -151,5 +213,6 @@ function buildResult(step, status, startedAt, durationMs, extra = {}) {
     assertionResult:      extra.assertionResult ?? null,
     expectedSignalResults: extra.expectedSignalResults ?? [],
     artifacts:            extra.artifacts       ?? [],
+    automationChallenge:  extra.automationChallenge ?? null,
   };
 }

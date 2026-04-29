@@ -29,6 +29,24 @@
       "failureBlocks": false,
       "failureMessage": "No matching network request observed"
     },
+    "popupOpened": {
+      "description": "A click opens a new page/tab. The popup is observed and may be closed by the executor after its URL is captured.",
+      "required": true,
+      "defaultTimeoutMs": 8000,
+      "fields": [],
+      "observationMethod": "context.waitForEvent('page', { timeout })",
+      "failureBlocks": true,
+      "failureMessage": "Expected a new tab/popup to open but none was observed"
+    },
+    "popupUrlContains": {
+      "description": "A click opens a new page/tab whose URL contains urlContains. Use this for target=_blank/window.open navigation instead of current-page urlChanged.",
+      "required": true,
+      "defaultTimeoutMs": 8000,
+      "fields": ["urlContains"],
+      "observationMethod": "context.waitForEvent('page', { timeout }) then compare popup.url()",
+      "failureBlocks": true,
+      "failureMessage": "Expected popup URL to contain the requested substring"
+    },
     "domChanged": {
       "description": "DOM must change (MutationObserver detects childList/attributes/characterData change).",
       "required": true,

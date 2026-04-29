@@ -41,6 +41,10 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
         scenarioOverrides.safety?.allowExternalNavigation
         ?? safetyD.allowExternalNavigation
         ?? false,
+      stopOnAutomationChallenge:
+        scenarioOverrides.safety?.stopOnAutomationChallenge
+        ?? safetyD.stopOnAutomationChallenge
+        ?? process.env.QA_STOP_ON_AUTOMATION_CHALLENGE !== 'false',
     },
     baseURL: scenarioOverrides.baseURL ?? suiteDefaults.baseURL ?? envBaseURL,
     // Max scenarios executed concurrently (suite-level only — per-scenario

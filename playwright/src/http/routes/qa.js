@@ -35,21 +35,27 @@ import express               from 'express';
 import { readdir, readFile }  from 'node:fs/promises';
 import { join }               from 'node:path';
 import { runScenarioSuite }  from '../../core/qa-execution/index.js';
+import { loadAnalysisReport } from '../../core/qa-execution/scenarioLoader.js';
 import { validateSuite }     from '../../core/qa/validator.js';
 
 const router = express.Router();
 const QA_RUNS_DIR = 'outputs/qa-runs';
 
 // ── POST /qa/validate ─────────────────────────────────────────────────────────
-router.post('/qa/validate', (req, res) => {
-  const { suite } = req.body ?? {};
+router.post('/qa/validate', async (req, res) => {
+  const { suite, analysisReport = null } = req.body ?? {};
   if (!suite) {
     return res.status(400).json({ status: 'error', error: 'Request body must include "suite"' });
   }
 
   try {
-    const result = validateSuite(suite);
-    res.json(result);
+    const effectiveAnalysisReport = analysisReport ?? await loadAnalysisReport(suite);
+    const result = validateSuite(suite, { analysisReport: effectiveAnalysisReport });
+    res.json({
+      ...result,
+      analysisReportLoaded: Boolean(effectiveAnalysisReport),
+      analysisJobId: suite?.analysisContext?.analysisJobId ?? suite?.analysisJobId ?? null,
+    });
   } catch (err) {
     console.error('[qa/validate] Unexpected error:', err.message);
     res.status(500).json({ status: 'error', error: err.message });

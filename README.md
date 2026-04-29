@@ -87,3 +87,5 @@ docker compose up --build
 | [docs/api-overview.md](docs/api-overview.md) | REST API 엔드포인트 목록 |
 | [docs/realtime-events.md](docs/realtime-events.md) | Redis Pub/Sub & WebSocket 이벤트 명세 |
 | [docs/demo-scenario.md](docs/demo-scenario.md) | 데모 시연 시나리오 |
+| [docs/qa-pipeline-sqs-contract.md](docs/qa-pipeline-sqs-contract.md) | SQS 기반 Playwright 분석/실행 계약 및 산출물 규격 |
+| [docs/qa-ai-scenario-generation-contract.md](docs/qa-ai-scenario-generation-contract.md) | AI 서버용 QA 시나리오 생성 계약 |

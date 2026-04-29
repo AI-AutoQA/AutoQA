@@ -33,17 +33,17 @@ export default function LoginPage() {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col">
-      <h1 className="mb-7 text-center text-4xl font-extrabold tracking-tight text-white">
+      <h1 className="mb-5 text-center text-4xl font-extrabold tracking-tight text-white">
         로그인
       </h1>
 
       {error && (
-        <div className="mb-5 rounded-xl bg-[rgba(255,134,153,0.08)] px-4 py-3 text-sm text-status-err shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
+        <div className="mb-4 rounded-xl bg-[rgba(255,134,153,0.08)] px-4 py-3 text-sm text-status-err shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
           {error}
         </div>
       )}
 
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-3.5">
         <Input
           label="아이디"
           type="text"
@@ -64,13 +64,13 @@ export default function LoginPage() {
         />
       </div>
 
-      <div className="mt-7">
+      <div className="mt-5">
         <Button type="submit" fullWidth size="lg" loading={loading}>
           로그인
         </Button>
       </div>
 
-      <div className="mt-6 flex justify-between text-sm font-semibold">
+      <div className="mt-4 flex justify-between text-sm font-semibold">
         <Link
           to="/forgot-id"
           className="text-ink-soft transition-colors hover:text-white"

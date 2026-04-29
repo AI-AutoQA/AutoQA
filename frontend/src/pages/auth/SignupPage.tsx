@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { ReactNode, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import Button from '@/components/common/Button'
 import Input from '@/components/common/Input'
@@ -14,6 +14,36 @@ function passwordHasTwoKinds(pw: string) {
   const hasDigit = /[0-9]/.test(pw)
   const hasSpecial = /[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?`~]/.test(pw)
   return [hasLetter, hasDigit, hasSpecial].filter(Boolean).length >= 2
+}
+
+/** Inline glass input — used in field-row layout next to a side button. */
+const inputClass = [
+  'w-full flex-1 min-w-0 rounded-2xl bg-transparent px-5 py-3 text-base text-white font-medium outline-none backdrop-blur-[2px]',
+  'placeholder:text-[rgba(200,225,255,0.4)] placeholder:font-normal',
+  'transition-[box-shadow] duration-200 shadow-input focus:shadow-input-focus',
+  'disabled:opacity-60 disabled:cursor-not-allowed',
+].join(' ')
+
+interface FieldProps {
+  label: string
+  children: ReactNode
+  error?: string
+  notice?: string
+}
+
+function Field({ label, children, error, notice }: FieldProps) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label className="text-xs font-bold uppercase tracking-[0.18em] text-ink-soft">
+        {label}
+      </label>
+      {children}
+      {error && <p className="text-xs font-medium text-status-err">{error}</p>}
+      {!error && notice && (
+        <p className="text-xs font-medium text-status-ok">✓ {notice}</p>
+      )}
+    </div>
+  )
 }
 
 export default function SignupPage() {
@@ -176,24 +206,23 @@ export default function SignupPage() {
     form.confirmPassword.length > 0
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-5">
-      <div>
-        <h2 className="text-xl font-bold text-white">회원가입</h2>
-        <p className="text-sm text-ink-mute mt-1">새 계정을 만들어보세요</p>
-      </div>
+    <form onSubmit={handleSubmit} className="flex flex-col">
+      <h1 className="mb-5 text-center text-4xl font-extrabold tracking-tight text-white">
+        회원가입
+      </h1>
 
       {submitError && (
-        <div className="text-sm text-status-err bg-[rgba(255,134,153,0.08)] rounded-lg px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
+        <div className="mb-4 rounded-xl bg-[rgba(255,134,153,0.08)] px-4 py-3 text-sm text-status-err shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
           {submitError}
         </div>
       )}
 
-      {/* 이메일 + 인증요청 */}
-      <div className="flex flex-col gap-1">
-        <label className="text-xs font-bold uppercase tracking-[0.18em] text-ink-soft">이메일</label>
-        <div className="flex gap-2">
-          <div className="flex-1">
-            <Input
+      <div className="flex flex-col gap-3.5">
+        {/* Email + 인증요청 */}
+        <Field label="이메일" error={errors.email} notice={notice.email}>
+          <div className="flex gap-2">
+            <input
+              className={inputClass}
               type="email"
               placeholder="name@example.com"
               value={form.email}
@@ -202,63 +231,54 @@ export default function SignupPage() {
               required
               autoComplete="email"
             />
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              onClick={handleSendCode}
+              loading={loadingSendCode}
+              disabled={!!emailToken}
+              className="shrink-0 px-5"
+            >
+              {emailSent ? '재발송' : '인증요청'}
+            </Button>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={handleSendCode}
-            loading={loadingSendCode}
-            disabled={!!emailToken}
-            className="shrink-0"
-          >
-            {emailSent ? '재발송' : '인증요청'}
-          </Button>
-        </div>
-        {errors.email && <p className="text-xs text-status-err">{errors.email}</p>}
-        {!errors.email && notice.email && (
-          <p className="text-xs text-accent">{notice.email}</p>
-        )}
-      </div>
+        </Field>
 
-      {/* 인증코드 (발송 후 표시) */}
-      {emailSent && (
-        <div className="flex flex-col gap-1">
-          <label className="text-xs font-bold uppercase tracking-[0.18em] text-ink-soft">인증코드</label>
-          <div className="flex gap-2">
-            <div className="flex-1">
-              <Input
+        {/* Code (appears after sending) */}
+        {emailSent && (
+          <Field label="인증코드" error={errors.code} notice={notice.code}>
+            <div className="flex gap-2">
+              <input
+                className={inputClass}
                 type="text"
                 placeholder="이메일로 받은 인증코드"
                 value={form.code}
                 onChange={update('code')}
                 disabled={!!emailToken}
                 autoComplete="one-time-code"
+                inputMode="numeric"
               />
+              <Button
+                type="button"
+                variant="outline"
+                size="md"
+                onClick={handleVerifyCode}
+                loading={loadingVerifyCode}
+                disabled={!!emailToken}
+                className="shrink-0 px-5"
+              >
+                {emailToken ? '인증됨' : '확인'}
+              </Button>
             </div>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleVerifyCode}
-              loading={loadingVerifyCode}
-              disabled={!!emailToken}
-              className="shrink-0"
-            >
-              {emailToken ? '인증됨' : '확인'}
-            </Button>
-          </div>
-          {errors.code && <p className="text-xs text-status-err">{errors.code}</p>}
-          {!errors.code && notice.code && (
-            <p className="text-xs text-status-ok">✓ {notice.code}</p>
-          )}
-        </div>
-      )}
+          </Field>
+        )}
 
-      {/* 아이디 + 중복확인 */}
-      <div className="flex flex-col gap-1">
-        <label className="text-xs font-bold uppercase tracking-[0.18em] text-ink-soft">아이디</label>
-        <div className="flex gap-2">
-          <div className="flex-1">
-            <Input
+        {/* Username + 중복확인 */}
+        <Field label="아이디" error={errors.username} notice={notice.username}>
+          <div className="flex gap-2">
+            <input
+              className={inputClass}
               type="text"
               placeholder="영문 또는 영문+숫자"
               value={form.username}
@@ -266,59 +286,66 @@ export default function SignupPage() {
               required
               autoComplete="username"
             />
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              onClick={handleCheckUsername}
+              loading={loadingCheckUsername}
+              disabled={usernameChecked}
+              className="shrink-0 px-5"
+            >
+              {usernameChecked ? '확인됨' : '중복확인'}
+            </Button>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={handleCheckUsername}
-            loading={loadingCheckUsername}
-            disabled={usernameChecked}
-            className="shrink-0"
-          >
-            {usernameChecked ? '확인됨' : '중복확인'}
-          </Button>
-        </div>
-        {errors.username && (
-          <p className="text-xs text-status-err">{errors.username}</p>
-        )}
-        {!errors.username && notice.username && (
-          <p className="text-xs text-status-ok">✓ {notice.username}</p>
-        )}
+        </Field>
+
+        {/* Password */}
+        <Input
+          label="비밀번호"
+          type="password"
+          placeholder="영문/숫자/특수문자 중 2종 이상"
+          value={form.password}
+          onChange={update('password')}
+          error={errors.password}
+          hint="영문, 숫자, 특수문자 중 최소 2종류 이상 포함"
+          required
+          autoComplete="new-password"
+        />
+
+        {/* Confirm */}
+        <Input
+          label="비밀번호 확인"
+          type="password"
+          placeholder="비밀번호 재입력"
+          value={form.confirmPassword}
+          onChange={update('confirmPassword')}
+          error={errors.confirmPassword}
+          required
+          autoComplete="new-password"
+        />
       </div>
 
-      <Input
-        label="비밀번호"
-        type="password"
-        placeholder="영문/숫자/특수문자 중 2종 이상"
-        value={form.password}
-        onChange={update('password')}
-        error={errors.password}
-        hint="영문, 숫자, 특수문자 중 최소 2종류 이상 포함"
-        required
-        autoComplete="new-password"
-      />
+      <div className="mt-5">
+        <Button
+          type="submit"
+          fullWidth
+          size="lg"
+          loading={loadingSubmit}
+          disabled={!canSubmit}
+        >
+          계정 생성
+        </Button>
+      </div>
 
-      <Input
-        label="비밀번호 확인"
-        type="password"
-        placeholder="비밀번호 재입력"
-        value={form.confirmPassword}
-        onChange={update('confirmPassword')}
-        error={errors.confirmPassword}
-        required
-        autoComplete="new-password"
-      />
-
-      <Button type="submit" fullWidth loading={loadingSubmit} disabled={!canSubmit}>
-        회원가입
-      </Button>
-
-      <p className="text-center text-sm text-ink-mute">
-        이미 계정이 있으신가요?{' '}
-        <Link to="/login" className="text-accent font-medium hover:text-white hover:underline transition-colors">
-          로그인
+      <div className="mt-4 text-center text-sm font-semibold">
+        <Link
+          to="/login"
+          className="text-ink-soft transition-colors hover:text-white"
+        >
+          ← 이미 계정이 있으신가요?
         </Link>
-      </p>
+      </div>
     </form>
   )
 }

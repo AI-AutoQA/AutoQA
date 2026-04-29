@@ -566,6 +566,16 @@
       drop-shadow(0 0 18px rgba(251, 191, 36, 0.55));
   }
 
+  /* Auth card — hide scrollbar so the long flows (signup, recovery)
+     scroll silently inside the card without visible chrome. */
+  .auth-card-scroll::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+  .auth-card-scroll {
+    scrollbar-width: none;
+  }
+
   /* Pill nav (top-bar segmented) */
   .nav-pill {
     display: inline-flex;

@@ -32,29 +32,27 @@ export default function LoginPage() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-5">
-      <div>
-        <h2 className="text-xl font-bold text-white">로그인</h2>
-        <p className="text-sm text-ink-mute mt-1">계정에 로그인하세요</p>
-      </div>
+    <form onSubmit={handleSubmit} className="flex flex-col">
+      <h1 className="mb-7 text-center text-4xl font-extrabold tracking-tight text-white">
+        로그인
+      </h1>
 
       {error && (
-        <div className="text-sm text-status-err bg-[rgba(255,134,153,0.08)] rounded-lg px-3 py-2 shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
+        <div className="mb-5 rounded-xl bg-[rgba(255,134,153,0.08)] px-4 py-3 text-sm text-status-err shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
           {error}
         </div>
       )}
 
-      <Input
-        label="아이디"
-        type="text"
-        placeholder="아이디를 입력하세요"
-        value={form.username}
-        onChange={(e) => setForm({ ...form, username: e.target.value })}
-        required
-        autoComplete="username"
-      />
-
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-5">
+        <Input
+          label="아이디"
+          type="text"
+          placeholder="tony_stark"
+          value={form.username}
+          onChange={(e) => setForm({ ...form, username: e.target.value })}
+          required
+          autoComplete="username"
+        />
         <Input
           label="비밀번호"
           type="password"
@@ -64,26 +62,28 @@ export default function LoginPage() {
           required
           autoComplete="current-password"
         />
-        <div className="flex justify-end">
-          <Link
-            to="/forgot-id"
-            className="text-xs text-accent hover:text-white hover:underline transition-colors"
-          >
-            ID · PW 찾기
-          </Link>
-        </div>
       </div>
 
-      <Button type="submit" fullWidth loading={loading}>
-        로그인
-      </Button>
+      <div className="mt-7">
+        <Button type="submit" fullWidth size="lg" loading={loading}>
+          로그인
+        </Button>
+      </div>
 
-      <p className="text-center text-sm text-ink-mute">
-        계정이 없으신가요?{' '}
-        <Link to="/signup" className="text-accent font-medium hover:text-white hover:underline transition-colors">
-          회원가입
+      <div className="mt-6 flex justify-between text-sm font-semibold">
+        <Link
+          to="/forgot-id"
+          className="text-ink-soft transition-colors hover:text-white"
+        >
+          ID · PW 찾기
         </Link>
-      </p>
+        <Link
+          to="/signup"
+          className="text-ink-soft transition-colors hover:text-white"
+        >
+          회원가입 →
+        </Link>
+      </div>
     </form>
   )
 }

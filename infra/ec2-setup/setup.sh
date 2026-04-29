@@ -40,6 +40,7 @@ sudo ufw allow 22/tcp comment 'SSH'
 sudo ufw allow 80/tcp comment 'HTTP'
 sudo ufw allow 443/tcp comment 'HTTPS'
 sudo ufw allow 8443/tcp comment 'Jenkins via Nginx (SSL)'
+sudo ufw allow 8081/tcp comment 'Redis Commander via Nginx (SSL)'
 # Redis: NAT Gateway EIP에서만 허용 (terraform output nat_eip 값으로 교체)
 # terraform apply 후 아래 IP를 실제 NAT EIP로 변경:
 #   sudo ufw delete allow 6379/tcp
@@ -162,7 +163,7 @@ echo "    -a fetch-config -m ec2 -s \\"
 echo "    -c file:/home/\$USER/ec2-setup/cloudwatch-agent.json"
 echo ""
 echo "■ 컨테이너 실행"
-echo "  cd ~/ec2-setup && docker compose up -d redis jenkins"
+echo "  cd ~/ec2-setup && docker compose up -d redis redis-commander jenkins"
 echo ""
 echo "■ 설치 상태 점검"
 echo "  cd ~/ec2-setup && bash check-status.sh"

@@ -16,7 +16,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
     const inputId = id ?? generatedId
 
     return (
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-1">
         {label && (
           <label
             htmlFor={inputId}
@@ -29,7 +29,7 @@ const Input = forwardRef<HTMLInputElement, InputProps>(
           ref={ref}
           id={inputId}
           className={[
-            'w-full rounded-2xl px-5 py-3 text-base text-white font-medium',
+            'w-full rounded-2xl px-5 py-2.5 text-base text-white font-medium',
             'bg-transparent border-0 outline-none',
             'backdrop-blur-[2px]',
             'placeholder:text-[rgba(200,225,255,0.4)] placeholder:font-normal',

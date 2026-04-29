@@ -21,8 +21,8 @@ export default function AuthLayout() {
             'flex w-full max-w-[440px] flex-col justify-center overflow-y-auto',
             /* card height + wrap padding (64px) === 100vh exactly,
                so the page never scrolls. */
-            'h-[calc(100vh-64px)] max-h-[860px] min-h-[600px]',
-            'px-10 py-8',
+            'h-[calc(100vh-64px)] max-h-[920px] min-h-[600px]',
+            'px-10 py-5',
             'max-md:h-auto max-md:max-h-none max-md:min-h-0 max-md:px-7 max-md:py-10',
           ].join(' ')}
         >

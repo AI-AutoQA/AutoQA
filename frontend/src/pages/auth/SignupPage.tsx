@@ -18,7 +18,7 @@ function passwordHasTwoKinds(pw: string) {
 
 /** Inline glass input — used in field-row layout next to a side button. */
 const inputClass = [
-  'w-full flex-1 min-w-0 rounded-2xl bg-transparent px-5 py-3 text-base text-white font-medium outline-none backdrop-blur-[2px]',
+  'w-full flex-1 min-w-0 rounded-2xl bg-transparent px-5 py-2.5 text-base text-white font-medium outline-none backdrop-blur-[2px]',
   'placeholder:text-[rgba(200,225,255,0.4)] placeholder:font-normal',
   'transition-[box-shadow] duration-200 shadow-input focus:shadow-input-focus',
   'disabled:opacity-60 disabled:cursor-not-allowed',
@@ -33,7 +33,7 @@ interface FieldProps {
 
 function Field({ label, children, error, notice }: FieldProps) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1">
       <label className="text-xs font-bold uppercase tracking-[0.18em] text-ink-soft">
         {label}
       </label>
@@ -207,17 +207,17 @@ export default function SignupPage() {
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col">
-      <h1 className="mb-5 text-center text-4xl font-extrabold tracking-tight text-white">
+      <h1 className="mb-3 text-center text-4xl font-extrabold tracking-tight text-white">
         회원가입
       </h1>
 
       {submitError && (
-        <div className="mb-4 rounded-xl bg-[rgba(255,134,153,0.08)] px-4 py-3 text-sm text-status-err shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
+        <div className="mb-3 rounded-xl bg-[rgba(255,134,153,0.08)] px-4 py-3 text-sm text-status-err shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
           {submitError}
         </div>
       )}
 
-      <div className="flex flex-col gap-3.5">
+      <div className="flex flex-col gap-2.5">
         {/* Email + 인증요청 */}
         <Field label="이메일" error={errors.email} notice={notice.email}>
           <div className="flex gap-2">
@@ -245,34 +245,32 @@ export default function SignupPage() {
           </div>
         </Field>
 
-        {/* Code (appears after sending) */}
-        {emailSent && (
-          <Field label="인증코드" error={errors.code} notice={notice.code}>
-            <div className="flex gap-2">
-              <input
-                className={inputClass}
-                type="text"
-                placeholder="이메일로 받은 인증코드"
-                value={form.code}
-                onChange={update('code')}
-                disabled={!!emailToken}
-                autoComplete="one-time-code"
-                inputMode="numeric"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                onClick={handleVerifyCode}
-                loading={loadingVerifyCode}
-                disabled={!!emailToken}
-                className="shrink-0 px-5"
-              >
-                {emailToken ? '인증됨' : '확인'}
-              </Button>
-            </div>
-          </Field>
-        )}
+        {/* Code field — always visible; gated until email is sent */}
+        <Field label="인증코드" error={errors.code} notice={notice.code}>
+          <div className="flex gap-2">
+            <input
+              className={inputClass}
+              type="text"
+              placeholder="이메일로 받은 인증코드"
+              value={form.code}
+              onChange={update('code')}
+              disabled={!emailSent || !!emailToken}
+              autoComplete="one-time-code"
+              inputMode="numeric"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              onClick={handleVerifyCode}
+              loading={loadingVerifyCode}
+              disabled={!emailSent || !!emailToken}
+              className="shrink-0 px-5"
+            >
+              {emailToken ? '인증됨' : '확인'}
+            </Button>
+          </div>
+        </Field>
 
         {/* Username + 중복확인 */}
         <Field label="아이디" error={errors.username} notice={notice.username}>
@@ -326,7 +324,7 @@ export default function SignupPage() {
         />
       </div>
 
-      <div className="mt-5">
+      <div className="mt-3">
         <Button
           type="submit"
           fullWidth
@@ -338,7 +336,7 @@ export default function SignupPage() {
         </Button>
       </div>
 
-      <div className="mt-4 text-center text-sm font-semibold">
+      <div className="mt-2.5 text-center text-sm font-semibold">
         <Link
           to="/login"
           className="text-ink-soft transition-colors hover:text-white"

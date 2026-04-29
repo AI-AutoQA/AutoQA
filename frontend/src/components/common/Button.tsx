@@ -31,7 +31,7 @@ const variantClasses: Record<ButtonVariant, string> = {
 const sizeClasses: Record<ButtonSize, string> = {
   sm: 'px-4 py-2 text-sm gap-1.5',
   md: 'px-6 py-3 text-base gap-2',
-  lg: 'px-9 py-4 text-lg gap-2.5',
+  lg: 'px-9 py-3 text-lg gap-2.5',
 }
 
 const Button = forwardRef<HTMLButtonElement, ButtonProps>(

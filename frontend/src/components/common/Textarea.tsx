@@ -12,7 +12,7 @@ const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
     const textareaId = id ?? generatedId
 
     return (
-      <div className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1">
         {label && (
           <label
             htmlFor={textareaId}
@@ -26,7 +26,7 @@ const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
           id={textareaId}
           rows={rows}
           className={[
-            'w-full rounded-2xl px-5 py-3.5 text-base text-white font-medium resize-none',
+            'w-full rounded-2xl px-5 py-2.5 text-base text-white font-medium resize-none',
             'bg-transparent border-0 outline-none',
             'backdrop-blur-[2px]',
             'placeholder:text-[rgba(200,225,255,0.4)] placeholder:font-normal',

@@ -56,6 +56,7 @@ import { jobOutputDir, toRelPath }       from '../utils.js';
 import { attemptGenericLogin }           from './authFlow.js';
 import { runPreAuthBootstrap }           from './authBootstrap.js';
 import { writeCrawlGraphArtifacts }      from './graphVisualizer.js';
+import { buildSiteAnalysisSummary }      from './siteAnalysisSummary.js';
 import { buildSiteSummary }              from './siteSummary.js';
 import { processWithConcurrency }        from '../../shared/concurrencyPool.js';
 
@@ -78,6 +79,41 @@ const CRAWL_DEFAULTS = {
 // execution engine can reuse the same primitive for parallel scenarios.
 // Local alias preserved for readability of historical call sites.
 const _processFrontierLevel = processWithConcurrency;
+
+function collectReportNodes(pageReport) {
+  if (Array.isArray(pageReport?.nodes)) return pageReport.nodes;
+  return (pageReport?.phase1?.staticComponents ?? []).map(withCoordinateAliases);
+}
+
+function collectReportElements(pageReport) {
+  if (Array.isArray(pageReport?.elements)) return pageReport.elements;
+  return (pageReport?.phase1?.interactiveCandidates ?? []).map(withCoordinateAliases);
+}
+
+function withCoordinateAliases(item) {
+  if (!item || typeof item !== 'object') return item;
+  return {
+    ...item,
+    id: item.id ?? item.nodeId ?? null,
+    bbox: item.bbox ?? null,
+    x: item.x ?? item.bbox?.x ?? null,
+    y: item.y ?? item.bbox?.y ?? null,
+    width: item.width ?? item.bbox?.width ?? null,
+    height: item.height ?? item.bbox?.height ?? null,
+  };
+}
+
+function withPageQualifiedId(item, pageSlug) {
+  if (!item || typeof item !== 'object') return item;
+  const sourceNodeId = item.sourceNodeId ?? item.id ?? item.nodeId ?? null;
+  const qualifiedId = sourceNodeId ? `${pageSlug}:${sourceNodeId}` : null;
+  return {
+    ...item,
+    id: qualifiedId ?? item.id ?? item.nodeId ?? null,
+    qualifiedId,
+    sourceNodeId,
+  };
+}
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
@@ -145,6 +181,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   const discovered = new Set();  // dedupKey
   const visited    = new Set();  // dedupKey
   const pageResults = [];        // summary entries for final-report
+  const aggregateNodes = [];
+  const aggregateElements = [];
+  const pageReports = [];
 
   // ── Counters ─────────────────────────────────────────────────────────────────
   let pageCountAnalyzed    = 0;
@@ -355,7 +394,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             // Not intended for display in graph labels or UI — use node.displayPath instead.
             internalPageId:  pageSlug,
             artifactSafeName: pageSlug,
-            artifactDir:     toRelPath('outputs', jobId, 'pages', pageSlug),
+            artifactDir:     toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
             error:           error.message,
             startedAt, finishedAt, durationMs, workerSlot,
           });
@@ -383,7 +422,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               dedupKey:   identity.dedupKey,
               internalPageId:  pageSlug,
               artifactSafeName: pageSlug,
-              artifactDir: toRelPath('outputs', jobId, 'pages', pageSlug),
+              artifactDir: toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
               startedAt, finishedAt, durationMs, workerSlot,
             });
             console.log(`[crawl] page ${bIdx} already analyzed in a prior run — skipping`);
@@ -398,7 +437,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               internalPageId:  pageSlug,
               artifactSafeName: pageSlug,
               reason:     result.reason ?? null,
-              artifactDir: toRelPath('outputs', jobId, 'pages', pageSlug),
+              artifactDir: toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
               startedAt, finishedAt, durationMs, workerSlot,
             });
             continue;
@@ -442,6 +481,48 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
         }
 
         const p3 = result.summary?.phase3 ?? {};
+        const pageReportPath = toRelPath('outputs', 'web', jobId, 'pages', pageSlug, 'final-report.json');
+        const pageReport = result.finalReport ?? null;
+        const pageNodes = collectReportNodes(pageReport);
+        const pageElements = collectReportElements(pageReport);
+
+        if (pageReport) {
+          pageReports.push({
+            pageIndex:        bIdx,
+            url:              pageReport.page?.finalUrl ?? url,
+            title:            pageReport.page?.title ?? null,
+            status:           result.currentPageStatus,
+            artifactSafeName: pageSlug,
+            artifactPath:     pageReportPath,
+            nodeCount:        pageNodes.length,
+            elementCount:     pageElements.length,
+          });
+
+          for (const node of pageNodes) {
+            if (!node || typeof node !== 'object') continue;
+            aggregateNodes.push({
+              ...withPageQualifiedId(node, pageSlug),
+              pageIndex:            bIdx,
+              pageUrl:              pageReport.page?.finalUrl ?? url,
+              pageTitle:            pageReport.page?.title ?? null,
+              pageArtifactSafeName: pageSlug,
+              pageReportPath,
+            });
+          }
+
+          for (const element of pageElements) {
+            if (!element || typeof element !== 'object') continue;
+            aggregateElements.push({
+              ...withPageQualifiedId(element, pageSlug),
+              pageIndex:            bIdx,
+              pageUrl:              pageReport.page?.finalUrl ?? url,
+              pageTitle:            pageReport.page?.title ?? null,
+              pageArtifactSafeName: pageSlug,
+              pageReportPath,
+            });
+          }
+        }
+
         pageResults.push({
           pageIndex:       bIdx,
           url,
@@ -453,7 +534,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           // identifiers.  Not intended as display labels — use node.displayPath.
           internalPageId:  pageSlug,
           artifactSafeName: pageSlug,
-          artifactDir:     toRelPath('outputs', jobId, 'pages', pageSlug),
+          artifactDir:     toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
           phase1Summary:   result.summary?.phase1 ?? null,
           nextQueueCount:  enqueuedThis,
           queueReadyCount: p3.queueReadyCount ?? 0,
@@ -554,6 +635,17 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       totalEdges: Object.keys(graph.edges).length,
     },
 
+    nodeSummary: {
+      totalNodes: aggregateNodes.length,
+      sourcePageCount: pageReports.length,
+    },
+    elementSummary: {
+      totalElements: aggregateElements.length,
+      sourcePageCount: pageReports.length,
+    },
+    nodes: aggregateNodes,
+    elements: aggregateElements,
+    pageReports,
     pages: pageResults,
   };
 
@@ -592,12 +684,12 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   }
 
   // ── Site-level QA scenario summary (lightweight planning input for AI) ──
-  // Synthesizes per-page scenario-brief.json files into one compact
+  // Synthesizes per-page analysis-summary.json files into one compact
   // site-summary.json. NOT a merge of all briefs — pattern-level only.
   try {
     const summary = await buildSiteSummary({ jobDir: crawlOutDir, finalReport });
     finalReport.siteSummary = {
-      path:                toRelPath('outputs', jobId, 'site-summary.json'),
+      path:                toRelPath('outputs', 'web', jobId, 'site-summary.json'),
       patternCount:        summary.functionalPatterns.length,
       pageGroupCount:      summary.pageGroups.length,
       deferredDynamicTotal: summary.explorationPolicy.deferredDynamicTotal,
@@ -610,6 +702,29 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     console.log(`[crawl] site-summary.json written (${summary.functionalPatterns.length} patterns, ${summary.pageGroups.length} page groups)`);
   } catch (sumErr) {
     console.error('[crawl] site-summary build failed (non-fatal):', sumErr.message);
+  }
+
+  // ── Site-level analysis summary (AI handoff) ──────────────────────────────
+  // This mirrors the S3 artifact contract for local runs as well.
+  try {
+    const analysisSummary = await buildSiteAnalysisSummary({ jobId, outputPath: crawlOutDir, finalReport });
+    await fsp.writeFile(
+      path.join(crawlOutDir, 'analysis-summary.json'),
+      JSON.stringify(analysisSummary, null, 2),
+      'utf8',
+    );
+    finalReport.analysisSummary = {
+      path:             toRelPath('outputs', 'web', jobId, 'analysis-summary.json'),
+      pageSummaryCount: analysisSummary.pageSummaryCount,
+    };
+    await fsp.writeFile(
+      path.join(crawlOutDir, 'final-report.json'),
+      JSON.stringify(finalReport, null, 2),
+      'utf8',
+    );
+    console.log(`[crawl] analysis-summary.json written (${analysisSummary.pageSummaryCount} page summaries)`);
+  } catch (summaryErr) {
+    console.error('[crawl] analysis-summary build failed (non-fatal):', summaryErr.message);
   }
 
   console.log('\n[crawl] ══ COMPLETE ════════════════════════════════════════');

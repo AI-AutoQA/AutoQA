@@ -12,7 +12,7 @@ AI 서버는 별도 GPU EC2에서 Docker Compose로 실행됩니다.
 
 | 항목 | 값 |
 |---|---|
-| 인스턴스 타입 | `g6.xlarge` Spot, NVIDIA L4 24GB VRAM |
+| 인스턴스 타입 | `g6.xlarge` On-Demand, NVIDIA L4 24GB VRAM |
 | AMI | Deep Learning Base OSS Nvidia Driver GPU AMI Ubuntu 22.04 |
 | 리전 | `ap-northeast-2` |
 | ECR 이미지 | `592931548131.dkr.ecr.ap-northeast-2.amazonaws.com/autoqa/ai:latest` |

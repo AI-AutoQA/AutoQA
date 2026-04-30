@@ -118,7 +118,7 @@ export default function MainPage() {
       : `표시됨 ${entries.length}건`
 
   const onStartAnalyze = () => {
-    navigate('/qa/scenario', { state: { url } })
+    navigate('/analysis', { state: { url } })
   }
 
   const onCardClick = (e: HistoryEntry) => {

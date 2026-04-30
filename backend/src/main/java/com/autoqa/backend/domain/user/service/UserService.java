@@ -6,6 +6,7 @@ import com.autoqa.backend.domain.auth.jwt.JwtUtil;
 import com.autoqa.backend.domain.auth.repository.AccessTokenRepository;
 import com.autoqa.backend.domain.auth.repository.RefreshTokenRepository;
 import com.autoqa.backend.domain.user.dto.request.ChangePasswordRequest;
+import com.autoqa.backend.domain.user.dto.request.WithdrawRequest;
 import com.autoqa.backend.domain.user.entity.User;
 import com.autoqa.backend.domain.user.enums.UserStatus;
 import com.autoqa.backend.domain.user.repository.UserJpaRepository;
@@ -50,6 +51,21 @@ public class UserService {
 
         return new JwtDto(newAccess, newRefresh);
 
+    }
+
+    public void withdraw(Long userId, WithdrawRequest request) {
+
+        User user = findUser(userId);
+
+        if (!passwordEncoder.matches(request.password(), user.getPasswordHash()))
+            throw new CustomException(HttpStatus.BAD_REQUEST, "비밀번호가 올바르지 않습니다.");
+
+        user.withdraw();
+
+        // JWT iat는 초 단위로 저장되므로 밀리초 부분을 버려 새 토큰이 무효화되지 않도록 함
+        long withdrawnAtMs = (System.currentTimeMillis() / 1000) * 1000;
+        refreshTokenRepository.deleteAll(user.getUsername());
+        accessTokenRepository.saveInvalidationTime(user.getUsername(), withdrawnAtMs);
     }
 
     public User findUser(Long userId) {

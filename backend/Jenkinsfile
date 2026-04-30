@@ -29,9 +29,34 @@ pipeline {
                 script {
                     def changedFiles = sh(
                         script: '''
-                            git diff --name-only HEAD~1 HEAD 2>/dev/null \
-                            || git diff --name-only HEAD 2>/dev/null \
-                            || echo "backend/"
+                            set -eu
+
+                            base_commit=""
+                            for candidate in \
+                                "${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}" \
+                                "${GIT_PREVIOUS_COMMIT:-}" \
+                                "${gitlabBefore:-}" \
+                                "${GITLAB_BEFORE:-}"
+                            do
+                                if [ -n "$candidate" ] \
+                                    && ! echo "$candidate" | grep -Eq '^0+$' \
+                                    && git cat-file -e "${candidate}^{commit}" 2>/dev/null
+                                then
+                                    base_commit="$candidate"
+                                    break
+                                fi
+                            done
+
+                            if [ -n "$base_commit" ]; then
+                                echo "변경 감지 기준 커밋: $base_commit" >&2
+                                git diff --name-only "$base_commit" HEAD
+                            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+                                echo "변경 감지 기준 커밋: HEAD~1" >&2
+                                git diff --name-only HEAD~1 HEAD
+                            else
+                                echo "변경 감지 기준 커밋 없음 — 안전하게 Backend 빌드 실행" >&2
+                                echo "backend/"
+                            fi
                         ''',
                         returnStdout: true
                     ).trim()

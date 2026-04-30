@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Card from '@/components/common/Card'
 import Button from '@/components/common/Button'
 import Badge from '@/components/common/Badge'
+import { qaApi, type QaReport } from '@/api/qaApi'
 
 type FilterKey = 'all' | 'ok' | 'warn' | 'err' | 'run'
 
@@ -27,31 +28,8 @@ const FILTERS: { key: FilterKey; label: string }[] = [
   { key: 'run', label: '실행 중' },
 ]
 
-const HIST_DOMAINS = [
-  'https://www.naver.com',
-  'https://shop.internal.arc.io/checkout',
-  'https://payments-stg.arc.io',
-  'https://admin.arc.io/dashboard',
-  'https://auth.arc.io/login',
-  'https://docs.arc.io',
-  'https://api.arc.io/v2/users',
-  'https://blog.arc.io/posts/2024',
-  'https://store.arc.io/cart',
-  'https://help.arc.io/contact',
-  'https://app.arc.io/profile',
-  'https://www.kakao.com/products/123',
-  'https://shop.example.com/checkout/payment',
-  'https://booking.travel.io/flights',
-  'https://www.coupang.com/np/search',
-  'https://www.daum.net/news/society',
-  'https://event.brand.io/summer-2024',
-  'https://account.service.io/settings',
-  'https://media.platform.io/video/8421',
-  'https://search.engine.io/results',
-]
-
 interface HistoryEntry {
-  id: number
+  id: string
   date: string
   url: string
   duration: string
@@ -59,36 +37,30 @@ interface HistoryEntry {
   issues: number | null
 }
 
-const PAGE_SIZE = 9
-const MAX_PAGES = 6
+const pad2 = (n: number) => String(n).padStart(2, '0')
 
-function makeEntry(seed: number): HistoryEntry {
-  const m = seed % 8
-  const status: StatusMeta =
-    m < 5 ? STATUSES.ok : m < 7 ? STATUSES.warn : m === 7 ? STATUSES.err : STATUSES.run
-  const url = HIST_DOMAINS[seed % HIST_DOMAINS.length]
-  const month = ((seed * 7) % 4) + 1
-  const day = ((seed * 13) % 28) + 1
-  const hour = (seed * 17) % 24
-  const minute = (seed * 23) % 60
-  const dur_m = (seed % 8) + 2
-  const dur_s = (seed * 11) % 60
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const issues =
-    status.key === 'run'
-      ? null
-      : status.key === 'ok'
-        ? (seed * 31) % 4
-        : status.key === 'warn'
-          ? ((seed * 31) % 11) + 5
-          : ((seed * 31) % 21) + 15
+function formatCreatedAt(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '--:--'
+  const m = Math.floor(seconds / 60)
+  const s = Math.floor(seconds % 60)
+  return `${pad2(m)}:${pad2(s)}`
+}
+
+function reportToEntry(r: QaReport): HistoryEntry {
+  const status: StatusMeta = r.fail_count > 0 ? STATUSES.err : STATUSES.ok
   return {
-    id: seed,
-    date: `0${Math.min(4, month)}-${pad(day)} ${pad(hour)}:${pad(minute)}`,
-    url,
-    duration: `${pad(dur_m)}:${pad(dur_s)}`,
+    id: r.report_id,
+    date: formatCreatedAt(r.created_at),
+    url: r.page_url,
+    duration: formatDuration(r.duration),
     status,
-    issues,
+    issues: r.fail_count,
   }
 }
 
@@ -104,52 +76,31 @@ export default function MainPage() {
   const [url, setUrl] = useState('https://www.naver.com')
   const [search, setSearch] = useState('')
   const [activeFilter, setActiveFilter] = useState<FilterKey>('all')
-  const [, setPage] = useState(0)
-  const [loading, setLoading] = useState(false)
-  const [exhausted, setExhausted] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [entries, setEntries] = useState<HistoryEntry[]>([])
-  const loaderRef = useRef<HTMLDivElement>(null)
 
-  const loadMore = () => {
-    if (loading || exhausted) return
+  useEffect(() => {
+    let cancelled = false
     setLoading(true)
-    setTimeout(() => {
-      setEntries((prev) => {
-        const start = prev.length
-        const next = Array.from({ length: PAGE_SIZE }, (_, i) => makeEntry(start + i + 1))
-        return [...prev, ...next]
+    setError(null)
+    qaApi
+      .getReports()
+      .then((reports) => {
+        if (cancelled) return
+        setEntries(reports.map(reportToEntry))
       })
-      setPage((p) => {
-        const np = p + 1
-        if (np >= MAX_PAGES) setExhausted(true)
-        return np
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setError(e instanceof Error ? e.message : 'QA 기록을 불러오지 못했습니다.')
       })
-      setLoading(false)
-    }, 480)
-  }
-
-  // Initial load
-  useEffect(() => {
-    if (entries.length === 0) loadMore()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
-
-  // Infinite scroll observer
-  useEffect(() => {
-    if (!loaderRef.current || exhausted) return
-    const el = loaderRef.current
-    const observer = new IntersectionObserver(
-      (entriesObs) => {
-        entriesObs.forEach((e) => {
-          if (e.isIntersecting) loadMore()
-        })
-      },
-      { rootMargin: '200px' },
-    )
-    observer.observe(el)
-    return () => observer.disconnect()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loaderRef.current, exhausted, loading])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -303,7 +254,17 @@ export default function MainPage() {
         </div>
 
         {/* CARD GRID */}
-        {filtered.length > 0 ? (
+        {loading ? (
+          <div className="flex items-center justify-center gap-3.5 py-16 font-mono text-sm font-medium tracking-wider text-ink-mute">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-[rgba(200,225,255,0.2)] border-t-accent" />
+            <span>불러오는 중...</span>
+          </div>
+        ) : error ? (
+          <div className="mt-6 flex flex-col items-center gap-3.5 px-8 py-16">
+            <p className="text-xl font-bold text-status-err">불러오기 실패</p>
+            <p className="text-sm font-medium text-ink-mute">{error}</p>
+          </div>
+        ) : filtered.length > 0 ? (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {filtered.map((e) => (
               <Card
@@ -373,21 +334,14 @@ export default function MainPage() {
                 opacity="0.5"
               />
             </svg>
-            <p className="text-xl font-bold text-ink-soft">검색 결과 없음</p>
-            <p className="text-sm font-medium text-ink-mute">
-              다른 키워드를 시도하거나 필터를 변경해보세요
+            <p className="text-xl font-bold text-ink-soft">
+              {entries.length === 0 ? 'QA 기록이 없습니다' : '검색 결과 없음'}
             </p>
-          </div>
-        )}
-
-        {/* LOADER (sentinel for infinite scroll) */}
-        {!exhausted && (
-          <div
-            ref={loaderRef}
-            className="flex items-center justify-center gap-3.5 py-8 font-mono text-sm font-medium tracking-wider text-ink-mute"
-          >
-            <span className="h-4 w-4 animate-spin rounded-full border-2 border-[rgba(200,225,255,0.2)] border-t-accent" />
-            <span>불러오는 중...</span>
+            <p className="text-sm font-medium text-ink-mute">
+              {entries.length === 0
+                ? '위에서 URL을 입력하고 분석을 시작해보세요'
+                : '다른 키워드를 시도하거나 필터를 변경해보세요'}
+            </p>
           </div>
         )}
       </section>

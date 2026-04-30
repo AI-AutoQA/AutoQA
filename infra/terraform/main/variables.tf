@@ -104,7 +104,13 @@ variable "alert_email" {
   default     = ""
 }
 
-# ── AI EC2 (g6.xlarge On-Demand, NVIDIA L4 24GB) ─────────────────────────────
+# ── AI EC2 (기본 g6e.xlarge On-Demand, NVIDIA L40S 48GB) ──────────────────────
+variable "ai_instance_type" {
+  description = "AI EC2 인스턴스 타입. 기본값 g6e.xlarge는 NVIDIA L40S 48GB VRAM 계열입니다."
+  type        = string
+  default     = "g6e.xlarge"
+}
+
 variable "ai_ec2_ami" {
   description = <<-EOT
     AI EC2에 사용할 Deep Learning AMI ID (CUDA 사전 설치).

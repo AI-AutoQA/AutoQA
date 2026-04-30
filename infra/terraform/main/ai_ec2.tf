@@ -1,10 +1,10 @@
 # ──────────────────────────────────────────────────────────────────────────
-# AI EC2 — g6.xlarge On-Demand Instance (NVIDIA L4 24GB VRAM)
+# AI EC2 — g6e.xlarge On-Demand Instance (NVIDIA L40S 48GB VRAM)
 #
 # 운영 방식: 수요 기반 (Stop/Start)
 #   - AI EC2 Running: Backend가 HTTP 직접 호출
 #   - AI EC2 Stopped: Backend가 SQS ai-queue에 투입 → Lambda가 Start 트리거
-#   - Idle 15분 후 자동 Stop (autostop.sh)
+#   - Idle 5분 후 자동 Stop (autostop.sh)
 #
 # 모델 구성:
 #   - EBS 100GB: /app/models/base/  ← Gemma4 base (최초 1회 HF 다운로드)
@@ -82,17 +82,17 @@ resource "aws_iam_role_policy" "ai_ec2" {
         Resource = aws_sqs_queue.ai.arn
       },
       {
-        # AI 추론 완료·실패 결과를 Backend EC2가 consume하는 result-queue로 전달
+        # AI 추론 완료·실패 결과를 Backend EC2가 consume하는 scenario result queue로 전달
         Sid      = "SQSResultPublish"
         Effect   = "Allow"
         Action   = ["sqs:SendMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
-        Resource = aws_sqs_queue.result.arn
+        Resource = [aws_sqs_queue.scenario_result.arn, aws_sqs_queue.result.arn]
       },
       {
-        # S3 아티팩트 버킷 읽기 (job 입력 데이터) + 설정 스크립트 읽기
-        Sid      = "S3ArtifactsRead"
+        # S3 아티팩트 버킷 읽기(job 입력 데이터) + AI 결과 JSON 쓰기
+        Sid      = "S3ArtifactsAccess"
         Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:ListBucket"]
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:ListBucket"]
         Resource = [aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"]
       },
       {
@@ -177,7 +177,7 @@ resource "aws_ebs_volume" "ai_models" {
 resource "aws_launch_template" "ai" {
   name_prefix   = "${var.project}-ai-"
   image_id      = var.ai_ec2_ami # Deep Learning AMI (CUDA 사전 설치)
-  instance_type = "g6.xlarge"    # NVIDIA L4 24GB VRAM
+  instance_type = var.ai_instance_type
 
   iam_instance_profile {
     name = aws_iam_instance_profile.ai_ec2.name
@@ -214,7 +214,7 @@ resource "aws_launch_template" "ai" {
     redis_host                  = var.ext_ec2_eip
     redis_password              = var.redis_password
     sqs_ai_url                  = aws_sqs_queue.ai.url
-    sqs_result_url              = aws_sqs_queue.result.url
+    sqs_result_url              = aws_sqs_queue.scenario_result.url
     ai_image_url                = "${aws_ecr_repository.main["ai"].repository_url}:latest"
     ai_models_volume_id         = aws_ebs_volume.ai_models.id
     ai_models_volume_id_no_dash = replace(aws_ebs_volume.ai_models.id, "-", "")
@@ -406,7 +406,7 @@ locals {
       redis_host                  = var.ext_ec2_eip
       redis_password              = var.redis_password
       sqs_ai_url                  = aws_sqs_queue.ai.url
-      sqs_result_url              = aws_sqs_queue.result.url
+      sqs_result_url              = aws_sqs_queue.scenario_result.url
       ai_image_url                = "${aws_ecr_repository.main["ai"].repository_url}:latest"
       ai_models_volume_id         = aws_ebs_volume.ai_models.id
       ai_models_volume_id_no_dash = replace(aws_ebs_volume.ai_models.id, "-", "")

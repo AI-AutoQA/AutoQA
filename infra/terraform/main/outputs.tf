@@ -42,8 +42,23 @@ output "execute_queue_url" {
 }
 
 output "result_queue_url" {
-  description = "외부 Worker/AI 완료 결과 SQS Queue URL (Backend EC2 consume)"
+  description = "Legacy 외부 Worker/AI 완료 결과 SQS Queue URL"
   value       = aws_sqs_queue.result.url
+}
+
+output "page_analysis_result_queue_url" {
+  description = "페이지 분석 결과 SQS Queue URL (Playwright Worker -> Backend)"
+  value       = aws_sqs_queue.page_analysis_result.url
+}
+
+output "scenario_result_queue_url" {
+  description = "AI 시나리오 생성 결과 SQS Queue URL (AI Worker -> Backend)"
+  value       = aws_sqs_queue.scenario_result.url
+}
+
+output "execute_result_queue_url" {
+  description = "QA 실행 결과 SQS Queue URL (Playwright Worker -> Backend)"
+  value       = aws_sqs_queue.execute_result.url
 }
 
 output "dlq_url" {

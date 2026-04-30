@@ -27,10 +27,14 @@ resource "aws_iam_role_policy" "ecs_worker_task" {
         Resource = [aws_sqs_queue.analyze.arn, aws_sqs_queue.execute.arn]
       },
       {
-        Sid      = "SQSResultPublish"
-        Effect   = "Allow"
-        Action   = ["sqs:SendMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
-        Resource = aws_sqs_queue.result.arn
+        Sid    = "SQSResultPublish"
+        Effect = "Allow"
+        Action = ["sqs:SendMessage", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
+        Resource = [
+          aws_sqs_queue.page_analysis_result.arn,
+          aws_sqs_queue.execute_result.arn,
+          aws_sqs_queue.result.arn,
+        ]
       },
       {
         Sid      = "S3Artifacts"
@@ -96,10 +100,15 @@ resource "aws_iam_user_policy" "ec2_app" {
         Resource = [aws_sqs_queue.analyze.arn, aws_sqs_queue.execute.arn, aws_sqs_queue.ai.arn]
       },
       {
-        Sid      = "SQSResultConsume"
-        Effect   = "Allow"
-        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
-        Resource = aws_sqs_queue.result.arn
+        Sid    = "SQSResultConsume"
+        Effect = "Allow"
+        Action = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes", "sqs:GetQueueUrl"]
+        Resource = [
+          aws_sqs_queue.page_analysis_result.arn,
+          aws_sqs_queue.scenario_result.arn,
+          aws_sqs_queue.execute_result.arn,
+          aws_sqs_queue.result.arn,
+        ]
       },
       {
         Sid      = "S3Read"

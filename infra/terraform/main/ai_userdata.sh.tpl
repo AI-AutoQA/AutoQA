@@ -106,8 +106,19 @@ if ! mountpoint -q "$MODELS_DIR"; then
     exit 1
   fi
 
-  mount "$EBS_DEVICE" "$MODELS_DIR"
-  echo "[startup] EBS 마운트 완료: $EBS_DEVICE → $MODELS_DIR"
+  if findmnt -nr --target "$MODELS_DIR" >/dev/null 2>&1; then
+    MOUNTED_SOURCE=$(findmnt -nr --target "$MODELS_DIR" -o SOURCE)
+    MOUNTED_SOURCE_REAL=$(readlink -f "$MOUNTED_SOURCE" 2>/dev/null || echo "$MOUNTED_SOURCE")
+    EBS_DEVICE_REAL=$(readlink -f "$EBS_DEVICE" 2>/dev/null || echo "$EBS_DEVICE")
+    if [ "$MOUNTED_SOURCE_REAL" != "$EBS_DEVICE_REAL" ]; then
+      echo "[startup] ERROR: $MODELS_DIR already mounted from $MOUNTED_SOURCE, expected $EBS_DEVICE"
+      exit 1
+    fi
+    echo "[startup] EBS already mounted: $EBS_DEVICE -> $MODELS_DIR"
+  else
+    mount "$EBS_DEVICE" "$MODELS_DIR"
+    echo "[startup] EBS 마운트 완료: $EBS_DEVICE -> $MODELS_DIR"
+  fi
 
   EBS_UUID=$(blkid -o value -s UUID "$EBS_DEVICE")
   sed -i.bak "\| $MODELS_DIR ext4 |d" /etc/fstab
@@ -159,6 +170,7 @@ SQS_RESULT_QUEUE_URL=$SQS_RESULT_URL
 AI_IMAGE_URL=$AI_IMAGE_URL
 DEVICE_MAP=auto
 MAX_NEW_TOKENS=2048
+SQS_VISIBILITY_TIMEOUT=2400
 EOF
 
 cat > "$APP_DIR/docker-compose.yml" <<EOF
@@ -181,6 +193,7 @@ services:
       - SQS_RESULT_QUEUE_URL=$SQS_RESULT_URL
       - DEVICE_MAP=auto
       - MAX_NEW_TOKENS=2048
+      - SQS_VISIBILITY_TIMEOUT=2400
     volumes:
       - /app/models/base:/models/base:ro
     ports:
@@ -211,6 +224,7 @@ services:
       - SQS_RESULT_QUEUE_URL=$SQS_RESULT_URL
       - DEVICE_MAP=auto
       - MAX_NEW_TOKENS=2048
+      - SQS_VISIBILITY_TIMEOUT=2400
     volumes:
       - /app/models/base:/models/base:ro
     deploy:
@@ -227,7 +241,10 @@ cat > /usr/local/bin/autoqa-ai-compose-up.sh <<'COMPOSE_UP'
 #!/bin/bash
 set -euo pipefail
 cd /home/ubuntu/autoqa-ai
-docker compose up -d ai-worker
+if docker ps -aq --filter "name=^/autoqa-ai-ai-worker-1$" --filter "status=created" | grep -q .; then
+  docker rm -f autoqa-ai-ai-worker-1 >/dev/null
+fi
+docker compose up -d --remove-orphans ai-worker
 COMPOSE_UP
 
 chmod +x /usr/local/bin/autoqa-ai-compose-up.sh
@@ -264,7 +281,7 @@ fi
 cat > /usr/local/bin/autostop.sh <<'AUTOSTOP'
 #!/bin/bash
 # idle 감지 후 EC2 자동 Stop
-IDLE_THRESHOLD=900   # 15분 (초)
+IDLE_THRESHOLD=300   # 5분 (초)
 IMDS_TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" \
   -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
 INSTANCE_ID=$(curl -s -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \

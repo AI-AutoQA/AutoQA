@@ -1,11 +1,14 @@
 # ──────────────────────────────────────────────────────────────────────────
-# SQS 큐 5개
+# SQS 큐
 #
 # analyze-queue : 웹 분석 작업 (Playwright Worker가 소비)
 # execute-queue : QA 실행 작업 (Playwright Worker가 소비)
 # ai-queue      : AI 추론 작업 (AI EC2 SQS Worker가 소비)
 #                 AI EC2 Stopped 상태일 때 Backend가 여기에 투입
-# result-queue  : 외부 Worker/AI가 완료·실패 결과를 Backend EC2에 전달
+# page-analysis-result-queue : Playwright 분석 완료·실패 결과
+# scenario-result-queue      : AI 시나리오 생성 완료·실패 결과
+# execute-result-queue       : Playwright 실행 완료·실패 결과
+# result-queue               : 기존 호환용 legacy 결과 큐
 # dlq           : 3~5회 이상 실패한 메시지 보관 (수동 재처리용)
 # ──────────────────────────────────────────────────────────────────────────
 
@@ -63,8 +66,8 @@ resource "aws_sqs_queue" "execute" {
 resource "aws_sqs_queue" "ai" {
   name = "${var.project}-ai-queue"
 
-  # AI 추론 최대 10분 + 여유
-  visibility_timeout_seconds = 720
+  # AI 추론 최대 15분 이상 + 재시도 중복 방지 여유
+  visibility_timeout_seconds = 2400
   message_retention_seconds  = 86400
 
   redrive_policy = jsonencode({
@@ -80,9 +83,8 @@ resource "aws_sqs_queue" "ai" {
   tags = { Name = "${var.project}-ai-queue" }
 }
 
-# 결과 이벤트 큐
-# Playwright Worker / AI EC2가 각 단계 완료·실패 이벤트를 발행하고,
-# 외부 EC2 Backend가 consume하여 Redis/STOMP 및 오케스트레이션으로 반영한다.
+# Legacy 결과 이벤트 큐
+# 신규 배포에서는 stage별 result queue를 사용한다. 롤백/호환을 위해 유지한다.
 resource "aws_sqs_queue" "result" {
   name = "${var.project}-result-queue"
 
@@ -97,6 +99,56 @@ resource "aws_sqs_queue" "result" {
   depends_on = [aws_sqs_queue_redrive_allow_policy.dlq]
 
   tags = { Name = "${var.project}-result-queue" }
+}
+
+# 페이지 분석 결과 이벤트 큐 (Playwright Worker → Backend page-analysis consumer)
+resource "aws_sqs_queue" "page_analysis_result" {
+  name = "${var.project}-page-analysis-result-queue"
+
+  visibility_timeout_seconds = 300
+  message_retention_seconds  = 86400
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dlq.arn
+    maxReceiveCount     = 5
+  })
+
+  depends_on = [aws_sqs_queue_redrive_allow_policy.dlq]
+
+  tags = { Name = "${var.project}-page-analysis-result-queue" }
+}
+
+# AI 시나리오 생성 결과 이벤트 큐 (AI Worker → Backend scenario consumer)
+resource "aws_sqs_queue" "scenario_result" {
+  name = "${var.project}-scenario-result-queue"
+
+  visibility_timeout_seconds = 300
+  message_retention_seconds  = 86400
+
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dlq.arn
+    maxReceiveCount     = 5
+  })
+
+  depends_on = [aws_sqs_queue_redrive_allow_policy.dlq]
+
+  tags = { Name = "${var.project}-scenario-result-queue" }
+}
+
+# QA 실행 결과 이벤트 큐 (Playwright Worker → Backend execute consumer)
+resource "aws_sqs_queue" "execute_result" {
+  name = "${var.project}-execute-result-queue"
+
+  visibility_timeout_seconds = 300
+  message_retention_seconds  = 86400
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dlq.arn
+    maxReceiveCount     = 5
+  })
+
+  depends_on = [aws_sqs_queue_redrive_allow_policy.dlq]
+
+  tags = { Name = "${var.project}-execute-result-queue" }
 }
 
 # DLQ가 모든 큐로부터 메시지를 받을 수 있도록 허용

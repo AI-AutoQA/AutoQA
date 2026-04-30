@@ -265,7 +265,9 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
             ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute visible" }],
             ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute in-flight" }],
             ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.ai.name, { label = "ai visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.result.name, { label = "result visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.page_analysis_result.name, { label = "page result visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.scenario_result.name, { label = "scenario result visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute_result.name, { label = "execute result visible" }],
             ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.dlq.name, { label = "dlq visible" }],
           ]
         }
@@ -287,7 +289,9 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
             ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze age sec" }],
             ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.execute.name, { label = "execute age sec" }],
             ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.ai.name, { label = "ai age sec" }],
-            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.result.name, { label = "result age sec" }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.page_analysis_result.name, { label = "page result age sec" }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.scenario_result.name, { label = "scenario result age sec" }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.execute_result.name, { label = "execute result age sec" }],
             ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.dlq.name, { label = "dlq age sec" }],
           ]
         }
@@ -444,17 +448,19 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
         width  = 12
         height = 6
         properties = {
-          title   = "Result Queue and DLQ"
+          title   = "Result Queues and DLQ"
           region  = var.aws_region
           view    = "timeSeries"
           stacked = false
           period  = 60
           stat    = "Sum"
           metrics = [
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.result.name, { label = "result visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.result.name, { label = "result in-flight" }],
-            ["AWS/SQS", "NumberOfMessagesSent", "QueueName", aws_sqs_queue.result.name, { label = "result sent" }],
-            ["AWS/SQS", "NumberOfMessagesDeleted", "QueueName", aws_sqs_queue.result.name, { label = "result deleted" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.page_analysis_result.name, { label = "page result visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.page_analysis_result.name, { label = "page result in-flight" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.scenario_result.name, { label = "scenario result visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.scenario_result.name, { label = "scenario result in-flight" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute_result.name, { label = "execute result visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.execute_result.name, { label = "execute result in-flight" }],
             ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.dlq.name, { label = "dlq visible", yAxis = "right" }],
           ]
         }

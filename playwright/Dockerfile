@@ -7,10 +7,14 @@ RUN apk add --no-cache \
     nss \
     freetype \
     harfbuzz \
+    fontconfig \
+    font-noto-cjk \
+    font-noto-emoji \
     ca-certificates \
     ttf-freefont \
     ffmpeg \
-    tini
+    tini && \
+    fc-cache -f
 
 # 시스템 Chromium을 사용 — Playwright가 자체 다운로드를 받지 않게 한다
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \

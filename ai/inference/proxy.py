@@ -134,6 +134,130 @@ _job_order: list[str] = []
 _jobs_lock = threading.Lock()
 _stop_event = threading.Event()  # poller 종료 신호
 
+# ── 워커 자동 부팅 ──────────────────────────────────────────────────────
+# 워커가 stopped/unknown 일 때 /jobs 호출이 들어오면 start_worker.sh 를 자동 트리거.
+# 중복 제출 방지를 위해:
+#   1) Vertex API 로 active worker job 직접 조회 — proxy 재시작/status 파일 stale 에 견고
+#   2) 추가로 메모리 cool-down (동시 요청 처리 시 race 방지)
+_worker_start_lock = threading.Lock()
+_worker_last_triggered_at: float = 0.0  # epoch sec
+WORKER_TRIGGER_COOLDOWN_SEC = float(os.getenv("WORKER_TRIGGER_COOLDOWN_SEC", "60"))
+WORKER_AUTO_START = os.getenv("WORKER_AUTO_START", "1") not in ("0", "false", "False", "")
+_START_WORKER_SH = THIS_DIR / "start_worker.sh"
+_GCP_REGION = os.getenv("GCP_REGION", "")
+_VERTEX_JOB_DISPLAY_PREFIX = "qa-inference-worker-"  # start_worker.sh 가 사용하는 display-name 접두사
+
+
+def _count_active_worker_jobs() -> int | None:
+    """
+    Vertex API 로 active 한 worker custom job 개수를 반환.
+
+    살아있다고 보는 상태: JOB_STATE_PENDING, JOB_STATE_QUEUED, JOB_STATE_RUNNING.
+    None 반환 시 조회 실패 — 호출자는 안전하게 status 파일만 신뢰.
+    """
+    if not _GCP_REGION:
+        return None
+    try:
+        res = subprocess.run(
+            [_GCLOUD, "ai", "custom-jobs", "list",
+             f"--region={_GCP_REGION}",
+             "--filter=(state=JOB_STATE_PENDING OR state=JOB_STATE_QUEUED OR state=JOB_STATE_RUNNING)"
+             f" AND displayName:{_VERTEX_JOB_DISPLAY_PREFIX}*",
+             "--format=value(name)"],
+            capture_output=True, text=True, timeout=30,
+            encoding="utf-8", errors="replace",
+        )
+        if res.returncode != 0:
+            logger.warning("Vertex jobs 조회 실패 (rc=%d): %s", res.returncode, (res.stderr or "")[-200:])
+            return None
+        names = [l for l in res.stdout.splitlines() if l.strip()]
+        return len(names)
+    except subprocess.TimeoutExpired:
+        logger.warning("Vertex jobs 조회 타임아웃")
+        return None
+    except Exception as e:
+        logger.warning("Vertex jobs 조회 예외: %s", e)
+        return None
+
+
+def _spawn_worker_async() -> None:
+    """별도 스레드에서 start_worker.sh 를 실행한다 (HTTP 응답을 막지 않도록)."""
+    def _run():
+        bash = shutil.which("bash") or "bash"
+        try:
+            logger.info("start_worker.sh 실행 — Vertex Custom Job 제출 중...")
+            res = subprocess.run(
+                [bash, str(_START_WORKER_SH)],
+                cwd=str(_START_WORKER_SH.parent),
+                capture_output=True, text=True, timeout=180,
+                encoding="utf-8", errors="replace",
+            )
+            if res.returncode == 0:
+                logger.info("워커 제출 성공:\n%s", res.stdout.strip().splitlines()[-1] if res.stdout else "")
+            else:
+                logger.error("워커 제출 실패 (rc=%d): %s", res.returncode, (res.stderr or res.stdout)[-400:])
+        except Exception as e:
+            logger.exception("워커 제출 예외: %s", e)
+    threading.Thread(target=_run, daemon=True, name="worker-starter").start()
+
+
+_WORKER_STATUS_FRESH_SEC = float(os.getenv("WORKER_STATUS_FRESH_SEC", "180"))  # 3분 이상 갱신 없으면 stale
+
+
+def ensure_worker_running() -> str:
+    """
+    워커 상태 확인 후 필요 시 start_worker.sh 트리거.
+
+    체크 순서:
+      1) status 파일이 살아있는 상태 + ts 신선함 → already_up (빠른 경로)
+      2) Vertex API 로 active worker job 조회 — 1개 이상이면 already_up_vertex
+         (status가 stale 한 idle 이어도 Vertex가 진실. cancel/crash 후 status 파일이 남아있는 문제 해결)
+      3) 메모리 cool-down 검사
+      4) start_worker.sh 트리거
+
+    Returns:
+        "already_up" | "already_up_vertex" | "triggered" | "cooldown" |
+        "disabled" | "missing_script"
+    """
+    if not WORKER_AUTO_START:
+        return "disabled"
+
+    ws = get_worker_status()
+    state = ws.get("state", "unknown")
+    ts = ws.get("ts")
+    fresh = isinstance(ts, (int, float)) and (time.time() - ts) < _WORKER_STATUS_FRESH_SEC
+    alive_states = ("idle", "running", "loading_model", "starting", "downloading_model")
+
+    # 빠른 경로: 상태가 살아있고 ts 도 신선해야만 신뢰
+    if state in alive_states and fresh:
+        return "already_up"
+
+    if state in alive_states and not fresh:
+        age = int(time.time() - ts) if isinstance(ts, (int, float)) else -1
+        logger.info("worker_status 가 stale (state=%s, age=%ds) — Vertex API로 재확인", state, age)
+
+    # Vertex API 로 active job 직접 확인
+    active = _count_active_worker_jobs()
+    if active is not None and active > 0:
+        logger.info("Vertex 에 active worker job %d 개 존재 — 트리거 스킵", active)
+        return "already_up_vertex"
+
+    with _worker_start_lock:
+        global _worker_last_triggered_at
+        now = time.time()
+        if now - _worker_last_triggered_at < WORKER_TRIGGER_COOLDOWN_SEC:
+            remaining = int(WORKER_TRIGGER_COOLDOWN_SEC - (now - _worker_last_triggered_at))
+            logger.info("워커 트리거 cool-down 중 (남은 %ds) — 스킵", remaining)
+            return "cooldown"
+        _worker_last_triggered_at = now
+
+    if not _START_WORKER_SH.exists():
+        logger.error("start_worker.sh 가 없음: %s", _START_WORKER_SH)
+        return "missing_script"
+
+    _spawn_worker_async()
+    return "triggered"
+
 
 # ── 백그라운드 폴러: 결과/큐 상태 동기화 ──
 
@@ -250,7 +374,15 @@ async def create_jobs(
             _jobs[jid] = job; _job_order.append(jid)
         logger.info("queued job %s file=%s", jid, fname)
         created.append(job.to_summary())
-    return JSONResponse(content={"created": created, "errors": errors})
+
+    # 큐에 작업이 1개라도 들어갔으면 워커 자동 부팅 시도
+    worker_action = "skipped"
+    if created:
+        worker_action = ensure_worker_running()
+        logger.info("worker auto-start: %s", worker_action)
+
+    return JSONResponse(content={"created": created, "errors": errors,
+                                 "worker": worker_action})
 
 
 @app.get("/jobs")

@@ -27,7 +27,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from app import model_service
-from app.services import s3_service, sqs_service
+from app.services import redis_service, s3_service, sqs_service
 
 logger = logging.getLogger("ai.worker")
 
@@ -159,17 +159,34 @@ def process_message(msg: dict[str, Any]) -> None:
     error_s3_url  = s3_service.join_prefix(result_prefix, "error.json")
 
     logger.info("▶ job_id=%s summary=%s bref=%s", job_id, summary_url, bref_url)
+    redis_service.publish_progress(
+        job_id,
+        message="AI 워커가 작업을 수신했습니다",
+        stage=redis_service.STAGE_RECEIVED,
+        extra={"resultS3Url": result_s3_url},
+    )
 
     # 1. 멱등성 체크 (AIdoc §17-10)
     try:
         if s3_service.head_exists(result_s3_url):
             logger.info("이미 처리됨 — 스킵: %s", result_s3_url)
+            redis_service.publish_progress(
+                job_id,
+                message="이미 처리된 작업 — 스킵",
+                stage=redis_service.STAGE_SKIPPED,
+                extra={"resultS3Url": result_s3_url},
+            )
             sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
             return
     except Exception as e:
         logger.warning("멱등성 head 실패 — 그대로 처리 진행: %s", e)
 
     # 2. S3 입력 다운로드
+    redis_service.publish_progress(
+        job_id,
+        message="입력 파일을 다운로드 중입니다",
+        stage=redis_service.STAGE_DOWNLOADING_INPUT,
+    )
     try:
         summary = s3_service.fetch_json_from_s3(summary_url)
         brief   = s3_service.fetch_json_from_s3(bref_url)
@@ -179,6 +196,7 @@ def process_message(msg: dict[str, Any]) -> None:
             s3_service.upload_json_to_s3(error_s3_url, _error_doc(job_id, "S3_FETCH_FAILED", str(e), e))
         except Exception as up_e:
             logger.error("error.json 업로드 실패: %s", up_e)
+        # FAILED 이벤트는 backend QaScenarioResultConsumer 가 결과 큐 수신 시 발행함 — 중복 방지
         if SQS_RESULT_QUEUE_URL:
             sqs_service.send_message(
                 SQS_RESULT_QUEUE_URL,
@@ -189,6 +207,12 @@ def process_message(msg: dict[str, Any]) -> None:
         return
 
     # 3. 모델 추론
+    redis_service.publish_progress(
+        job_id,
+        message="모델이 시나리오를 생성하는 중입니다",
+        stage=redis_service.STAGE_INFERENCING,
+        extra={"model": model_service.get_model_label()},
+    )
     try:
         suite, model_used, stats = model_service.generate_scenarios(summary, brief, options=options)
     except RuntimeError as e:
@@ -202,6 +226,7 @@ def process_message(msg: dict[str, Any]) -> None:
             s3_service.upload_json_to_s3(error_s3_url, _error_doc(job_id, code, msg_str, e))
         except Exception as up_e:
             logger.error("error.json 업로드 실패: %s", up_e)
+        # FAILED 이벤트는 backend QaScenarioResultConsumer 가 결과 큐 fail 메시지 수신 시 발행
         if SQS_RESULT_QUEUE_URL:
             sqs_service.send_message(
                 SQS_RESULT_QUEUE_URL,
@@ -223,6 +248,16 @@ def process_message(msg: dict[str, Any]) -> None:
         return  # 일시 실패 처리 — 재시도
 
     # 4. 결과 업로드 (AIdoc §6-1 봉투 형식)
+    scenario_count = len(suite.get("scenarios") or [])
+    redis_service.publish_progress(
+        job_id,
+        message="생성된 시나리오를 업로드하는 중입니다",
+        stage=redis_service.STAGE_UPLOADING_RESULT,
+        extra={
+            "scenarioCount": scenario_count,
+            "inferenceSeconds": stats.get("inference_seconds"),
+        },
+    )
     try:
         s3_service.upload_json_to_s3(result_s3_url, _wrap_suite(job_id, suite))
     except Exception as e:
@@ -238,6 +273,12 @@ def process_message(msg: dict[str, Any]) -> None:
             )
         return  # 일시 실패 — DeleteMessage X
 
+    # 결과 캐시도 함께 (qa:{job_id}) — backend 가 직접 다운로드 안 해도 빠른 조회 가능
+    try:
+        redis_service.save_qa_result(job_id, suite)
+    except Exception as e:
+        logger.warning("qa 결과 Redis 캐시 실패 (S3 는 OK, 진행 계속): %s", e)
+
     # 5. 결과 큐 send (AIdoc §17-11 순서: S3 → 결과 큐 → 작업 큐 delete)
     if SQS_RESULT_QUEUE_URL:
         try:
@@ -251,10 +292,12 @@ def process_message(msg: dict[str, Any]) -> None:
     else:
         logger.warning("SQS_RESULT_QUEUE_URL 미설정 — 결과 큐 send 생략")
 
+    # DONE 이벤트는 backend QaScenarioResultConsumer 가 결과 큐 success 수신 시 발행 — 중복 방지
+
     # 6. 작업 큐 DeleteMessage (마지막)
     sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
     logger.info("✓ job_id=%s 완료 (%.1fs, scenarios=%d)",
-                job_id, stats.get("inference_seconds", 0), len(suite.get("scenarios") or []))
+                job_id, stats.get("inference_seconds", 0), scenario_count)
 
 
 # ── 메인 루프 ───────────────────────────────────────────────────────────

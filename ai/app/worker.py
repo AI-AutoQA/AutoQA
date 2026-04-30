@@ -273,9 +273,9 @@ def process_message(msg: dict[str, Any]) -> None:
             )
         return  # 일시 실패 — DeleteMessage X
 
-    # 결과 캐시도 함께 (qa:{job_id}) — backend 가 직접 다운로드 안 해도 빠른 조회 가능
+    # 시나리오 검토용 캐시 (qa:scenarios:{job_id}) — backend QaScenarioEditService 가 읽음
     try:
-        redis_service.save_qa_result(job_id, suite)
+        redis_service.save_qa_result(job_id, suite, model_used=model_used)
     except Exception as e:
         logger.warning("qa 결과 Redis 캐시 실패 (S3 는 OK, 진행 계속): %s", e)
 

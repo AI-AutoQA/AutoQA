@@ -213,6 +213,17 @@ aws sqs receive-message \
 
 Backend가 동시에 result queue를 consume 중이면 CLI에서 결과 메시지를 못 볼 수 있습니다. 그 경우 S3 `reports/$JOB_ID/execute/suite-report.json`와 CloudWatch `/autoqa/ecs/worker` 로그를 기준으로 확인합니다.
 
+QA 실행 증적은 `execute/` 아래에 함께 업로드되어야 합니다.
+
+```text
+reports/{jobId}/execute/suite-report.json
+reports/{jobId}/execute/scenarios/{scenarioId}/result.json
+reports/{jobId}/execute/scenarios/{scenarioId}/screenshots/fail-*.png
+reports/{jobId}/execute/scenarios/{scenarioId}/videos/*.webm
+```
+
+`suite-report.json`에는 각 시나리오의 `videoS3Url`, `videoArtifact`, `executionArtifacts`, `failureArtifacts`와 실패 step의 `artifacts[].s3Url`이 포함됩니다. 영상 파일이 생성되지 않고 `ffmpeg` 관련 오류가 보이면 Playwright Worker 이미지에 ffmpeg가 포함되어 있는지 먼저 확인합니다.
+
 ### 3. 큐에 남은 메시지와 DLQ 확인
 
 ```bash
@@ -405,6 +416,18 @@ aws sqs send-message \
   "resultS3Url": "s3://<artifact-bucket>/reports/naver-20260430-001/execute/suite-report.json",
   "reportUrl": "s3://<artifact-bucket>/reports/naver-20260430-001/execute/suite-report.json",
   "artifactPrefix": "s3://<artifact-bucket>/reports/naver-20260430-001/execute/",
+  "failureArtifacts": [
+    {
+      "type": "screenshot",
+      "scenarioId": "NAVER-SEARCH-002",
+      "s3Url": "s3://<artifact-bucket>/reports/naver-20260430-001/execute/scenarios/NAVER-SEARCH-002/screenshots/fail-01-s1.png"
+    },
+    {
+      "type": "video",
+      "scenarioId": "NAVER-SEARCH-002",
+      "s3Url": "s3://<artifact-bucket>/reports/naver-20260430-001/execute/scenarios/NAVER-SEARCH-002/videos/<video>.webm"
+    }
+  ],
   "summary": {
     "totalScenarios": 4,
     "passed": 0,

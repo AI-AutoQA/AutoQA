@@ -2,6 +2,12 @@
 
 이 문서는 AI 개발 서버가 `site-summary.json`과 `analysis-summary.json`을 입력으로 받아 QA scenario suite를 생성할 때 지켜야 하는 계약을 정리한다. 목적은 실행 가능한 시나리오만 생성하고, 잘못된 `nodeId`/페이지 조합이나 현재 페이지 URL과 새 탭 URL을 혼동하는 실패를 줄이는 것이다.
 
+## 출력 파일명과 S3 URL
+
+AI가 생성한 QA scenario JSON 파일명은 입력 분석 파일명을 기준으로 만들 수 있다. 현재 샘플 UI는 입력 파일명에서 `.json`을 제거한 뒤 `_qa_scenarios.json`을 붙이므로, `analysis-summary.json`을 입력했다면 `analysis-summary_qa_scenarios.json`이 된다. 확장자 없이 `analysis-summary_qa_scenarios`로 저장해도 S3 object body가 JSON이면 실행 계약상 문제는 없다.
+
+파일명 자체는 Playwright 실행 계약의 필수 조건이 아니다. AI Worker는 생성한 JSON을 S3에 업로드한 뒤 result event의 `suiteS3Url`에 실제 S3 주소를 넣어야 하고, Backend는 그 값을 그대로 Redis pipeline state에 저장한 뒤 `QA_EXECUTE` 메시지의 `suiteS3Url`로 전달한다.
+
 ## 입력 해석
 
 - `site-summary.json`은 사이트 전체 패턴 요약이다. 여기의 `functionalPatterns[]`는 바로 클릭할 `nodeId` 목록이 아니다.

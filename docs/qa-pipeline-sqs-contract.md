@@ -4,7 +4,7 @@
 현재 서비스는 URL 하나를 입력받으면 Playwright가 설정된 최대 탐색 페이지까지 직접 순회하고, 각 페이지의 요소 분석까지 수행합니다. 따라서 페이지별 `PAGE_ELEMENT_DISCOVER` 작업으로 쪼개지 않고, 아래 3단계만 표준 계약으로 둡니다.
 
 ```text
-1. PAGE_DISCOVER      Backend -> Playwright : URL 1개를 받아 사이트 탐색 + 요소 분석
+1. PAGE_ANALYSIS      Backend -> Playwright : URL 1개를 받아 사이트 탐색 + 요소 분석
 2. SCENARIO_GENERATE  Backend -> AI         : 분석 결과를 받아 QA Suite 생성
 3. QA_EXECUTE         Backend -> Playwright : QA Suite 전체 실행
 
@@ -30,7 +30,7 @@
 
 | 단계 | LocalStack 큐 | AWS 큐 | Producer | Consumer | 역할 |
 |---|---|---|---|---|---|
-| 사이트 분석 | `qa-analysis-queue` | `autoqa-analyze-queue` | Backend | Playwright Worker | `PAGE_DISCOVER` 처리 |
+| 사이트 분석 | `qa-analysis-queue` | `autoqa-analyze-queue` | Backend | Playwright Worker | `PAGE_ANALYSIS` 처리 |
 | 시나리오 생성 | `qa-ai-queue` | `autoqa-ai-queue` | Backend | AI Worker | `SCENARIO_GENERATE` 처리 |
 | QA 실행 | `qa-execute-queue` | `autoqa-execute-queue` | Backend | Playwright Worker | `QA_EXECUTE` 처리 |
 | 결과 이벤트 | `qa-result-queue` | `autoqa-result-queue` | Playwright Worker, AI Worker | Backend EC2 | `*_DONE`, `*_FAILED` 수신 |
@@ -44,7 +44,7 @@
 |---|---|---|---|
 | `jobId` | 예 | 사용자가 생성한 QA 리포트/파이프라인 전체 ID | Redis 채널, 화면 상태, 최종 리포트 묶음, SQS 작업 추적 |
 
-본 계약에서는 Backend의 기존 리포트 식별자 값을 그대로 `jobId`로 사용합니다. 현재처럼 한 job이 `PAGE_DISCOVER` 1개, `SCENARIO_GENERATE` 1개, `QA_EXECUTE` 1개를 순서대로 수행한다면 Backend는 `jobId + jobType` 조합으로 각 단계를 구분할 수 있습니다.
+본 계약에서는 Backend의 기존 리포트 식별자 값을 그대로 `jobId`로 사용합니다. 현재처럼 한 job이 `PAGE_ANALYSIS` 1개, `SCENARIO_GENERATE` 1개, `QA_EXECUTE` 1개를 순서대로 수행한다면 Backend는 `jobId + jobType` 조합으로 각 단계를 구분할 수 있습니다.
 
 추가적인 하위 작업 ID가 필요해지는 경우에도 SQS payload 필드를 늘리기보다 `attempt`, `runIndex` 같은 보조 필드를 추가하는 것을 권장합니다.
 
@@ -62,7 +62,7 @@
 
 | 변수 | 설명 |
 |---|---|
-| `SQS_ANALYZE_QUEUE_URL` | `PAGE_DISCOVER` 발행 대상 |
+| `SQS_ANALYZE_QUEUE_URL` | `PAGE_ANALYSIS` 발행 대상 |
 | `SQS_AI_QUEUE_URL` | `SCENARIO_GENERATE` 발행 대상 |
 | `SQS_EXECUTE_QUEUE_URL` | `QA_EXECUTE` 발행 대상 |
 | `SQS_RESULT_QUEUE_URL` | 완료/실패 이벤트 consume 대상 |
@@ -72,7 +72,7 @@
 
 | 변수 | 설명 |
 |---|---|
-| `ANALYZE_QUEUE_URL` | `PAGE_DISCOVER` consume |
+| `ANALYZE_QUEUE_URL` | `PAGE_ANALYSIS` consume |
 | `EXECUTE_QUEUE_URL` | `QA_EXECUTE` consume |
 | `RESULT_QUEUE_URL` | 완료/실패 이벤트 publish |
 | `S3_BUCKET` | 산출물 저장 버킷 |
@@ -96,7 +96,7 @@
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| `jobType` | string | 예 | `PAGE_DISCOVER`, `SCENARIO_GENERATE`, `QA_EXECUTE` 중 하나 |
+| `jobType` | string | 예 | `PAGE_ANALYSIS`, `SCENARIO_GENERATE`, `QA_EXECUTE` 중 하나. Playwright Worker는 과거 명칭 `PAGE_DISCOVER`도 호환 처리합니다. |
 | `jobId` | string | 예 | QA job/report/pipeline 식별자 |
 | `requestedAt` | ISO 8601 string | 권장 | Backend 발행 시각 |
 | `traceId` | string | 권장 | 로그 추적용 correlation id. 기본값은 `jobId` 권장 |
@@ -107,7 +107,7 @@
 |---|---|---|---|
 | `eventVersion` | string | 예 | 이벤트 스키마 버전. 현재 `1.0` |
 | `producer` | string | 예 | `playwright-worker` 또는 `ai-worker` |
-| `eventType` | string | 예 | `PAGE_DISCOVER_DONE` 같은 라우팅 키 |
+| `eventType` | string | 예 | `PAGE_ANALYSIS_DONE` 같은 라우팅 키 |
 | `jobType` | string | 예 | 원 작업 종류 |
 | `status` | string | 예 | `PASSED`, `FAILED`, `ERROR` |
 | `jobId` | string | 예 | QA job/report/pipeline 식별자 |
@@ -118,7 +118,7 @@
 
 ---
 
-## 1. PAGE_DISCOVER
+## 1. PAGE_ANALYSIS
 
 URL 하나를 입력받아 사이트 탐색과 페이지별 요소 분석을 한 번에 수행합니다.
 
@@ -126,14 +126,14 @@ URL 하나를 입력받아 사이트 탐색과 페이지별 요소 분석을 한
 |---|---|
 | 발행 큐 | `SQS_ANALYZE_QUEUE_URL` |
 | 소비자 | Playwright Worker |
-| 성공 이벤트 | `PAGE_DISCOVER_DONE` |
-| 실패 이벤트 | `PAGE_DISCOVER_FAILED` |
+| 성공 이벤트 | `PAGE_ANALYSIS_DONE` |
+| 실패 이벤트 | `PAGE_ANALYSIS_FAILED` |
 
 ### 요청 payload
 
 ```json
 {
-  "jobType": "PAGE_DISCOVER",
+  "jobType": "PAGE_ANALYSIS",
   "jobId": "job-20260428-001",
   "pageUrl": "https://www.example.com",
   "crawlOptions": {
@@ -162,8 +162,8 @@ URL 하나를 입력받아 사이트 탐색과 페이지별 요소 분석을 한
 {
   "eventVersion": "1.0",
   "producer": "playwright-worker",
-  "eventType": "PAGE_DISCOVER_DONE",
-  "jobType": "PAGE_DISCOVER",
+  "eventType": "PAGE_ANALYSIS_DONE",
+  "jobType": "PAGE_ANALYSIS",
   "status": "PASSED",
   "jobId": "job-20260428-001",
   "pageUrl": "https://www.example.com",
@@ -192,8 +192,8 @@ URL 하나를 입력받아 사이트 탐색과 페이지별 요소 분석을 한
 Backend 처리 기준:
 
 - Redis pipeline 상태를 `SCENARIO_GENERATING` 전 단계로 전이합니다.
-- `analysisS3Url` 또는 `reportUrl`을 pipeline state에 저장합니다.
-- 이후 `SCENARIO_GENERATE` 작업을 AI queue로 발행합니다.
+- `analysisS3Url` 또는 `reportUrl`, `briefS3Url`, `summaryS3Url`을 pipeline state에 저장합니다.
+- 이후 `briefS3Url`, `summaryS3Url`을 담은 `SCENARIO_GENERATE` 작업을 AI queue로 발행합니다.
 
 ---
 
@@ -214,9 +214,8 @@ Playwright 분석 결과를 기반으로 AI Worker가 QA Suite JSON을 생성합
 {
   "jobType": "SCENARIO_GENERATE",
   "jobId": "job-20260428-001",
-  "pageUrl": "https://www.example.com",
-  "analysisS3Url": "s3://autoqa-artifacts-prod/reports/job-20260428-001/analysis/final-report.json",
-  "schemaVersion": "2.0",
+  "briefS3Url": "s3://autoqa-artifacts-prod/reports/job-20260428-001/analysis/analysis-summary.json",
+  "summaryS3Url": "s3://autoqa-artifacts-prod/reports/job-20260428-001/analysis/site-summary.json",
   "requestedAt": "2026-04-28T05:01:00.000Z",
   "traceId": "job-20260428-001"
 }
@@ -232,13 +231,14 @@ Playwright 분석 결과를 기반으로 AI Worker가 QA Suite JSON을 생성합
   "jobType": "SCENARIO_GENERATE",
   "status": "PASSED",
   "jobId": "job-20260428-001",
-  "schemaVersion": "2.0",
-  "suiteS3Url": "s3://autoqa-artifacts-prod/reports/job-20260428-001/qa-suite.json",
+  "suiteS3Url": "s3://autoqa-artifacts-prod/reports/job-20260428-001/scenario/analysis-summary_qa_scenarios.json",
   "scenarioCount": 12,
   "completedAt": "2026-04-28T05:01:35.000Z",
   "emittedAt": "2026-04-28T05:01:35.100Z"
 }
 ```
+
+AI 생성 파일명은 S3 key에 고정하지 않아도 되지만, 현재 AI 샘플 UI는 입력 파일명에서 `.json`을 뺀 뒤 `_qa_scenarios.json`을 붙여 다운로드합니다. 예를 들어 `analysis-summary.json`을 입력하면 `analysis-summary_qa_scenarios.json`이 자연스러운 산출물 이름입니다. 확장자 없이 `analysis-summary_qa_scenarios`로 저장해도 S3 object body가 JSON이면 Playwright는 정상 파싱합니다. Backend와 Playwright는 파일명을 추론하지 말고 AI가 반환한 `suiteS3Url`을 그대로 저장하고 전달합니다.
 
 Backend 처리 기준:
 
@@ -267,7 +267,7 @@ AI가 생성한 QA Suite 전체를 Playwright Worker가 실행합니다.
   "jobId": "job-20260428-001",
   "pageUrl": "https://www.example.com",
   "analysisS3Url": "s3://autoqa-artifacts-prod/reports/job-20260428-001/analysis/final-report.json",
-  "suiteS3Url": "s3://autoqa-artifacts-prod/reports/job-20260428-001/qa-suite.json",
+  "suiteS3Url": "s3://autoqa-artifacts-prod/reports/job-20260428-001/scenario/analysis-summary_qa_scenarios.json",
   "testBrowser": "chromium",
   "executionOptions": {
     "headless": true,
@@ -323,8 +323,8 @@ Backend 처리 기준:
 {
   "eventVersion": "1.0",
   "producer": "playwright-worker",
-  "eventType": "PAGE_DISCOVER_FAILED",
-  "jobType": "PAGE_DISCOVER",
+  "eventType": "PAGE_ANALYSIS_FAILED",
+  "jobType": "PAGE_ANALYSIS",
   "status": "ERROR",
   "jobId": "job-20260428-001",
   "pageUrl": "https://www.example.com",
@@ -347,7 +347,7 @@ Backend 처리 기준:
 
 | Result eventType | Redis 채널 |
 |---|---|
-| `PAGE_DISCOVER_*` | `qa:report:{jobId}:page-discover` |
+| `PAGE_ANALYSIS_*` | `qa:report:{jobId}:page-discover` |
 | `SCENARIO_GENERATE_*` | `qa:report:{jobId}:scenario-generate` |
 | `QA_EXECUTE_*` | `qa:report:{jobId}:execute` |
 
@@ -357,7 +357,7 @@ Backend 처리 기준:
 
 ## Backend 구현 체크리스트
 
-- `PAGE_DISCOVER`는 `SQS_ANALYZE_QUEUE_URL`로 발행합니다.
+- `PAGE_ANALYSIS`는 `SQS_ANALYZE_QUEUE_URL`로 발행합니다.
 - `SCENARIO_GENERATE`는 `SQS_AI_QUEUE_URL`로 발행합니다.
 - `QA_EXECUTE`는 `SQS_EXECUTE_QUEUE_URL`로 발행합니다.
 - `SQS_RESULT_QUEUE_URL` long polling consumer를 추가합니다.
@@ -377,9 +377,9 @@ Backend 처리 기준:
 | Playwright `ANALYZE_QUEUE_URL`/`EXECUTE_QUEUE_URL` poll | 추가됨 |
 | Playwright `RESULT_QUEUE_URL` publish | 추가됨 |
 | AI EC2 `SQS_RESULT_URL` 전달 | 추가됨 |
-| Backend result queue consumer | Backend 팀 구현 필요 |
-| Backend `SCENARIO_GENERATE` -> AI queue 라우팅 | Backend 팀 구현 필요 |
-| Playwright S3 URL 기반 QA 실행 입력 로딩 | Worker 쪽 후속 구현 필요 |
+| Backend result queue consumer | 구현됨 (page-analysis/scenario/execute consumer) |
+| Backend `SCENARIO_GENERATE` -> AI queue 라우팅 | 구현됨 (`briefS3Url` + `summaryS3Url`) |
+| Playwright S3 URL 기반 QA 실행 입력 로딩 | 구현됨 (`analysisS3Url` + `suiteS3Url`) |
 
 ---
 

@@ -1,24 +1,64 @@
 package com.autoqa.backend.domain.qa.dto.message;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Builder;
 import lombok.Getter;
 
 /**
  * 시나리오 생성 작업 큐 메시지 (Backend → AI Worker).
- * AI Worker 가 brief/summary 두 S3 파일을 읽어 qa-suite.json 을 생성한다.
+ * 스펙: ai-scenario-server-spec.md v1.1 §4-2 (snake_case).
+ *
+ * AI Worker 가 summary/bref 두 S3 파일을 다운로드해서 시나리오 생성 후
+ * callback.result_s3_prefix 아래에 scenarios.json 업로드한다.
  */
 @Getter
 @Builder
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class AnalyzeMessage {
 
-    @Builder.Default
-    private String jobType = "SCENARIO_GENERATE";
-
+    @JsonProperty("job_id")
     private String jobId;
-    private String briefS3Url;
-    private String summaryS3Url;
+
+    @JsonProperty("requested_at")
     private String requestedAt;
-    private String traceId;
+
+    @JsonProperty("summary_s3_url")
+    private String summaryS3Url;
+
+    /** 철자 sic — 스펙 v1.1 그대로 (`bref` not `brief`). */
+    @JsonProperty("bref_s3_url")
+    private String brefS3Url;
+
+    @JsonProperty("callback")
+    private Callback callback;
+
+    @JsonProperty("options")
+    private Options options;
+
+    @Getter
+    @Builder
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class Callback {
+        @JsonProperty("result_s3_prefix")
+        private String resultS3Prefix;
+    }
+
+    @Getter
+    @Builder
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class Options {
+        @JsonProperty("max_new_tokens")
+        private Integer maxNewTokens;
+
+        @JsonProperty("max_input_chars")
+        private Integer maxInputChars;
+
+        public static Options defaults() {
+            return Options.builder()
+                    .maxNewTokens(4096)
+                    .maxInputChars(20000)
+                    .build();
+        }
+    }
 }

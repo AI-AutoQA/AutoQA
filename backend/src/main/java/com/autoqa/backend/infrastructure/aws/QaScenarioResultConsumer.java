@@ -16,7 +16,12 @@ import software.amazon.awssdk.services.sqs.SqsClient;
 
 /**
  * 시나리오 생성 결과 큐 컨슈머.
- * AI Worker → Backend 결과 메시지를 받아 READY_TO_EXECUTE 로 전이 (사용자 검토 대기).
+ * AI Worker → Backend 결과 메시지를 받아 READY_TO_EXECUTE 로 전이.
+ *
+ * 스펙: ai-scenario-server-spec.md v1.1 §7.
+ *   - status: "success" | "fail"
+ *   - 성공 시 result_s3_url 에 scenarios.json 위치 포함
+ *   - 실패 시 error.{code, message, retry_count} + error_s3_url
  */
 @Slf4j
 @Component
@@ -48,31 +53,39 @@ public class QaScenarioResultConsumer extends AbstractSqsResultConsumer<Scenario
 
         relayProgress(reportId, msg);
 
-        if (isPassed(msg.getStatus())) {
-            orchestrator.onScenarioGenerateDone(reportId, msg.getSuiteS3Url());
+        if (isSuccess(msg.getStatus())) {
+            // result_s3_url 에 scenarios.json 위치가 들어옴 (스펙 §7-2)
+            orchestrator.onScenarioGenerateDone(reportId, msg.getResultS3Url());
         } else {
-            orchestrator.onPipelineFailed(reportId, "SCENARIO_GENERATE_FAILED",
-                    msg.getErrorMessage() != null ? msg.getErrorMessage() : "scenario generate failed");
+            String reason = (msg.getError() != null && msg.getError().getMessage() != null)
+                    ? msg.getError().getMessage()
+                    : "scenario generate failed";
+            orchestrator.onPipelineFailed(reportId, "SCENARIO_GENERATE_FAILED", reason);
         }
     }
 
     private void relayProgress(String reportId, ScenarioResultMessage msg) {
         Map<String, Object> data = new HashMap<>();
-        data.put("suiteS3Url", msg.getSuiteS3Url());
-        data.put("suiteId", msg.getSuiteId());
-        data.put("scenarioCount", msg.getScenarioCount());
-        if (msg.getErrorMessage() != null) data.put("errorMessage", msg.getErrorMessage());
+        if (msg.getResultS3Url() != null) data.put("resultS3Url", msg.getResultS3Url());
+        if (msg.getSuiteId() != null)     data.put("suiteId", msg.getSuiteId());
+        if (msg.getScenarioCount() != null) data.put("scenarioCount", msg.getScenarioCount());
+        if (msg.getError() != null) {
+            data.put("errorCode", msg.getError().getCode());
+            data.put("errorMessage", msg.getError().getMessage());
+        }
 
+        boolean ok = isSuccess(msg.getStatus());
         QaEvent event = QaEvent.builder()
-                .eventType(msg.getEventType() != null ? msg.getEventType() : "SCENARIO_GENERATE_DONE")
+                .eventType(ok ? "SCENARIO_GENERATE_DONE" : "SCENARIO_GENERATE_FAILED")
                 .reportId(reportId)
-                .message(isPassed(msg.getStatus()) ? "시나리오 생성 완료" : "시나리오 생성 실패")
+                .message(ok ? "시나리오 생성 완료" : "시나리오 생성 실패")
                 .data(data)
                 .build();
         redisPublisher.publishReportScenarioGenerate(reportId, event);
     }
 
-    private boolean isPassed(String status) {
-        return "PASSED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status);
+    /** 스펙 §7-2: status="success" 면 성공. */
+    private boolean isSuccess(String status) {
+        return "success".equalsIgnoreCase(status);
     }
 }

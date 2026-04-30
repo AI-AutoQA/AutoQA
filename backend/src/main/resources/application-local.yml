@@ -18,6 +18,8 @@ aws:
   endpoint-url: http://localhost:4566
   access-key-id: test
   secret-access-key: test
+  s3:
+    artifacts-bucket: autoqa-artifacts-prod
   sqs:
     page-analysis-queue-url:        http://localhost:4566/000000000000/qa-page-analysis-queue
     page-analysis-result-queue-url: http://localhost:4566/000000000000/qa-page-analysis-result-queue

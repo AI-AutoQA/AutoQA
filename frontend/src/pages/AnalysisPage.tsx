@@ -915,11 +915,6 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
       }}
     >
       <div className="glass node-modal" role="dialog" aria-modal>
-        <span className="hud-corner tl" aria-hidden />
-        <span className="hud-corner tr" aria-hidden />
-        <span className="hud-corner bl" aria-hidden />
-        <span className="hud-corner br" aria-hidden />
-
         <div className="node-modal-head">
           <div>
             <div className="node-modal-url">https://www.naver.com{data.url}</div>

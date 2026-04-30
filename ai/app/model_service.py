@@ -25,14 +25,20 @@ BASE_MODEL_PATH = os.getenv("BASE_MODEL_PATH", "/models/base/gemma4")
 BASE_MODEL_ID   = os.getenv("BASE_MODEL_ID", "google/gemma-4-E4B-it")  # 폴백
 LORA_PATH       = os.getenv("LORA_PATH", "/app/models/lora")
 MAX_NEW_TOKENS  = int(os.getenv("MAX_NEW_TOKENS", "4096"))
-DEVICE_MAP      = os.getenv("DEVICE_MAP", "auto")
 MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "20000"))
 
+# vLLM 추론 엔진 옵션
+USE_VLLM_LORA       = os.getenv("USE_VLLM_LORA", "1") not in ("0", "false", "False", "")
+VLLM_GPU_MEM_UTIL   = float(os.getenv("VLLM_GPU_MEMORY_UTIL", "0.85"))
+VLLM_MAX_MODEL_LEN  = int(os.getenv("VLLM_MAX_MODEL_LEN", "12288"))  # input + output
+VLLM_MAX_LORA_RANK  = int(os.getenv("VLLM_MAX_LORA_RANK", "16"))     # 어댑터 r=16
+
 # 모듈 수준 싱글톤
-_tokenizer   = None
-_model       = None
-_model_label = "not-loaded"
-_loaded      = False
+_tokenizer    = None  # HF tokenizer (chat_template 적용 용)
+_engine       = None  # vllm.LLM 인스턴스
+_lora_request = None  # vllm.LoRARequest (LoRA 어댑터 동적 로드)
+_model_label  = "not-loaded"
+_loaded       = False
 
 
 def _resolve_base() -> str:
@@ -49,85 +55,77 @@ def _resolve_base() -> str:
 
 
 def load_model() -> None:
-    """애플리케이션 시작 시 1회 호출."""
-    global _tokenizer, _model, _model_label, _loaded
+    """애플리케이션 시작 시 1회 호출. vLLM 엔진 + (선택) LoRA 어댑터를 GPU 에 상주."""
+    global _tokenizer, _engine, _lora_request, _model_label, _loaded
     if _loaded:
         return
 
     try:
-        import torch
-        from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
+        from vllm import LLM
+        from vllm.lora.request import LoRARequest
+        from transformers import AutoTokenizer
     except ImportError as e:
-        logger.error("torch/transformers 미설치: %s", e)
+        logger.error("vllm/transformers 미설치: %s", e)
         _loaded = True
         return
 
     base_src = _resolve_base()
     lora_dir = Path(LORA_PATH)
     has_lora = lora_dir.is_dir() and (lora_dir / "adapter_config.json").exists()
+    use_lora = USE_VLLM_LORA and has_lora
 
-    use_gpu = torch.cuda.is_available()
-    if use_gpu:
-        vram_gb = torch.cuda.get_device_properties(0).total_memory / 1024**3
-        logger.info("GPU=%s VRAM=%.1fGB", torch.cuda.get_device_name(0), vram_gb)
-        # L4 24GB 기준: bf16 풀로드. 24GB 미만이면 4-bit.
-        if vram_gb >= 22:
-            kwargs = {
-                "torch_dtype": torch.bfloat16,
-                "device_map": DEVICE_MAP,
-                "low_cpu_mem_usage": True,
-            }
-            quant_label = "bf16"
-        else:
-            bnb = BitsAndBytesConfig(
-                load_in_4bit=True, bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True,
-            )
-            kwargs = {
-                "quantization_config": bnb,
-                "device_map": DEVICE_MAP,
-                "low_cpu_mem_usage": True,
-            }
-            quant_label = "nf4"
-    else:
-        logger.warning("GPU 없음 — CPU 모드 (실서비스에서는 매우 느림)")
-        kwargs = {"torch_dtype": torch.float32, "device_map": "cpu", "low_cpu_mem_usage": True}
-        quant_label = "fp32-cpu"
+    # vLLM 엔진 인자
+    engine_kwargs: dict[str, Any] = {
+        "model": base_src,
+        "dtype": "bfloat16",
+        "gpu_memory_utilization": VLLM_GPU_MEM_UTIL,
+        "max_model_len": VLLM_MAX_MODEL_LEN,
+        "trust_remote_code": True,
+    }
+    if use_lora:
+        engine_kwargs["enable_lora"] = True
+        engine_kwargs["max_lora_rank"] = VLLM_MAX_LORA_RANK
+        engine_kwargs["max_loras"] = 1
 
     try:
         t0 = time.time()
-        # 토크나이저는 LoRA 디렉터리에 chat_template.jinja 가 있으므로 우선 사용
+        # 토크나이저: LoRA 디렉터리에 chat_template.jinja 가 있으므로 우선 사용
         tok_src = str(lora_dir) if has_lora and (lora_dir / "tokenizer.json").exists() else base_src
         logger.info("토크나이저 로드: %s", tok_src)
-        _tokenizer = AutoTokenizer.from_pretrained(tok_src)
+        _tokenizer = AutoTokenizer.from_pretrained(tok_src, trust_remote_code=True)
 
-        logger.info("base 모델 로드: %s (%s)", base_src, quant_label)
-        base = AutoModelForCausalLM.from_pretrained(base_src, **kwargs)
+        logger.info("vLLM 엔진 로드: model=%s lora=%s max_model_len=%d gpu_mem_util=%.2f",
+                    base_src, use_lora, VLLM_MAX_MODEL_LEN, VLLM_GPU_MEM_UTIL)
+        _engine = LLM(**engine_kwargs)
 
-        if has_lora:
-            from peft import PeftModel
-            logger.info("LoRA 어댑터 로드: %s", lora_dir)
-            _model = PeftModel.from_pretrained(base, str(lora_dir))
+        if use_lora:
+            _lora_request = LoRARequest(
+                lora_name="qa-stage3",
+                lora_int_id=1,
+                lora_path=str(lora_dir),
+            )
             _model_label = "gemma4-stage3-v1"
         else:
-            logger.warning("LORA_PATH(%s)에 어댑터 없음 — base 모델만 사용", LORA_PATH)
-            _model = base
-            _model_label = "gemma4-base"
+            _lora_request = None
+            _model_label = "gemma4-base" if has_lora else "gemma4-base-no-adapter"
+            if has_lora and not USE_VLLM_LORA:
+                logger.info("USE_VLLM_LORA=0 — LoRA 동적 로드 비활성, base 모델만 사용 "
+                            "(머지된 모델을 BASE_MODEL_PATH 에 두는 것을 권장)")
 
-        _model.eval()
-        logger.info("모델 로드 완료 (%.1fs) — label=%s", time.time() - t0, _model_label)
+        logger.info("vLLM 모델 로드 완료 (%.1fs) — label=%s", time.time() - t0, _model_label)
 
     except Exception as e:
-        logger.exception("모델 로드 실패: %s", e)
+        logger.exception("vLLM 모델 로드 실패: %s", e)
         _tokenizer = None
-        _model = None
+        _engine = None
+        _lora_request = None
         _model_label = "load-failed"
 
     _loaded = True
 
 
 def is_model_loaded() -> bool:
-    return _model is not None and _tokenizer is not None
+    return _engine is not None and _tokenizer is not None
 
 
 def get_model_label() -> str:
@@ -975,10 +973,10 @@ def generate_scenarios(
     Raises:
         RuntimeError: 모델 미적재 / 추론 실패
     """
-    if _model is None or _tokenizer is None:
+    if _engine is None or _tokenizer is None:
         raise RuntimeError("model not loaded")
 
-    import torch
+    from vllm import SamplingParams
 
     opts = options or {}
     max_new_tokens  = int(opts.get("max_new_tokens") or MAX_NEW_TOKENS)
@@ -989,23 +987,22 @@ def generate_scenarios(
         [{"role": "user", "content": _build_prompt(combined)}],
         tokenize=False, add_generation_prompt=True,
     )
-    inputs = _tokenizer(prompt, return_tensors="pt").to(_model.device)
+
+    sampling = SamplingParams(
+        max_tokens=max_new_tokens,
+        temperature=0.0,            # do_sample=False 등가
+        skip_special_tokens=True,
+    )
 
     t0 = time.time()
-    with torch.no_grad():
-        out = _model.generate(
-            **inputs,
-            max_new_tokens=max_new_tokens,
-            do_sample=False,
-            pad_token_id=_tokenizer.eos_token_id,
-        )
+    results = _engine.generate(
+        [prompt], sampling,
+        lora_request=_lora_request,
+    )
     elapsed = time.time() - t0
-    generated = out[0][inputs["input_ids"].shape[1]:]
-    raw = _tokenizer.decode(generated, skip_special_tokens=True).strip()
-    tokens_generated = int(generated.shape[0])
-
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    output = results[0].outputs[0]
+    raw = (output.text or "").strip()
+    tokens_generated = len(output.token_ids)
 
     if "```" in raw:
         m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)

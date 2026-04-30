@@ -1,4 +1,5 @@
-FROM pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime
+# vLLM 0.7.x 는 PyTorch 2.5+ 필요 — 베이스 이미지 갱신
+FROM pytorch/pytorch:2.5.1-cuda12.1-cudnn9-runtime
 
 WORKDIR /app
 
@@ -23,7 +24,10 @@ ENV PORT=8000 \
     LORA_PATH=/app/models/lora \
     MAX_NEW_TOKENS=4096 \
     MAX_INPUT_CHARS=20000 \
-    DEVICE_MAP=auto \
+    USE_VLLM_LORA=1 \
+    VLLM_GPU_MEMORY_UTIL=0.85 \
+    VLLM_MAX_MODEL_LEN=12288 \
+    VLLM_MAX_LORA_RANK=16 \
     REDIS_HOST=redis \
     REDIS_PORT=6379 \
     REDIS_DB=0 \

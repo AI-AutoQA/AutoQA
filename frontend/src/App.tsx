@@ -11,18 +11,12 @@ import AnalysisPage from '@/pages/AnalysisPage'
 import QAScenarioPage from '@/pages/QAScenarioPage'
 import QAProgressPage from '@/pages/QAProgressPage'
 import QAResultPage from '@/pages/QAResultPage'
+import { useAuthStore } from '@/store/authStore'
 
-const SEEN_ONBOARDING_KEY = 'autoqa.seen-onboarding'
-
-function RootRedirect() {
-  let seen = false
-  try {
-    seen = localStorage.getItem(SEEN_ONBOARDING_KEY) === '1'
-  } catch {
-    // localStorage may be disabled — fall back to login
-    seen = true
-  }
-  return <Navigate to={seen ? '/login' : '/onboarding'} replace />
+function RootGate() {
+  const hasToken = !!useAuthStore((s) => s.accessToken)
+  if (hasToken) return <Navigate to="/main" replace />
+  return <OnboardingPage />
 }
 
 export default function App() {
@@ -30,11 +24,8 @@ export default function App() {
     <BrowserRouter>
       <BackgroundCanvas />
       <Routes>
-        {/* Root — first visit → onboarding, otherwise → login */}
-        <Route path="/" element={<RootRedirect />} />
-
-        {/* Onboarding (standalone, no layout wrapper) */}
-        <Route path="/onboarding" element={<OnboardingPage />} />
+        {/* Root — token이 있으면 /main, 없으면 onboarding */}
+        <Route path="/" element={<RootGate />} />
 
         {/* Auth routes */}
         <Route element={<AuthLayout />}>
@@ -54,7 +45,7 @@ export default function App() {
         </Route>
 
         {/* Fallback */}
-        <Route path="*" element={<Navigate to="/login" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   )

@@ -146,7 +146,7 @@ export default function OnboardingPage() {
     <div className="mx-auto flex max-w-[1400px] flex-col gap-20 px-8 py-24 max-md:gap-14 max-md:px-4 max-md:py-20">
       {/* Fixed brand top-left */}
       <div className="fixed left-8 top-7 z-50 max-md:left-4 max-md:top-4">
-        <BrandLogo to="/onboarding" size={28} />
+        <BrandLogo to="/" size={28} />
       </div>
 
       {/* HERO */}

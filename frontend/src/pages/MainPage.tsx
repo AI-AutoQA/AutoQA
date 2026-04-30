@@ -123,7 +123,7 @@ export default function MainPage() {
 
   const onCardClick = (e: HistoryEntry) => {
     if (e.status.key === 'run') navigate('/qa/scenario')
-    else navigate('/analysis')
+    else navigate(`/qa/result/${e.id}`)
   }
 
   return (

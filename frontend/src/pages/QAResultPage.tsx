@@ -1,8 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import * as THREE from 'three'
 import Button from '@/components/common/Button'
 import Card from '@/components/common/Card'
+import {
+  qaApi,
+  type QaPage,
+  type QaReportDetail,
+  type QaScenario,
+  type QaStep,
+  type QaStepDetail,
+} from '@/api/qaApi'
 
 // ============ Report tree (24 nodes) ============
 type NodeType =
@@ -28,34 +36,8 @@ interface ReportNode {
   url: string
   isError?: boolean
   isWarning?: boolean
+  pageId?: number
 }
-
-const REPORT_TREE: ReportNode[] = [
-  { id: 1, parent: null, name: 'LANDING · 메인페이지', type: 'LANDING', status: '200', url: '/' },
-  { id: 2, parent: 1, name: 'LOGIN · 로그인 페이지', type: 'AUTH', status: '200', url: '/login' },
-  { id: 3, parent: 1, name: 'SEARCH · 검색 페이지', type: 'SEARCH', status: '200', url: '/search', isWarning: true },
-  { id: 4, parent: 1, name: 'CATEGORY · 카테고리', type: 'LIST', status: '200', url: '/category/tech' },
-  { id: 5, parent: 1, name: 'EVENT · 이벤트', type: 'PROMO', status: '200', url: '/event/summer' },
-  { id: 6, parent: 1, name: 'POLICY · 약관', type: 'STATIC', status: '200', url: '/policy/terms' },
-  { id: 7, parent: 3, name: 'PRODUCT · 상품 상세', type: 'PRODUCT', status: '200', url: '/product/1024' },
-  { id: 8, parent: 3, name: 'PRODUCT · 상품 비교', type: 'PRODUCT', status: '200', url: '/product/compare' },
-  { id: 9, parent: 4, name: 'PRODUCT · 카테고리 결과', type: 'PRODUCT', status: '200', url: '/product/2048' },
-  { id: 10, parent: 4, name: 'REVIEW · 리뷰 페이지', type: 'CONTENT', status: '200', url: '/reviews', isWarning: true },
-  { id: 11, parent: 7, name: 'CART · 장바구니', type: 'CART', status: '200', url: '/cart' },
-  { id: 12, parent: 11, name: 'CHECKOUT · 결제 페이지', type: 'PAYMENT', status: '500', url: '/checkout', isError: true },
-  { id: 13, parent: 2, name: 'PROFILE · 마이페이지', type: 'USER', status: '200', url: '/profile' },
-  { id: 14, parent: 13, name: 'ORDER · 주문 내역', type: 'USER', status: '200', url: '/orders' },
-  { id: 15, parent: 13, name: 'WISHLIST · 위시리스트', type: 'USER', status: '200', url: '/wishlist', isWarning: true },
-  { id: 16, parent: 1, name: 'SUPPORT · 고객지원', type: 'SUPPORT', status: '200', url: '/support' },
-  { id: 17, parent: 16, name: 'SUPPORT · FAQ', type: 'SUPPORT', status: '200', url: '/support/faq' },
-  { id: 18, parent: 16, name: 'SUPPORT · 문의하기', type: 'SUPPORT', status: '500', url: '/support/contact', isError: true },
-  { id: 19, parent: 5, name: 'EVENT · 이벤트 상세', type: 'PROMO', status: '200', url: '/event/summer/detail' },
-  { id: 20, parent: 7, name: 'REVIEW · 상품 리뷰', type: 'CONTENT', status: '200', url: '/product/1024/reviews' },
-  { id: 21, parent: 11, name: 'CART · 쿠폰 적용', type: 'CART', status: '500', url: '/cart/coupon', isError: true },
-  { id: 22, parent: 8, name: 'PRODUCT · 비교 결과', type: 'PRODUCT', status: '200', url: '/product/compare/result' },
-  { id: 23, parent: 9, name: 'CART · 빠른 장바구니', type: 'CART', status: '200', url: '/cart/quick', isWarning: true },
-  { id: 24, parent: 6, name: 'POLICY · 개인정보 처리방침', type: 'STATIC', status: '200', url: '/policy/privacy' },
-]
 
 // ============ Issue catalog ============
 type Severity = 'high' | 'med' | 'low'
@@ -371,17 +353,174 @@ interface SceneNodeRec {
   curScale: number
 }
 
+function urlPath(u: string): string {
+  try {
+    const parsed = new URL(u)
+    return parsed.pathname || '/'
+  } catch {
+    return u || '/'
+  }
+}
+
+function deriveType(p: QaPage): NodeType {
+  const path = urlPath(p.pageUrl).toLowerCase()
+  if (path === '/' || path === '') return 'LANDING'
+  if (path.includes('login') || path.includes('signin') || path.includes('auth')) return 'AUTH'
+  if (path.includes('search')) return 'SEARCH'
+  if (path.includes('product')) return 'PRODUCT'
+  if (path.includes('cart')) return 'CART'
+  if (path.includes('checkout') || path.includes('payment')) return 'PAYMENT'
+  if (path.includes('profile') || path.includes('user') || path.includes('mypage')) return 'USER'
+  if (path.includes('category') || path.includes('list')) return 'LIST'
+  if (path.includes('review') || path.includes('content')) return 'CONTENT'
+  if (path.includes('event') || path.includes('promo')) return 'PROMO'
+  if (path.includes('policy') || path.includes('terms')) return 'STATIC'
+  if (path.includes('support') || path.includes('faq') || path.includes('contact')) return 'SUPPORT'
+  return 'CONTENT'
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function formatCreatedAt(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+function formatDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '--:--'
+  const m = Math.floor(seconds / 60)
+  const s = Math.floor(seconds % 60)
+  return `${pad2(m)}:${pad2(s)}`
+}
+
+function buildReportTree(detail: QaReportDetail | null, pages: QaPage[]): ReportNode[] {
+  if (pages.length === 0) return []
+
+  const graph = detail?.pageGraph
+  // If backend gave us a real graph with nodes + edges, honour it
+  if (graph && graph.nodes.length > 0) {
+    const parentByChild = new Map<string | number, string | number | null>()
+    graph.edges.forEach((e) => parentByChild.set(e.to, e.from))
+    const ids = new Set<string | number>(graph.nodes.map((n) => n.id))
+    return graph.nodes.map((n, i) => {
+      const parent = parentByChild.has(n.id) ? parentByChild.get(n.id)! : null
+      const isOrphan = parent != null && !ids.has(parent)
+      const matchedPage = pages.find(
+        (p) => p.pageId === n.pageId || p.pageUrl === n.url,
+      )
+      const status = n.status ?? (matchedPage?.parseStatus === 'DONE' ? '200' : '500')
+      return {
+        id: typeof n.id === 'number' ? n.id : i + 1,
+        parent: parent == null || isOrphan ? null : (parent as number),
+        name: n.title || n.url || matchedPage?.pageUrl || `PAGE ${i + 1}`,
+        type: (n.type as NodeType) || (matchedPage ? deriveType(matchedPage) : 'CONTENT'),
+        status,
+        url: n.url || matchedPage?.pageUrl || '/',
+        isError: n.isError ?? matchedPage?.parseStatus === 'FAILED',
+        isWarning: n.isWarning,
+        pageId: n.pageId ?? matchedPage?.pageId,
+      }
+    })
+  }
+
+  // Fallback: synthetic root + each page becomes a depth-1 child
+  const rootHost = (() => {
+    try {
+      return new URL(detail?.targetUrl ?? pages[0].pageUrl).host
+    } catch {
+      return 'site'
+    }
+  })()
+  const root: ReportNode = {
+    id: 0,
+    parent: null,
+    name: `LANDING · ${rootHost}`,
+    type: 'LANDING',
+    status: '200',
+    url: detail?.targetUrl ?? '/',
+  }
+  const children: ReportNode[] = pages.map((p) => {
+    const isErr = p.parseStatus !== 'DONE'
+    return {
+      id: p.pageId,
+      parent: 0,
+      name: `${deriveType(p)} · ${urlPath(p.pageUrl)}`,
+      type: deriveType(p),
+      status: isErr ? '500' : '200',
+      url: p.pageUrl,
+      isError: isErr,
+      pageId: p.pageId,
+    }
+  })
+  return [root, ...children]
+}
+
 export default function QAResultPage() {
-  const { jobId: _jobId } = useParams()
+  const { jobId } = useParams()
+  const reportId = jobId ?? null
   const navigate = useNavigate()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null)
   const [selectedNode, setSelectedNode] = useState<ReportNode | null>(null)
+  const [selectedScenarioId, setSelectedScenarioId] = useState<number | null>(null)
+  const [detail, setDetail] = useState<QaReportDetail | null>(null)
+  const [pages, setPages] = useState<QaPage[]>([])
+  const [loading, setLoading] = useState(true)
+  const [fetchError, setFetchError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!reportId) {
+      setLoading(false)
+      setFetchError('reportId가 없습니다.')
+      return
+    }
+    let cancelled = false
+    setLoading(true)
+    setFetchError(null)
+    Promise.all([qaApi.getReport(reportId), qaApi.getReportPages(reportId)])
+      .then(([d, p]) => {
+        if (cancelled) return
+        setDetail(d)
+        setPages(p.pages ?? [])
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setFetchError(e instanceof Error ? e.message : 'QA 리포트를 불러오지 못했습니다.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [reportId])
+
+  const reportTree = useMemo(() => buildReportTree(detail, pages), [detail, pages])
+
+  const errorCount = useMemo(() => reportTree.filter((n) => n.isError).length, [reportTree])
+  const maxDepth = useMemo(() => {
+    if (reportTree.length === 0) return 0
+    const byId = new Map(reportTree.map((n) => [n.id, n]))
+    let m = 0
+    reportTree.forEach((n) => {
+      let d = 0
+      let cur: ReportNode | null = n
+      while (cur && cur.parent != null) {
+        d++
+        cur = byId.get(cur.parent) ?? null
+      }
+      if (d > m) m = d
+    })
+    return m
+  }, [reportTree])
 
   // ============ Three.js scene setup ============
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas) return
+    if (!canvas || reportTree.length === 0) return
 
     let disposed = false
     const w = canvas.clientWidth || 800
@@ -432,15 +571,18 @@ export default function QAResultPage() {
 
     // Build node map and place via BFS
     const nodeMap: Record<number, RNode> = {}
-    REPORT_TREE.forEach((n) => {
+    reportTree.forEach((n) => {
       nodeMap[n.id] = { ...n, children: [] }
     })
-    REPORT_TREE.forEach((n) => {
-      if (n.parent != null) nodeMap[n.parent].children.push(nodeMap[n.id])
+    reportTree.forEach((n) => {
+      if (n.parent != null && nodeMap[n.parent]) {
+        nodeMap[n.parent].children.push(nodeMap[n.id])
+      }
     })
 
     const placed: Record<number, THREE.Vector3> = {}
-    const root = REPORT_TREE.find((n) => n.parent === null)!
+    const root = reportTree.find((n) => n.parent === null) ?? reportTree[0]
+    if (!root) return
     placed[root.id] = new THREE.Vector3(0, 0, 0)
     const queue: RNode[] = [nodeMap[root.id]]
     const golden = Math.PI * (3 - Math.sqrt(5))
@@ -494,7 +636,7 @@ export default function QAResultPage() {
 
     // Build all node meshes + edges
     const nodes: SceneNodeRec[] = []
-    REPORT_TREE.forEach((data) => {
+    reportTree.forEach((data) => {
       const isRoot = data.parent === null
       const palette = colorFor(data)
       const pos = placed[data.id]
@@ -771,39 +913,76 @@ export default function QAResultPage() {
       })
       renderer.dispose()
     }
-  }, [])
+  }, [reportTree])
 
-  const errorCount = REPORT_TREE.filter((n) => n.isError).length
+  const summaryHost = (() => {
+    try {
+      return detail ? new URL(detail.targetUrl).host : ''
+    } catch {
+      return detail?.targetUrl ?? ''
+    }
+  })()
+  const successCount = detail?.successCount ?? 0
+  const failedCount = detail?.failedCount ?? 0
+  const scenarioCount = detail?.scenarioCount ?? 0
+  const coveragePct =
+    scenarioCount > 0 ? Math.round((successCount / scenarioCount) * 100) : 0
+  const score = scenarioCount > 0 ? Math.round((successCount / scenarioCount) * 100) : 0
+  const ringCircum = 276.5
+  const ringOffset = ringCircum * (1 - score / 100)
 
   return (
     <div className="page-container max-w-[1620px] !pt-4 !pb-8">
+      {loading ? (
+        <Card padding="none" className="flex items-center justify-center gap-3.5 px-12 py-16">
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-[rgba(200,225,255,0.2)] border-t-accent" />
+          <span className="font-mono text-sm font-medium tracking-wider text-ink-mute">
+            QA 리포트를 불러오는 중...
+          </span>
+        </Card>
+      ) : fetchError ? (
+        <Card padding="none" className="flex flex-col items-center gap-3.5 px-8 py-16">
+          <p className="text-xl font-bold text-status-err">불러오기 실패</p>
+          <p className="text-sm font-medium text-ink-mute">{fetchError}</p>
+        </Card>
+      ) : (
       <div className="rep-wrap">
         {/* Summary card */}
         <Card padding="none" className="rep-summary">
           <div className="rep-summary-info">
-            <div className="rep-head-title">naver.com · 자율 QA 결과</div>
-            <div className="rep-head-meta">
-              2026-04-23 14:22 · DURATION 04:28 · {REPORT_TREE.length} NODES · DEPTH 4
+            <div className="rep-head-title">
+              {summaryHost || '—'} · 자율 QA 결과
             </div>
+            <div className="rep-head-meta">
+              {detail ? formatCreatedAt(detail.createdAt) : ''} · DURATION{' '}
+              {detail ? formatDuration(detail.totalDuration) : '--:--'} · {reportTree.length} NODES ·
+              DEPTH {maxDepth}
+            </div>
+            {detail?.summary && (
+              <div className="rep-head-meta" style={{ marginTop: 4 }}>
+                {detail.summary}
+              </div>
+            )}
           </div>
 
           <div className="rep-summary-stats">
             <div className="rep-stat-mini ok">
               <div className="k">성공</div>
-              <div className="v">18</div>
+              <div className="v">{successCount}</div>
             </div>
             <div className="rep-stat-mini warn">
-              <div className="k">경고</div>
-              <div className="v">9</div>
+              <div className="k">전체</div>
+              <div className="v">{scenarioCount}</div>
             </div>
             <div className="rep-stat-mini err">
-              <div className="k">심각</div>
-              <div className="v">3</div>
+              <div className="k">실패</div>
+              <div className="v">{failedCount}</div>
             </div>
             <div className="rep-stat-mini">
               <div className="k">커버리지</div>
               <div className="v">
-                87<span className="unit">%</span>
+                {coveragePct}
+                <span className="unit">%</span>
               </div>
             </div>
           </div>
@@ -817,12 +996,12 @@ export default function QAResultPage() {
                   cx="50"
                   cy="50"
                   r="44"
-                  strokeDasharray="276.5"
-                  strokeDashoffset="76"
+                  strokeDasharray={String(ringCircum)}
+                  strokeDashoffset={String(ringOffset)}
                 />
               </svg>
               <div className="score-center">
-                <div className="score-num">72</div>
+                <div className="score-num">{score}</div>
                 <div className="score-lbl">품질</div>
               </div>
             </div>
@@ -838,14 +1017,14 @@ export default function QAResultPage() {
           <div className="rep-graph">
             <canvas ref={canvasRef} className="rep-canvas" />
             <div className="rep-graph-overlay">
-              <div className="rep-graph-title">탐색 맵 · {REPORT_TREE.length}개 노드</div>
+              <div className="rep-graph-title">탐색 맵 · {reportTree.length}개 노드</div>
               <div className="rep-graph-hud">
                 <div className="item">
-                  <b>4</b>
+                  <b>{maxDepth}</b>
                   <span className="lbl">깊이</span>
                 </div>
                 <div className="item">
-                  <b>{REPORT_TREE.length}</b>
+                  <b>{reportTree.length}</b>
                   <span className="lbl">노드</span>
                 </div>
                 <div className="item">
@@ -920,6 +1099,7 @@ export default function QAResultPage() {
           </Card>
         </div>
       </div>
+      )}
 
       {selectedIssue && (
         <IssueDetailModal
@@ -933,10 +1113,17 @@ export default function QAResultPage() {
         <NodeDetailModal
           node={selectedNode}
           onClose={() => setSelectedNode(null)}
-          onSelectIssue={(issue) => {
+          onSelectScenario={(sc) => {
             setSelectedNode(null)
-            setSelectedIssue(issue)
+            setSelectedScenarioId(sc.scenarioId)
           }}
+        />
+      )}
+
+      {selectedScenarioId != null && (
+        <ScenarioDetailModal
+          scenarioId={selectedScenarioId}
+          onClose={() => setSelectedScenarioId(null)}
         />
       )}
     </div>
@@ -1047,10 +1234,14 @@ function IssueDetailModal({ issue, onClose, onNavigateHome: _ }: IssueDetailModa
 interface NodeDetailModalProps {
   node: ReportNode
   onClose: () => void
-  onSelectIssue: (issue: Issue) => void
+  onSelectScenario: (scenario: QaScenario) => void
 }
 
-function NodeDetailModal({ node, onClose, onSelectIssue }: NodeDetailModalProps) {
+function NodeDetailModal({ node, onClose, onSelectScenario }: NodeDetailModalProps) {
+  const [scenarios, setScenarios] = useState<QaScenario[] | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
@@ -1059,11 +1250,34 @@ function NodeDetailModal({ node, onClose, onSelectIssue }: NodeDetailModalProps)
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
+  useEffect(() => {
+    if (!node.pageId) {
+      setScenarios([])
+      return
+    }
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    qaApi
+      .getPageScenarios(node.pageId)
+      .then((res) => {
+        if (cancelled) return
+        setScenarios(res.scenarios ?? [])
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setError(e instanceof Error ? e.message : '시나리오를 불러오지 못했습니다.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [node.pageId])
+
   const status: 'ok' | 'warn' | 'err' = node.isError ? 'err' : node.isWarning ? 'warn' : 'ok'
   const statusLabel = status === 'err' ? '실패' : status === 'warn' ? '경고' : '정상'
-  const relatedIssues = ISSUES.filter(
-    (it) => it.page === node.url || it.page.split(',').map((p) => p.trim()).includes(node.url),
-  )
 
   return (
     <div
@@ -1096,28 +1310,60 @@ function NodeDetailModal({ node, onClose, onSelectIssue }: NodeDetailModalProps)
 
         <div className="node-modal-grid">
           <div className="node-modal-panel">
-            <div className="node-mp-title">탐지된 이슈</div>
-            {relatedIssues.length === 0 ? (
-              <div className="node-err-empty">이 페이지에서 발견된 이슈가 없습니다.</div>
+            <div className="node-mp-title">시나리오</div>
+            {!node.pageId ? (
+              <div className="node-err-empty">이 노드는 시나리오가 없습니다.</div>
+            ) : loading ? (
+              <div className="node-err-empty">불러오는 중...</div>
+            ) : error ? (
+              <div className="node-err-empty" style={{ color: 'var(--err)' }}>
+                {error}
+              </div>
+            ) : !scenarios || scenarios.length === 0 ? (
+              <div className="node-err-empty">이 페이지의 시나리오가 없습니다.</div>
             ) : (
               <div className="node-err-list">
-                {relatedIssues.map((it) => (
-                  <button
-                    type="button"
-                    key={it.code}
-                    className="node-err-item"
-                    onClick={() => onSelectIssue(it)}
-                    style={{
-                      width: '100%',
-                      textAlign: 'left',
-                      border: 'none',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div className="node-err-code">{it.code}</div>
-                    <div className="node-err-msg">{it.title}</div>
-                  </button>
-                ))}
+                {scenarios.map((sc) => {
+                  const isFail = sc.scenarioStatus === 'FAILED' || sc.failedStepCount > 0
+                  return (
+                    <button
+                      type="button"
+                      key={sc.scenarioId}
+                      className="node-err-item"
+                      onClick={() => onSelectScenario(sc)}
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: isFail
+                          ? 'rgba(255, 134, 153, 0.06)'
+                          : 'rgba(110, 231, 163, 0.06)',
+                        boxShadow: isFail
+                          ? 'inset 0 0 0 1px rgba(255, 134, 153, 0.15)'
+                          : 'inset 0 0 0 1px rgba(110, 231, 163, 0.18)',
+                      }}
+                    >
+                      <div
+                        className="node-err-code"
+                        style={{ color: isFail ? 'var(--err)' : '#6ee7a3' }}
+                      >
+                        {sc.scenarioStatus} · #{sc.scenarioId}
+                      </div>
+                      <div className="node-err-msg">{sc.scenarioName}</div>
+                      <div
+                        style={{
+                          marginTop: 4,
+                          fontSize: 12,
+                          color: 'var(--ink-mute)',
+                          fontFamily: 'var(--font-mono)',
+                        }}
+                      >
+                        성공 {sc.successStepCount} · 실패 {sc.failedStepCount}
+                      </div>
+                    </button>
+                  )
+                })}
               </div>
             )}
           </div>
@@ -1144,6 +1390,345 @@ function NodeDetailModal({ node, onClose, onSelectIssue }: NodeDetailModalProps)
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  )
+}
+
+interface ScenarioDetailModalProps {
+  scenarioId: number
+  onClose: () => void
+}
+
+function ScenarioDetailModal({ scenarioId, onClose }: ScenarioDetailModalProps) {
+  const [data, setData] = useState<QaScenario | null>(null)
+  const [steps, setSteps] = useState<QaStep[] | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [stepsLoading, setStepsLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [stepsError, setStepsError] = useState<string | null>(null)
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (selectedStepId) setSelectedStepId(null)
+        else onClose()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose, selectedStepId])
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setStepsLoading(true)
+    setError(null)
+    setStepsError(null)
+    qaApi
+      .getScenario(scenarioId)
+      .then((res) => {
+        if (cancelled) return
+        setData(res)
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setError(e instanceof Error ? e.message : '시나리오 상세를 불러오지 못했습니다.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    qaApi
+      .getScenarioSteps(scenarioId)
+      .then((res) => {
+        if (cancelled) return
+        setSteps(res.steps ?? [])
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setStepsError(e instanceof Error ? e.message : 'step을 불러오지 못했습니다.')
+      })
+      .finally(() => {
+        if (!cancelled) setStepsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [scenarioId])
+
+  const isFail =
+    data?.scenarioStatus === 'FAILED' || (data?.failedStepCount ?? 0) > 0
+  const sevClass = isFail ? 'err' : 'ok'
+
+  return (
+    <div
+      className="node-modal-bg"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="glass node-modal" role="dialog" aria-modal>
+        <div className="node-modal-head">
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="im-code-line">
+              <span className={`im-sev ${isFail ? 'high' : 'low'}`} />
+              <span className="im-code">SCN-{scenarioId}</span>
+              {data?.scenarioStatus && (
+                <span className={`rep-tag rep-tag-${sevClass}`}>{data.scenarioStatus}</span>
+              )}
+            </div>
+            <div className="node-modal-title" style={{ marginTop: 6 }}>
+              {data?.scenarioName ?? '시나리오 #' + scenarioId}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="node-modal-close"
+            onClick={onClose}
+            aria-label="닫기"
+          >
+            ×
+          </button>
+        </div>
+
+        {loading ? (
+          <div className="node-err-empty">불러오는 중...</div>
+        ) : error ? (
+          <div className="node-err-empty" style={{ color: 'var(--err)' }}>
+            {error}
+          </div>
+        ) : data ? (
+          <>
+            <div className="im-section">
+              <div className="im-section-title">요약</div>
+              <div className="im-desc">{data.scenarioSummary || '—'}</div>
+            </div>
+
+            <div className="im-grid">
+              <div className="im-panel">
+                <div className="im-panel-title">실행 결과</div>
+                <div className="node-comp-list">
+                  <div className="node-comp">
+                    <b>상태</b>
+                    <span>{data.scenarioStatus}</span>
+                  </div>
+                  <div className="node-comp">
+                    <b>성공 단계</b>
+                    <span>{data.successStepCount}</span>
+                  </div>
+                  <div className="node-comp">
+                    <b>실패 단계</b>
+                    <span>{data.failedStepCount}</span>
+                  </div>
+                  <div className="node-comp">
+                    <b>시작 시각</b>
+                    <span>{formatCreatedAt(data.startedAt)}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="im-panel">
+                <div className="im-panel-title">녹화 영상</div>
+                {data.scenarioVideoUrl ? (
+                  <video
+                    src={data.scenarioVideoUrl}
+                    controls
+                    style={{
+                      width: '100%',
+                      borderRadius: 12,
+                      background: 'rgba(0,0,0,0.3)',
+                    }}
+                  />
+                ) : (
+                  <div className="node-err-empty">영상이 없습니다.</div>
+                )}
+              </div>
+            </div>
+
+            <div className="im-section">
+              <div className="im-section-title">실행 step</div>
+              {stepsLoading ? (
+                <div className="node-err-empty">불러오는 중...</div>
+              ) : stepsError ? (
+                <div className="node-err-empty" style={{ color: 'var(--err)' }}>
+                  {stepsError}
+                </div>
+              ) : !steps || steps.length === 0 ? (
+                <div className="node-err-empty">기록된 step이 없습니다.</div>
+              ) : (
+                <div className="step-list">
+                  {steps.map((s, i) => (
+                    <button
+                      type="button"
+                      key={s.stepId}
+                      className={`step-row ${
+                        s.status === 'FAILED' ? 'fail' : s.status === 'SUCCESS' ? 'ok' : 'idle'
+                      }`}
+                      onClick={() => setSelectedStepId(s.stepId)}
+                    >
+                      <span className="step-row-idx">{String(i + 1).padStart(2, '0')}</span>
+                      <span className="step-row-type">{s.stepType}</span>
+                      <span className="step-row-name">{s.stepName}</span>
+                      <span className="step-row-status">{s.status}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        ) : null}
+      </div>
+
+      {selectedStepId && (
+        <StepDetailModal
+          stepId={selectedStepId}
+          onClose={() => setSelectedStepId(null)}
+        />
+      )}
+    </div>
+  )
+}
+
+interface StepDetailModalProps {
+  stepId: string
+  onClose: () => void
+}
+
+function StepDetailModal({ stepId, onClose }: StepDetailModalProps) {
+  const [data, setData] = useState<QaStepDetail | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError(null)
+    qaApi
+      .getStep(stepId)
+      .then((res) => {
+        if (cancelled) return
+        setData(res)
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setError(e instanceof Error ? e.message : 'step 상세를 불러오지 못했습니다.')
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [stepId])
+
+  const isFail = data?.status === 'FAILED'
+
+  return (
+    <div
+      className="node-modal-bg"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+      style={{ zIndex: 250 }}
+    >
+      <div className="glass node-modal" role="dialog" aria-modal>
+        <div className="node-modal-head">
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="im-code-line">
+              <span className={`im-sev ${isFail ? 'high' : 'low'}`} />
+              <span className="im-code">{stepId}</span>
+              {data?.status && (
+                <span className={`rep-tag rep-tag-${isFail ? 'err' : 'ok'}`}>
+                  {data.status}
+                </span>
+              )}
+              {data?.stepType && <span className="node-tag">{data.stepType}</span>}
+            </div>
+            <div className="node-modal-title" style={{ marginTop: 6 }}>
+              {data?.stepName ?? stepId}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="node-modal-close"
+            onClick={onClose}
+            aria-label="닫기"
+          >
+            ×
+          </button>
+        </div>
+
+        {loading ? (
+          <div className="node-err-empty">불러오는 중...</div>
+        ) : error ? (
+          <div className="node-err-empty" style={{ color: 'var(--err)' }}>
+            {error}
+          </div>
+        ) : data ? (
+          <>
+            <div className="im-grid">
+              <div className="im-panel">
+                <div className="im-panel-title">기본 정보</div>
+                <div className="node-comp-list">
+                  <div className="node-comp">
+                    <b>타입</b>
+                    <span>{data.stepType}</span>
+                  </div>
+                  <div className="node-comp">
+                    <b>상태</b>
+                    <span>{data.status}</span>
+                  </div>
+                  <div className="node-comp">
+                    <b>시작</b>
+                    <span>{formatCreatedAt(data.startedAt)}</span>
+                  </div>
+                  <div className="node-comp">
+                    <b>시나리오</b>
+                    <span>#{data.scenarioId}</span>
+                  </div>
+                </div>
+              </div>
+              <div className="im-panel">
+                <div className="im-panel-title">스크린샷</div>
+                {data.imageUrl ? (
+                  <img
+                    src={data.imageUrl}
+                    alt={data.stepName}
+                    style={{
+                      width: '100%',
+                      borderRadius: 12,
+                      background: 'rgba(0,0,0,0.3)',
+                    }}
+                  />
+                ) : (
+                  <div className="node-err-empty">스크린샷이 없습니다.</div>
+                )}
+              </div>
+            </div>
+
+            {data.log && (
+              <div className="im-section">
+                <div className="im-section-title">로그</div>
+                <div
+                  className="im-stack"
+                  style={{
+                    color: isFail ? 'var(--err)' : 'var(--ink-soft)',
+                  }}
+                >
+                  {data.log}
+                </div>
+              </div>
+            )}
+          </>
+        ) : null}
       </div>
     </div>
   )

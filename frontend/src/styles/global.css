@@ -940,6 +940,547 @@
     }
   }
 
+  /* ===========================
+     SCENARIO PAGE — list + detail + execute card
+     Mirrors the .scen-wrap layout from the prototype.
+     =========================== */
+  .scen-wrap {
+    display: grid;
+    grid-template-columns: 1.5fr 1fr;
+    gap: 20px;
+    height: calc(100vh - 128px);
+    min-height: 0;
+    align-items: stretch;
+  }
+  @media (max-width: 1100px) {
+    .scen-wrap {
+      grid-template-columns: 1fr;
+      height: auto;
+    }
+  }
+
+  .scen-list {
+    padding: 28px 30px;
+    border-radius: 24px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-height: 0;
+  }
+  .scen-list .section-head {
+    flex-shrink: 0;
+    margin-bottom: 16px;
+  }
+  .scen-items {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 6px;
+    margin-right: -6px;
+  }
+  .scen-items::-webkit-scrollbar {
+    width: 6px;
+  }
+  .scen-items::-webkit-scrollbar-thumb {
+    background: rgba(180, 220, 255, 0.2);
+    border-radius: 3px;
+  }
+  .scen-items::-webkit-scrollbar-thumb:hover {
+    background: rgba(180, 220, 255, 0.35);
+  }
+
+  .scen-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 14px 16px;
+    margin-bottom: 6px;
+    border-radius: 12px;
+    background: transparent;
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+  .scen-item:hover {
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .scen-item.active {
+    box-shadow:
+      inset 0 0 0 1.5px rgba(180, 220, 255, 0.5),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 0.85),
+      inset 16px 0 32px -16px rgba(180, 220, 255, 0.35),
+      inset -16px 0 32px -16px rgba(180, 220, 255, 0.35),
+      0 0 28px rgba(140, 205, 255, 0.2);
+  }
+  .scen-num {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 14px;
+    color: #fff;
+  }
+  .scen-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .scen-action {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.12em;
+    font-weight: 700;
+    color: var(--accent);
+    margin-bottom: 4px;
+    text-transform: uppercase;
+  }
+  .scen-desc {
+    font-size: 15px;
+    color: #fff;
+    margin-bottom: 4px;
+    line-height: 1.45;
+    font-weight: 600;
+  }
+  .scen-meta {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: rgba(200, 220, 245, 0.6);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .scen-controls {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .scen-icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    border: none;
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--ink-soft);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s ease;
+    font-size: 16px;
+  }
+  .scen-icon-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: #fff;
+  }
+  .scen-icon-btn.del:hover {
+    color: var(--err);
+    background: rgba(255, 134, 153, 0.1);
+  }
+
+  .scen-add {
+    margin-top: 12px;
+    padding: 14px;
+    border-radius: 12px;
+    text-align: center;
+    font-size: 14px;
+    font-weight: 600;
+    color: rgba(230, 240, 255, 0.85);
+    background: rgba(255, 255, 255, 0.04);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    flex-shrink: 0;
+    border: none;
+    width: 100%;
+  }
+  .scen-add:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #fff;
+  }
+
+  /* === Right column === */
+  .scen-side {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    min-height: 0;
+    height: 100%;
+  }
+
+  .scen-info {
+    padding: 24px 26px;
+    border-radius: 24px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    flex: 1;
+  }
+  .scen-detail-empty {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 12px;
+    padding: 40px 20px;
+  }
+  .scen-detail-empty-icon {
+    width: 56px;
+    height: 56px;
+    color: rgba(180, 220, 255, 0.4);
+  }
+  .scen-detail-empty-title {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 18px;
+    color: rgba(220, 235, 255, 0.85);
+  }
+  .scen-detail-empty-sub {
+    font-size: 13px;
+    line-height: 1.55;
+    font-weight: 500;
+    color: rgba(200, 220, 245, 0.6);
+  }
+
+  .scen-detail-content {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .scen-detail-head {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    padding-bottom: 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    margin-bottom: 4px;
+    flex-shrink: 0;
+  }
+  .scen-detail-num {
+    flex-shrink: 0;
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 17px;
+    color: #fff;
+    background: rgba(140, 205, 255, 0.12);
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.35),
+      inset 0 1px 0 rgba(255, 255, 255, 0.4);
+  }
+  .scen-detail-titles {
+    flex: 1;
+    min-width: 0;
+  }
+  .scen-detail-action {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.18em;
+    color: #86efac;
+    font-weight: 700;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  .scen-detail-action.t-CLICK {
+    color: #99ddff;
+  }
+  .scen-detail-action.t-VERIFY {
+    color: #fde047;
+  }
+  .scen-detail-action.t-NAVIGATE {
+    color: #86efac;
+  }
+  .scen-detail-action.t-SUBMIT {
+    color: #c4a8ff;
+  }
+  .scen-detail-action.t-BRANCH {
+    color: #fdba74;
+  }
+  .scen-detail-action.t-SCROLL {
+    color: #7eeed8;
+  }
+  .scen-detail-action.t-RETURN {
+    color: #bfdbfe;
+  }
+  .scen-detail-name {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 17px;
+    color: #fff;
+    line-height: 1.4;
+    letter-spacing: -0.01em;
+  }
+
+  .scen-detail-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 6px;
+    margin-right: -6px;
+    padding-top: 14px;
+  }
+  .scen-detail-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+  .scen-detail-scroll::-webkit-scrollbar-thumb {
+    background: rgba(180, 220, 255, 0.2);
+    border-radius: 3px;
+  }
+  .scen-detail-scroll::-webkit-scrollbar-thumb:hover {
+    background: rgba(180, 220, 255, 0.35);
+  }
+
+  .sd-section {
+    margin-bottom: 18px;
+  }
+  .sd-section:last-child {
+    margin-bottom: 0;
+  }
+  .sd-label {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.16em;
+    color: rgba(200, 220, 245, 0.55);
+    font-weight: 700;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+
+  .sd-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sd-action-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  }
+  .sd-step-dot {
+    flex-shrink: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    margin-top: 6px;
+    box-shadow: 0 0 8px rgba(200, 225, 255, 0.5);
+  }
+  .sd-step-text {
+    font-size: 13px;
+    line-height: 1.5;
+    font-weight: 500;
+    color: rgba(230, 240, 255, 0.9);
+  }
+
+  .sd-code {
+    padding: 11px 13px;
+    border-radius: 10px;
+    background: rgba(0, 5, 20, 0.5);
+    box-shadow: inset 0 0 0 1px rgba(180, 220, 255, 0.15);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: #a8d8ff;
+    word-break: break-all;
+    line-height: 1.5;
+    font-weight: 500;
+  }
+
+  .sd-events {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sd-event {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    background: rgba(140, 205, 255, 0.06);
+    box-shadow: inset 0 0 0 1px rgba(140, 205, 255, 0.18);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: rgba(220, 235, 255, 0.9);
+  }
+  .sd-event::before {
+    content: '⚡';
+    color: #fde047;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+
+  .sd-verify {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .sd-verify-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    background: rgba(134, 239, 172, 0.05);
+    box-shadow: inset 0 0 0 1px rgba(134, 239, 172, 0.15);
+    font-size: 13px;
+    line-height: 1.5;
+    font-weight: 500;
+    color: rgba(230, 240, 255, 0.85);
+  }
+  .sd-verify-item::before {
+    content: '✓';
+    color: #86efac;
+    font-weight: 800;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  .sd-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    background: rgba(255, 255, 255, 0.03);
+    border-radius: 10px;
+    padding: 2px 12px;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  }
+  .sd-setting {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 9px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .sd-setting:last-child {
+    border-bottom: none;
+  }
+  .sd-setting-k {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.05em;
+    color: rgba(200, 220, 245, 0.65);
+    font-weight: 600;
+  }
+  .sd-setting-v {
+    font-size: 13px;
+    color: #fff;
+    font-weight: 600;
+  }
+
+  /* Execute card with circular RUN button */
+  .scen-execute-card {
+    padding: 28px 24px;
+    border-radius: 24px;
+    text-align: center;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 16px;
+  }
+  .scen-execute-card .section-title {
+    text-align: center;
+  }
+  .exec-ring {
+    width: 110px;
+    height: 110px;
+    position: relative;
+    cursor: pointer;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.1);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.3s ease;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.25),
+      0 0 0 1px rgba(255, 255, 255, 0.14),
+      0 0 40px rgba(255, 255, 255, 0.14);
+    border: none;
+    padding: 0;
+  }
+  .exec-ring:hover {
+    background: rgba(255, 255, 255, 0.14);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.3),
+      0 0 0 1px rgba(255, 255, 255, 0.25),
+      0 0 60px rgba(255, 255, 255, 0.25);
+    transform: scale(1.03);
+  }
+  .exec-ring:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .exec-ring:disabled:hover {
+    transform: none;
+  }
+  .exec-inner {
+    width: 80px;
+    height: 80px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 20px;
+    letter-spacing: 0.01em;
+    color: #0a0e1a;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.5),
+      0 8px 24px rgba(255, 255, 255, 0.25);
+  }
+  .exec-hint {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    letter-spacing: 0.1em;
+    color: var(--ink-soft);
+    font-weight: 600;
+  }
+
+  /* Section title/meta — used by scenario list header */
+  .section-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .section-title {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 22px;
+    letter-spacing: -0.01em;
+    color: #fff;
+  }
+  .section-meta {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    color: rgba(220, 235, 255, 0.8);
+    font-weight: 600;
+  }
+
   /* Node detail modal — opens when a node is clicked in the 3D graph */
   .node-modal-bg {
     position: fixed;
@@ -1112,6 +1653,71 @@
     font-size: 13px;
     color: var(--ink-mute);
     padding: 8px 0;
+  }
+
+  /* Scenario editor modal — reused for create and edit */
+  .scen-editor-modal {
+    max-width: 560px;
+  }
+  .scen-editor-body {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 4px;
+  }
+  .scen-editor-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .scen-editor-label {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.12em;
+    color: rgba(200, 220, 245, 0.65);
+    text-transform: uppercase;
+    font-weight: 700;
+  }
+  .scen-editor-input,
+  .scen-editor-select {
+    width: 100%;
+    padding: 11px 14px;
+    border-radius: 10px;
+    border: none;
+    background: rgba(0, 5, 20, 0.4);
+    color: #fff;
+    font-family: var(--font-body);
+    font-size: 14px;
+    outline: none;
+    transition: box-shadow 0.2s ease;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  }
+  .scen-editor-input:focus,
+  .scen-editor-select:focus {
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.5),
+      0 0 0 3px rgba(140, 205, 255, 0.12);
+  }
+  .scen-editor-input::placeholder {
+    color: rgba(200, 220, 245, 0.35);
+  }
+  .scen-editor-select {
+    appearance: none;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'><path fill='rgba(200,220,245,0.7)' d='M6 8.5L1.5 4h9z'/></svg>");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    background-size: 12px;
+    padding-right: 32px;
+  }
+  .scen-editor-select option {
+    background: #050a18;
+    color: #fff;
+  }
+  .scen-editor-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 18px;
   }
 
   @media (max-width: 1280px) {

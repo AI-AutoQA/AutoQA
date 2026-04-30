@@ -59,7 +59,7 @@ export default function AppLayout() {
       </div>
 
       {/* Fixed profile badge — top-right */}
-      <div ref={menuRef} className="fixed right-8 top-7 z-50 max-md:right-4 max-md:top-4">
+      <div ref={menuRef} className="fixed right-8 top-5 z-50 max-md:right-4 max-md:top-3">
         <button
           type="button"
           onClick={() => setMenuOpen((o) => !o)}

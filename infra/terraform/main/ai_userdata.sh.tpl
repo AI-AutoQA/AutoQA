@@ -223,10 +223,41 @@ services:
 EOF
 
 cd "$APP_DIR"
-if docker compose up -d 2>&1; then
-  echo "[startup] AI 서버 시작 완료"
+cat > /usr/local/bin/autoqa-ai-compose-up.sh <<'COMPOSE_UP'
+#!/bin/bash
+set -euo pipefail
+cd /home/ubuntu/autoqa-ai
+docker compose up -d ai-worker
+COMPOSE_UP
+
+chmod +x /usr/local/bin/autoqa-ai-compose-up.sh
+
+cat > /etc/systemd/system/autoqa-ai-worker.service <<'WORKER_SERVICE'
+[Unit]
+Description=AutoQA AI SQS worker
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+ConditionPathExists=/home/ubuntu/autoqa-ai/docker-compose.yml
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/ubuntu/autoqa-ai
+ExecStart=/usr/local/bin/autoqa-ai-compose-up.sh
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
+WORKER_SERVICE
+
+systemctl daemon-reload
+systemctl enable autoqa-ai-worker.service
+
+if systemctl restart autoqa-ai-worker.service 2>&1; then
+  echo "[startup] AI worker 시작 완료"
 else
-  echo "[startup] WARNING: docker compose up 실패 - 이미지 push 후 update-ai-image.sh 실행 필요"
+  echo "[startup] WARNING: AI worker 시작 실패 - 이미지 push 후 update-ai-image.sh 실행 필요"
 fi
 
 # ── Step 5: autostop.sh 백그라운드 실행 ──────────────────────────────────
@@ -269,7 +300,29 @@ done
 AUTOSTOP
 
 chmod +x /usr/local/bin/autostop.sh
-nohup /usr/local/bin/autostop.sh >> /var/log/autostop.log 2>&1 &
+
+cat > /etc/systemd/system/autoqa-ai-autostop.service <<'AUTOSTOP_SERVICE'
+[Unit]
+Description=AutoQA AI EC2 idle stop monitor
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service autoqa-ai-worker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/autostop.sh
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:/var/log/autostop.log
+StandardError=append:/var/log/autostop.log
+
+[Install]
+WantedBy=multi-user.target
+AUTOSTOP_SERVICE
+
+systemctl daemon-reload
+systemctl enable autoqa-ai-autostop.service
+systemctl restart autoqa-ai-autostop.service
 
 echo "[startup] === 시작 완료 ==="
 date

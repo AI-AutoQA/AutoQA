@@ -11,7 +11,7 @@ export default function AuthLayout() {
   return (
     <>
       <div className="fixed left-8 top-7 z-50 max-md:left-4 max-md:top-4">
-        <BrandLogo to="/onboarding" size={28} />
+        <BrandLogo to="/" size={28} />
       </div>
 
       <div className="mx-auto flex min-h-screen max-w-[1500px] items-center justify-center px-4 py-8 max-md:py-24">

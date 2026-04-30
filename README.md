@@ -88,4 +88,6 @@ docker compose up --build
 | [docs/realtime-events.md](docs/realtime-events.md) | Redis Pub/Sub & WebSocket 이벤트 명세 |
 | [docs/demo-scenario.md](docs/demo-scenario.md) | 데모 시연 시나리오 |
 | [docs/qa-pipeline-sqs-contract.md](docs/qa-pipeline-sqs-contract.md) | SQS 기반 Playwright 분석/실행 계약 및 산출물 규격 |
+| [docs/playwright-sqs-request-examples.md](docs/playwright-sqs-request-examples.md) | 배포 Playwright Worker SQS 요청/검증 예시 |
+| [docs/cloudwatch-server-debug-dashboard.md](docs/cloudwatch-server-debug-dashboard.md) | 서버 환경 디버그용 CloudWatch 대시보드와 Logs Insights 쿼리 |
 | [docs/qa-ai-scenario-generation-contract.md](docs/qa-ai-scenario-generation-contract.md) | AI 서버용 QA 시나리오 생성 계약 |

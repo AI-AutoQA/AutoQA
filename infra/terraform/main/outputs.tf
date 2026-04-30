@@ -111,6 +111,16 @@ output "sns_alerts_arn" {
   value       = aws_sns_topic.alerts.arn
 }
 
+output "cloudwatch_dashboard_name" {
+  description = "운영 디버그용 CloudWatch Dashboard 이름"
+  value       = aws_cloudwatch_dashboard.server_debug.dashboard_name
+}
+
+output "cloudwatch_dashboard_url" {
+  description = "운영 디버그용 CloudWatch Dashboard URL"
+  value       = "https://console.aws.amazon.com/cloudwatch/home?region=${var.aws_region}#dashboards:name=${aws_cloudwatch_dashboard.server_debug.dashboard_name}"
+}
+
 # ── AI EC2 ────────────────────────────────────────────────────────────────
 output "ai_instance_id" {
   description = "AI EC2 인스턴스 ID (Lambda 환경변수로 사용)"

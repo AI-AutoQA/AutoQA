@@ -45,6 +45,7 @@ import {
   buildS3Url,
   fetchJsonArtifact,
   isS3Configured,
+  uploadQaExecutionArtifacts,
   uploadJsonArtifact,
   uploadPageAnalysisArtifacts,
 } from '../infra/s3Artifacts.js';
@@ -330,7 +331,7 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
 
   await log(`시나리오 스위트 실행: ${effectiveSuite.suiteId ?? '(unnamed)'}`);
 
-  const { suiteReport, runId, outputDir } = await runScenarioSuite({
+  let { suiteReport, runId, outputDir } = await runScenarioSuite({
     suite: effectiveSuite,
     analysisReport: effectiveAnalysisReport,
     credentials: credentials ?? {},
@@ -346,7 +347,18 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
 
   let resultS3Url = null;
   let artifactPrefix = null;
+  let executionArtifacts = [];
+  let failureArtifacts = [];
   if (isS3Configured()) {
+    await log('QA 실행 증적 S3 업로드 시작');
+    suiteReport = await uploadQaExecutionArtifacts({
+      jobId,
+      suiteReport,
+      outputDir,
+    });
+    executionArtifacts = suiteReport.executionArtifacts ?? [];
+    failureArtifacts = suiteReport.failureArtifacts ?? [];
+
     await log('QA 실행 결과 S3 업로드 시작');
     resultS3Url = await uploadJsonArtifact({
       jobId,
@@ -370,6 +382,8 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     suiteS3Url,
     resultS3Url,
     artifactPrefix,
+    executionArtifacts,
+    failureArtifacts,
     summary,
   };
 }
@@ -427,6 +441,8 @@ function buildResultEvent({ job, context, jobId, jobType, testType, status, dura
     resultS3Url: outcome?.resultS3Url ?? undefined,
     artifactPrefix: outcome?.artifactPrefix ?? undefined,
     pageImageArtifacts: outcome?.pageImageArtifacts ?? undefined,
+    executionArtifacts: outcome?.executionArtifacts ?? undefined,
+    failureArtifacts: outcome?.failureArtifacts ?? undefined,
     summary: outcome?.summary ?? null,
     pages: outcome?.pages ?? undefined,
     errorMessage,

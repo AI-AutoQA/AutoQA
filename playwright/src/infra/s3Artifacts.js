@@ -1,6 +1,6 @@
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { buildSiteAnalysisSummary } from '../core/qa-analysis/crawl/siteAnalysisSummary.js';
@@ -107,6 +107,152 @@ export async function uploadPageAnalysisArtifacts({ jobId, outputPath, finalRepo
     analysisS3Url,
     pageImageArtifacts,
     artifactPrefix: buildS3Url(bucket, prefix),
+  };
+}
+
+export async function uploadQaExecutionArtifacts({ jobId, suiteReport }) {
+  const prefix = buildArtifactPrefix(jobId, 'execute');
+  const uploadedByPath = new Map();
+  const executionArtifacts = [];
+  const failureArtifacts = [];
+
+  const scenarioReports = [];
+  for (const scenarioReport of suiteReport?.scenarioReports ?? []) {
+    const scenarioId = scenarioReport?.scenarioId ?? 'scenario';
+    const scenarioArtifacts = [];
+
+    const uploadScenarioFile = async ({ filePath, type, label, isFailureArtifact = false }) => {
+      if (!filePath) return null;
+
+      const localPath = resolveLocalArtifactPath(filePath);
+      const cacheKey = path.resolve(localPath);
+      if (uploadedByPath.has(cacheKey)) {
+        const cached = uploadedByPath.get(cacheKey);
+        scenarioArtifacts.push(cached);
+        if (isFailureArtifact) failureArtifacts.push(cached);
+        return cached;
+      }
+
+      try {
+        await stat(localPath);
+      } catch (error) {
+        if (error.code === 'ENOENT') {
+          console.warn(`[S3] QA execution artifact not found, skipping: ${toPosixPath(filePath)}`);
+          return null;
+        }
+        throw error;
+      }
+
+      const artifactType = type || inferArtifactType(localPath);
+      const contentType = contentTypeForFile(localPath);
+      const fileName = path.posix.basename(toPosixPath(localPath));
+      const objectKey = [
+        prefix,
+        'scenarios',
+        safeKeySegment(scenarioId),
+        artifactDirectory(artifactType),
+        safeKeySegment(fileName),
+      ].join('/');
+
+      const s3Url = await uploadFileArtifact({
+        jobId,
+        stage: 'execute',
+        fileName,
+        filePath: localPath,
+        key: objectKey,
+        contentType,
+      });
+
+      const artifact = {
+        type: artifactType,
+        scenarioId,
+        fileName,
+        label: label ?? null,
+        localPath: toPosixPath(filePath),
+        s3Url,
+        contentType,
+        isFailureArtifact,
+      };
+
+      uploadedByPath.set(cacheKey, artifact);
+      executionArtifacts.push(artifact);
+      scenarioArtifacts.push(artifact);
+      if (isFailureArtifact) failureArtifacts.push(artifact);
+      return artifact;
+    };
+
+    const nextReport = {
+      ...scenarioReport,
+      stepResults: [],
+    };
+
+    if (scenarioReport?.videoPath) {
+      const videoArtifact = await uploadScenarioFile({
+        filePath: scenarioReport.videoPath,
+        type: 'video',
+        label: 'scenario recording',
+        isFailureArtifact: scenarioReport.status === 'failed',
+      });
+      if (videoArtifact) {
+        nextReport.videoS3Url = videoArtifact.s3Url;
+        nextReport.videoArtifact = videoArtifact;
+      }
+    }
+
+    for (const stepResult of scenarioReport?.stepResults ?? []) {
+      const nextStep = {
+        ...stepResult,
+        artifacts: [],
+      };
+
+      for (const artifact of stepResult?.artifacts ?? []) {
+        const uploaded = await uploadScenarioFile({
+          filePath: artifact?.path,
+          type: artifact?.type,
+          label: artifact?.label,
+          isFailureArtifact: scenarioReport.status === 'failed' && artifact?.type === 'screenshot',
+        });
+        nextStep.artifacts.push(uploaded ? { ...artifact, s3Url: uploaded.s3Url } : artifact);
+      }
+
+      nextReport.stepResults.push(nextStep);
+    }
+
+    if (scenarioArtifacts.length) {
+      nextReport.executionArtifacts = scenarioArtifacts;
+      nextReport.failureArtifacts = scenarioArtifacts.filter((artifact) => artifact.isFailureArtifact);
+    }
+
+    const resultS3Url = await uploadJsonArtifact({
+      jobId,
+      stage: 'execute',
+      fileName: 'result.json',
+      payload: nextReport,
+      key: `${prefix}/scenarios/${safeKeySegment(scenarioId)}/result.json`,
+    });
+    nextReport.resultS3Url = resultS3Url;
+
+    const resultArtifact = {
+      type: 'scenario-result',
+      scenarioId,
+      fileName: 'result.json',
+      label: 'scenario result',
+      localPath: `${safeKeySegment(scenarioId)}/result.json`,
+      s3Url: resultS3Url,
+      contentType: 'application/json; charset=utf-8',
+      isFailureArtifact: false,
+    };
+    executionArtifacts.push(resultArtifact);
+    nextReport.executionArtifacts = [...(nextReport.executionArtifacts ?? []), resultArtifact];
+
+    scenarioReports.push(nextReport);
+  }
+
+  return {
+    ...suiteReport,
+    scenarioReports,
+    executionArtifacts,
+    failureArtifacts,
   };
 }
 
@@ -251,4 +397,61 @@ function buildFallbackSummary(finalReport) {
 
 function safeKeySegment(value) {
   return String(value ?? 'unknown').replace(/[^a-zA-Z0-9._=-]/g, '_');
+}
+
+function resolveLocalArtifactPath(filePath) {
+  const value = String(filePath ?? '');
+  if (!value) return value;
+  if (path.isAbsolute(value) || /^[a-zA-Z]:[\\/]/.test(value)) return value;
+  return path.resolve(value);
+}
+
+function toPosixPath(filePath) {
+  return String(filePath ?? '').replace(/\\/g, '/');
+}
+
+function inferArtifactType(filePath) {
+  const extension = path.extname(filePath).toLowerCase();
+  if (['.png', '.jpg', '.jpeg', '.webp'].includes(extension)) return 'screenshot';
+  if (['.webm', '.mp4'].includes(extension)) return 'video';
+  if (extension === '.zip') return 'trace';
+  if (extension === '.json') return 'json';
+  return 'artifact';
+}
+
+function artifactDirectory(type) {
+  switch (type) {
+    case 'screenshot':
+      return 'screenshots';
+    case 'video':
+      return 'videos';
+    case 'trace':
+      return 'traces';
+    case 'json':
+      return 'json';
+    default:
+      return 'artifacts';
+  }
+}
+
+function contentTypeForFile(filePath) {
+  switch (path.extname(filePath).toLowerCase()) {
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    case '.webm':
+      return 'video/webm';
+    case '.mp4':
+      return 'video/mp4';
+    case '.zip':
+      return 'application/zip';
+    case '.json':
+      return 'application/json; charset=utf-8';
+    default:
+      return 'application/octet-stream';
+  }
 }

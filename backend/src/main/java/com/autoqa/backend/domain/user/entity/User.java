@@ -42,4 +42,8 @@ public class User extends BaseTimeEntity {
     public void updatePassword(String encodedPassword) {
         this.passwordHash = encodedPassword;
     }
+
+    public void withdraw() {
+        this.status = UserStatus.DELETED;
+    }
 }

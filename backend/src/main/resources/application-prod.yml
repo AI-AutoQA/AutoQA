@@ -18,6 +18,8 @@ aws:
   # endpoint-url 미설정 시 실제 AWS 사용
   access-key-id: ${AWS_ACCESS_KEY_ID}
   secret-access-key: ${AWS_SECRET_ACCESS_KEY}
+  s3:
+    artifacts-bucket: ${S3_ARTIFACTS_BUCKET}
   sqs:
     page-analysis-queue-url:        ${SQS_PAGE_ANALYSIS_QUEUE_URL}
     page-analysis-result-queue-url: ${SQS_PAGE_ANALYSIS_RESULT_QUEUE_URL}

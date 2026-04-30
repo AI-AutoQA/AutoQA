@@ -8,7 +8,7 @@
  *
  * Job payload (received from backend via SQS):
  * {
- *   jobType?:       'PAGE_DISCOVER' | 'PAGE_ELEMENT_DISCOVER' | 'QA_EXECUTE',
+ *   jobType?:       'PAGE_ANALYSIS' | 'PAGE_DISCOVER' | 'PAGE_ELEMENT_DISCOVER' | 'QA_EXECUTE',
  *   jobId:          number | string,              // required
  *   projectId?:     number,
  *   pageUrl?:       string,                       // backend QA pipeline URL field
@@ -16,6 +16,8 @@
  *   testType?:      'smoke' | 'analyze' | 'crawl' | 'scenario',
  *   suite?:         object,                       // QA scenario suite (testType=scenario)
  *   analysisReport?:object,                       // optional inline analysisReport
+ *   analysisS3Url?: string,                       // s3://.../final-report.json
+ *   suiteS3Url?:    string,                       // s3://.../analysis-summary_qa_scenarios.json
  *   credentials?:   { username, password },
  *   authHints?:     object,
  *   crawlOptions?:  { maxPages, maxDepth, ... }
@@ -67,13 +69,20 @@ export async function runJob(job, context = {}) {
     testType       = 'smoke',
     suite          = null,
     analysisReport = null,
-    analysisS3Url  = null,
-    suiteS3Url     = null,
+    analysisS3Url: rawAnalysisS3Url = null,
+    analysisReportS3Url = null,
+    finalReportS3Url    = null,
+    suiteS3Url: rawSuiteS3Url = null,
+    qaSuiteS3Url       = null,
+    scenarioSuiteS3Url = null,
     executionOptions = null,
     credentials    = null,
     authHints      = null,
     crawlOptions   = null,
   } = job ?? {};
+
+  const analysisS3Url = rawAnalysisS3Url ?? analysisReportS3Url ?? finalReportS3Url;
+  const suiteS3Url = rawSuiteS3Url ?? qaSuiteS3Url ?? scenarioSuiteS3Url;
 
   const effectiveJobId = String(jobId ?? legacyReportId ?? generateJobId());
   const effectiveJobType = normalizeJobType(jobType, testType);
@@ -357,6 +366,8 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     passedTests: passed,
     failedTests: failed,
     reportUrl,
+    analysisS3Url,
+    suiteS3Url,
     resultS3Url,
     artifactPrefix,
     summary,
@@ -411,7 +422,8 @@ function buildResultEvent({ job, context, jobId, jobType, testType, status, dura
     analysisSummaryS3Url: outcome?.analysisSummaryS3Url ?? undefined,
     briefS3Url: outcome?.briefS3Url ?? outcome?.analysisSummaryS3Url ?? undefined,
     summaryS3Url: outcome?.summaryS3Url ?? undefined,
-    analysisS3Url: outcome?.analysisS3Url ?? undefined,
+    analysisS3Url: outcome?.analysisS3Url ?? job?.analysisS3Url ?? job?.analysisReportS3Url ?? job?.finalReportS3Url ?? undefined,
+    suiteS3Url: outcome?.suiteS3Url ?? job?.suiteS3Url ?? job?.qaSuiteS3Url ?? job?.scenarioSuiteS3Url ?? undefined,
     resultS3Url: outcome?.resultS3Url ?? undefined,
     artifactPrefix: outcome?.artifactPrefix ?? undefined,
     pageImageArtifacts: outcome?.pageImageArtifacts ?? undefined,

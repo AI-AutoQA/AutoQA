@@ -7,6 +7,7 @@
 #   /autoqa/ec2/jenkins  ← 외부 EC2 Jenkins
 #   /autoqa/ec2/system   ← 외부 EC2 시스템 로그
 #   /autoqa/ecs/worker   ← Playwright Worker (ecs.tf에서 정의)
+#   /aws/lambda/autoqa-ai-starter ← AI EC2 자동 시작 Lambda
 #
 # 알람:
 #   - SQS 적체, DLQ 메시지, ECS CPU, RDS 메모리
@@ -38,6 +39,12 @@ resource "aws_cloudwatch_log_group" "ec2_system" {
   tags              = { Name = "${var.project}-ec2-system-logs" }
 }
 
+resource "aws_cloudwatch_log_group" "lambda_ai_starter" {
+  name              = "/aws/lambda/${var.project}-ai-starter"
+  retention_in_days = 7
+  tags              = { Name = "${var.project}-lambda-ai-starter-logs" }
+}
+
 # ── SNS Topic: 알람 수신 ──────────────────────────────────────────────────
 resource "aws_sns_topic" "alerts" {
   name = "${var.project}-alerts"
@@ -63,7 +70,7 @@ resource "aws_cloudwatch_metric_alarm" "sqs_analyze_age" {
   namespace           = "AWS/SQS"
   period              = 300
   statistic           = "Maximum"
-  threshold           = 900  # 15분 (초 단위)
+  threshold           = 900 # 15분 (초 단위)
   alarm_description   = "[AutoQA] 분석 큐에 15분 이상 처리 안된 메시지 존재"
   alarm_actions       = [aws_sns_topic.alerts.arn]
   dimensions          = { QueueName = aws_sqs_queue.analyze.name }
@@ -114,7 +121,7 @@ resource "aws_cloudwatch_metric_alarm" "rds_low_memory" {
   namespace           = "AWS/RDS"
   period              = 300
   statistic           = "Average"
-  threshold           = 134217728  # 128MB (bytes)
+  threshold           = 134217728 # 128MB (bytes)
   alarm_description   = "[AutoQA] RDS FreeableMemory 128MB 이하"
   alarm_actions       = [aws_sns_topic.alerts.arn]
   dimensions          = { DBInstanceIdentifier = aws_db_instance.main.identifier }
@@ -165,7 +172,7 @@ resource "aws_cloudwatch_metric_alarm" "worker_scale_out" {
 resource "aws_cloudwatch_metric_alarm" "worker_scale_in" {
   alarm_name          = "${var.project}-worker-scale-in"
   comparison_operator = "LessThanOrEqualToThreshold"
-  evaluation_periods  = 10   # 1분 × 10 = 10분간 0인 상태
+  evaluation_periods  = 10 # 1분 × 10 = 10분간 0인 상태
   threshold           = 0
   alarm_description   = "SQS 큐가 10분간 비어있으면 Worker 0으로 축소"
   alarm_actions       = [aws_appautoscaling_policy.worker_scale_in.arn]
@@ -197,4 +204,326 @@ resource "aws_cloudwatch_metric_alarm" "worker_scale_in" {
       dimensions  = { QueueName = aws_sqs_queue.execute.name }
     }
   }
+}
+
+# ── 운영 디버그 대시보드 ─────────────────────────────────────────────────
+# 서버 환경에서 장애 원인 추적 시 한 화면에서 서비스 상태와 로그를 확인한다.
+resource "aws_cloudwatch_dashboard" "server_debug" {
+  dashboard_name = "${var.project}-server-debug"
+
+  dashboard_body = jsonencode({
+    widgets = [
+      {
+        type   = "text"
+        x      = 0
+        y      = 0
+        width  = 18
+        height = 3
+        properties = {
+          markdown = <<-MD
+          # AutoQA Server Debug Dashboard
+
+          운영 디버그 순서: SQS 적체 확인 → ECS Worker 상태 확인 → Worker/Backend/AI 로그 확인 → RDS/NAT/EC2 호스트 지표 확인.
+          SQS 수동 검증 시 `jobId` 또는 `traceId`로 `/autoqa/ecs/worker`, `/autoqa/ec2/backend` 로그를 먼저 검색한다.
+          MD
+        }
+      },
+      {
+        type   = "alarm"
+        x      = 18
+        y      = 0
+        width  = 6
+        height = 3
+        properties = {
+          title = "Operational Alarms"
+          alarms = [
+            aws_cloudwatch_metric_alarm.sqs_analyze_age.arn,
+            aws_cloudwatch_metric_alarm.dlq_messages.arn,
+            aws_cloudwatch_metric_alarm.worker_cpu_high.arn,
+            aws_cloudwatch_metric_alarm.rds_low_memory.arn,
+            aws_cloudwatch_metric_alarm.worker_scale_out.arn,
+            aws_cloudwatch_metric_alarm.worker_scale_in.arn,
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 3
+        width  = 12
+        height = 6
+        properties = {
+          title   = "SQS Backlog by Queue"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Sum"
+          metrics = [
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze in-flight" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute in-flight" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.ai.name, { label = "ai visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.result.name, { label = "result visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.dlq.name, { label = "dlq visible" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 3
+        width  = 12
+        height = 6
+        properties = {
+          title   = "SQS Oldest Message Age"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Maximum"
+          metrics = [
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze age sec" }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.execute.name, { label = "execute age sec" }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.ai.name, { label = "ai age sec" }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.result.name, { label = "result age sec" }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.dlq.name, { label = "dlq age sec" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 9
+        width  = 8
+        height = 6
+        properties = {
+          title   = "ECS Worker Task Count"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Average"
+          metrics = [
+            ["ECS/ContainerInsights", "RunningTaskCount", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.worker.name, { label = "running tasks" }],
+            ["ECS/ContainerInsights", "DesiredTaskCount", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.worker.name, { label = "desired tasks" }],
+            ["ECS/ContainerInsights", "PendingTaskCount", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.worker.name, { label = "pending tasks" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 8
+        y      = 9
+        width  = 8
+        height = 6
+        properties = {
+          title   = "ECS Worker CPU / Memory"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Average"
+          metrics = [
+            ["AWS/ECS", "CPUUtilization", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.worker.name, { label = "cpu %" }],
+            ["AWS/ECS", "MemoryUtilization", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.worker.name, { label = "memory %" }],
+          ]
+          yAxis = { left = { min = 0, max = 100 } }
+        }
+      },
+      {
+        type   = "metric"
+        x      = 16
+        y      = 9
+        width  = 8
+        height = 6
+        properties = {
+          title   = "RDS PostgreSQL"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Average"
+          metrics = [
+            ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", aws_db_instance.main.identifier, { label = "cpu %" }],
+            ["AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", aws_db_instance.main.identifier, { label = "connections", yAxis = "right" }],
+            ["AWS/RDS", "FreeableMemory", "DBInstanceIdentifier", aws_db_instance.main.identifier, { label = "free memory bytes", yAxis = "right" }],
+            ["AWS/RDS", "FreeStorageSpace", "DBInstanceIdentifier", aws_db_instance.main.identifier, { label = "free storage bytes", yAxis = "right" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 15
+        width  = 8
+        height = 6
+        properties = {
+          title   = "AI EC2 Health"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Average"
+          metrics = [
+            ["AWS/EC2", "CPUUtilization", "InstanceId", aws_instance.ai.id, { label = "ai cpu %" }],
+            ["AWS/EC2", "StatusCheckFailed", "InstanceId", aws_instance.ai.id, { label = "status check failed", yAxis = "right" }],
+            ["AWS/EC2", "NetworkIn", "InstanceId", aws_instance.ai.id, { label = "network in", yAxis = "right" }],
+            ["AWS/EC2", "NetworkOut", "InstanceId", aws_instance.ai.id, { label = "network out", yAxis = "right" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 8
+        y      = 15
+        width  = 8
+        height = 6
+        properties = {
+          title   = "AI Queue and Starter Lambda"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Sum"
+          metrics = [
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.ai.name, { label = "ai queue visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.ai.name, { label = "ai queue in-flight" }],
+            ["AWS/Lambda", "Invocations", "FunctionName", aws_lambda_function.ai_starter.function_name, { label = "starter invocations", yAxis = "right" }],
+            ["AWS/Lambda", "Errors", "FunctionName", aws_lambda_function.ai_starter.function_name, { label = "starter errors", yAxis = "right" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 16
+        y      = 15
+        width  = 8
+        height = 6
+        properties = {
+          title   = "NAT Gateway Traffic / Errors"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Sum"
+          metrics = [
+            ["AWS/NATGateway", "BytesInFromSource", "NatGatewayId", aws_nat_gateway.main.id, { label = "bytes in from source" }],
+            ["AWS/NATGateway", "BytesOutToDestination", "NatGatewayId", aws_nat_gateway.main.id, { label = "bytes out to internet" }],
+            ["AWS/NATGateway", "PacketsDropCount", "NatGatewayId", aws_nat_gateway.main.id, { label = "dropped packets", yAxis = "right" }],
+            ["AWS/NATGateway", "ErrorPortAllocation", "NatGatewayId", aws_nat_gateway.main.id, { label = "port allocation errors", yAxis = "right" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 21
+        width  = 12
+        height = 6
+        properties = {
+          title   = "External EC2 Host Metrics from CloudWatch Agent"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Average"
+          metrics = [
+            [{ expression = "SEARCH('{AutoQA/EC2,InstanceId} MetricName=\"mem_used_percent\"', 'Average', 60)", id = "ec2mem", label = "mem_used_percent" }],
+            [{ expression = "SEARCH('{AutoQA/EC2,InstanceId} MetricName=\"cpu_usage_user\"', 'Average', 60)", id = "ec2cpu", label = "cpu_usage_user" }],
+            [{ expression = "SEARCH('{AutoQA/EC2,InstanceId} MetricName=\"used_percent\"', 'Average', 60)", id = "ec2disk", label = "disk_used_percent" }],
+          ]
+          yAxis = { left = { min = 0, max = 100 } }
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 21
+        width  = 12
+        height = 6
+        properties = {
+          title   = "Result Queue and DLQ"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Sum"
+          metrics = [
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.result.name, { label = "result visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.result.name, { label = "result in-flight" }],
+            ["AWS/SQS", "NumberOfMessagesSent", "QueueName", aws_sqs_queue.result.name, { label = "result sent" }],
+            ["AWS/SQS", "NumberOfMessagesDeleted", "QueueName", aws_sqs_queue.result.name, { label = "result deleted" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.dlq.name, { label = "dlq visible", yAxis = "right" }],
+          ]
+        }
+      },
+      {
+        type   = "log"
+        x      = 0
+        y      = 27
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Playwright Worker Errors / Job Events"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.worker.name}' | fields @timestamp, @message\n| filter @message like /ERROR|Error|error|FAILED|failed|Exception|PAGE_ANALYSIS|QA_EXECUTE|jobId|traceId/\n| sort @timestamp desc\n| limit 80"
+        }
+      },
+      {
+        type   = "log"
+        x      = 12
+        y      = 27
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Backend Container Errors / Pipeline Events"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_backend.name}' | fields @timestamp, @message\n| filter @message like /ERROR|Error|error|WARN|Exception|PAGE_ANALYSIS|SCENARIO_GENERATE|QA_EXECUTE|SQS|Redis|reportId|jobId/\n| sort @timestamp desc\n| limit 80"
+        }
+      },
+      {
+        type   = "log"
+        x      = 0
+        y      = 33
+        width  = 8
+        height = 6
+        properties = {
+          title  = "Nginx 4xx / 5xx"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_nginx.name}' | fields @timestamp, @message\n| filter @message like / 4\\d\\d / or @message like / 5\\d\\d /\n| sort @timestamp desc\n| limit 80"
+        }
+      },
+      {
+        type   = "log"
+        x      = 8
+        y      = 33
+        width  = 8
+        height = 6
+        properties = {
+          title  = "AI Starter Lambda Logs"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.lambda_ai_starter.name}' | fields @timestamp, @message\n| sort @timestamp desc\n| limit 80"
+        }
+      },
+      {
+        type   = "log"
+        x      = 16
+        y      = 33
+        width  = 8
+        height = 6
+        properties = {
+          title  = "External EC2 System Errors"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_system.name}' | fields @timestamp, @message\n| filter @message like /error|ERROR|failed|FAILED|oom|Out of memory|docker|nginx|redis/\n| sort @timestamp desc\n| limit 80"
+        }
+      },
+    ]
+  })
 }

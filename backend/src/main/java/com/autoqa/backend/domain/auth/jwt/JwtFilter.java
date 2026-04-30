@@ -26,6 +26,7 @@ public class JwtFilter extends OncePerRequestFilter {
 
     private final JwtUtil jwtUtil;
     private final AccessTokenRepository accessTokenRepository;
+    private final boolean permitAnalyzeWithoutAuth;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
@@ -95,6 +96,8 @@ public class JwtFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
 
         return path.startsWith("/api/auth/") ||
+            path.startsWith("/ws/") ||
+            (permitAnalyzeWithoutAuth && path.equals("/api/qa/analyze")) ||
             path.startsWith("/swagger-ui") ||
             path.startsWith("/api-docs") ||
             path.equals("/error") ||

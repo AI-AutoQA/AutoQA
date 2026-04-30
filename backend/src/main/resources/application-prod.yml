@@ -5,7 +5,7 @@ spring:
     password: ${SPRING_DATASOURCE_PASSWORD}
   jpa:
     hibernate:
-      ddl-auto: validate
+      ddl-auto: ${SPRING_JPA_HIBERNATE_DDL_AUTO:validate}
     show-sql: false
   data:
     redis:
@@ -45,3 +45,7 @@ cors:
     - PATCH
     - DELETE
     - OPTIONS
+
+autoqa:
+  smoke-test:
+    permit-analyze-without-auth: ${QA_SWAGGER_SQS_SMOKE_PERMIT_ANALYZE:false}

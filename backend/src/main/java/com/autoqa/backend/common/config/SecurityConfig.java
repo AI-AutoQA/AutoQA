@@ -5,6 +5,7 @@ import com.autoqa.backend.domain.auth.jwt.JwtFilter;
 import com.autoqa.backend.domain.auth.jwt.JwtUtil;
 import com.autoqa.backend.domain.auth.repository.AccessTokenRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -37,6 +38,9 @@ public class SecurityConfig {
     private final JwtUtil jwtUtil;
     private final AccessTokenRepository accessTokenRepository;
 
+    @Value("${autoqa.smoke-test.permit-analyze-without-auth:false}")
+    private boolean permitAnalyzeWithoutAuth;
+
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
@@ -56,11 +60,15 @@ public class SecurityConfig {
             .cors(cors -> cors.configurationSource(corsConfigurationSource()))
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .formLogin(AbstractHttpConfigurer::disable)
-            .authorizeHttpRequests(auth -> auth
-                .requestMatchers(AUTH_WHITELIST).permitAll()
-                .anyRequest().authenticated()
-            )
-            .addFilterBefore(new JwtFilter(jwtUtil, accessTokenRepository), UsernamePasswordAuthenticationFilter.class);
+            .authorizeHttpRequests(auth -> {
+                auth.requestMatchers(AUTH_WHITELIST).permitAll();
+                auth.requestMatchers("/ws/**").permitAll();
+                if (permitAnalyzeWithoutAuth) {
+                    auth.requestMatchers("/api/qa/analyze").permitAll();
+                }
+                auth.anyRequest().authenticated();
+            })
+            .addFilterBefore(new JwtFilter(jwtUtil, accessTokenRepository, permitAnalyzeWithoutAuth), UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }

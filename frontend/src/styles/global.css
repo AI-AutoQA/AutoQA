@@ -1720,6 +1720,540 @@
     margin-top: 18px;
   }
 
+  /* ===========================
+     QA LIVE PAGE — execution monitor
+     Layout: top status bar + 3-column body (pages / current / log feed)
+     =========================== */
+  .qalive-wrap {
+    max-width: var(--content-max-width);
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    height: calc(100vh - 128px);
+    min-height: 0;
+  }
+
+  /* Top status bar — current step at a glance */
+  .qalive-status {
+    padding: 22px 28px;
+    border-radius: 20px;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 24px;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .qalive-status-label {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    letter-spacing: 0.14em;
+    color: rgba(220, 235, 255, 0.7);
+    text-transform: uppercase;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .qalive-status-name {
+    font-family: var(--font-display);
+    font-weight: 700;
+    font-size: 20px;
+    letter-spacing: -0.01em;
+    color: #fff;
+  }
+  .qalive-status-progress {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .qalive-status-bar {
+    width: 200px;
+    height: 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  }
+  .qalive-status-bar i {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, #c8e7ff, #ffffff);
+    border-radius: 3px;
+    box-shadow: 0 0 12px rgba(200, 231, 255, 0.5);
+    transition: width 0.6s ease;
+  }
+  .qalive-status-time {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    color: rgba(200, 220, 245, 0.75);
+  }
+  .qalive-status-time b {
+    font-family: var(--font-display);
+    color: #fff;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin-right: 6px;
+  }
+
+  /* 3-column body */
+  .qalive-grid {
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1.4fr) 360px;
+    gap: 16px;
+    flex: 1;
+    min-height: 0;
+  }
+  @media (max-width: 1280px) {
+    .qalive-grid {
+      grid-template-columns: 1fr 1fr;
+    }
+    .qalive-pages {
+      grid-column: 1 / -1;
+    }
+  }
+  @media (max-width: 780px) {
+    .qalive-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  /* === LEFT: Pages list with stats === */
+  .qalive-pages {
+    padding: 22px 24px;
+    border-radius: 20px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .qalive-pages .section-head {
+    flex-shrink: 0;
+    margin-bottom: 14px;
+  }
+
+  .qalive-stats-inline {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0;
+    padding: 12px 4px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+    margin-bottom: 14px;
+    flex-shrink: 0;
+  }
+  .qa-stat-mini {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 0 6px;
+    border-right: 1px solid rgba(255, 255, 255, 0.07);
+  }
+  .qa-stat-mini:last-child {
+    border-right: none;
+  }
+  .qa-stat-mini .k {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: rgba(200, 220, 245, 0.6);
+    text-transform: uppercase;
+    font-weight: 600;
+  }
+  .qa-stat-mini .v {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 24px;
+    color: #fff;
+    letter-spacing: -0.02em;
+    line-height: 1;
+  }
+  .qa-stat-mini .v.ok {
+    color: #86efac;
+  }
+  .qa-stat-mini .v.warn {
+    color: #fcd34d;
+  }
+  .qa-stat-mini .v.err {
+    color: #fda4af;
+  }
+
+  .qalive-page-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 6px;
+    margin-right: -6px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .qalive-page-list::-webkit-scrollbar {
+    width: 6px;
+  }
+  .qalive-page-list::-webkit-scrollbar-thumb {
+    background: rgba(180, 220, 255, 0.2);
+    border-radius: 3px;
+  }
+  .qalive-page-list::-webkit-scrollbar-thumb:hover {
+    background: rgba(180, 220, 255, 0.35);
+  }
+
+  .qa-page-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.03);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+    transition: all 0.18s ease;
+    border: none;
+    width: 100%;
+    text-align: left;
+    color: inherit;
+  }
+  .qa-page-item:hover {
+    background: rgba(140, 205, 255, 0.08);
+    box-shadow: inset 0 0 0 1px rgba(180, 220, 255, 0.25);
+  }
+  .qa-page-item.active {
+    background: rgba(140, 205, 255, 0.12);
+    box-shadow:
+      inset 0 0 0 1.5px rgba(180, 220, 255, 0.5),
+      0 0 18px rgba(140, 205, 255, 0.2);
+  }
+  .qa-page-status {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .qa-page-status.pass {
+    background: #86efac;
+    box-shadow: 0 0 8px rgba(134, 239, 172, 0.7);
+  }
+  .qa-page-status.warn {
+    background: #fcd34d;
+    box-shadow: 0 0 8px rgba(252, 211, 77, 0.7);
+  }
+  .qa-page-status.err {
+    background: #fda4af;
+    box-shadow: 0 0 8px rgba(253, 164, 175, 0.7);
+  }
+  .qa-page-status.running {
+    background: #99ddff;
+    box-shadow: 0 0 12px rgba(153, 221, 255, 0.9);
+    animation: qaLiveBlink 1s ease-in-out infinite;
+  }
+  .qa-page-status.pending {
+    background: rgba(255, 255, 255, 0.18);
+  }
+  @keyframes qaLiveBlink {
+    0%,
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.5;
+      transform: scale(0.7);
+    }
+  }
+  .qa-page-info {
+    flex: 1;
+    min-width: 0;
+  }
+  .qa-page-name {
+    font-size: 13px;
+    font-weight: 700;
+    color: #fff;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .qa-page-url {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: rgba(200, 220, 245, 0.6);
+    margin-top: 1px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .qa-page-num {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: rgba(200, 220, 245, 0.5);
+    flex-shrink: 0;
+  }
+
+  /* === CENTER: Current work panel === */
+  .qalive-current-panel {
+    padding: 26px 28px;
+    border-radius: 20px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .qalive-current-panel .section-head {
+    flex-shrink: 0;
+    margin-bottom: 14px;
+  }
+  .qalive-cp-action {
+    display: inline-block;
+    padding: 7px 14px;
+    border-radius: 8px;
+    background: rgba(140, 205, 255, 0.18);
+    box-shadow: inset 0 0 0 1px rgba(180, 220, 255, 0.4);
+    font-family: var(--font-mono);
+    font-size: 16px;
+    letter-spacing: 0.14em;
+    font-weight: 800;
+    color: #fff;
+    margin-bottom: 12px;
+    align-self: flex-start;
+  }
+  .qalive-cp-desc {
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 28px;
+    letter-spacing: -0.015em;
+    color: #fff;
+    margin-bottom: 6px;
+    line-height: 1.3;
+  }
+  .qalive-cp-meta {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: rgba(200, 220, 245, 0.7);
+    font-weight: 500;
+    margin-bottom: 18px;
+  }
+
+  .qalive-cp-frame {
+    flex: 1;
+    position: relative;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.25);
+    overflow: hidden;
+    min-height: 220px;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  }
+  .qalive-cp-overlay-tl,
+  .qalive-cp-overlay-br {
+    position: absolute;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    color: rgba(200, 220, 245, 0.6);
+    font-weight: 600;
+    z-index: 3;
+  }
+  .qalive-cp-overlay-tl {
+    top: 10px;
+    left: 12px;
+  }
+  .qalive-cp-overlay-br {
+    bottom: 10px;
+    right: 12px;
+    color: #fbbf24;
+  }
+  .qalive-cp-pulse {
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #fbbf24;
+    box-shadow:
+      0 0 0 0 rgba(251, 191, 36, 0.7),
+      0 0 14px rgba(251, 191, 36, 0.8);
+    transform: translate(-50%, -50%);
+    z-index: 2;
+    animation: qaCpPulse 1.4s ease-out infinite;
+  }
+  @keyframes qaCpPulse {
+    0% {
+      box-shadow:
+        0 0 0 0 rgba(251, 191, 36, 0.7),
+        0 0 14px rgba(251, 191, 36, 0.8);
+    }
+    100% {
+      box-shadow:
+        0 0 0 22px rgba(251, 191, 36, 0),
+        0 0 14px rgba(251, 191, 36, 0.4);
+    }
+  }
+  .qalive-cp-frame-inner {
+    position: absolute;
+    inset: 0;
+    padding: 32px 16px 16px;
+    display: flex;
+    flex-direction: column;
+  }
+  .qalive-cp-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    animation: qaCpScan 8s ease-in-out infinite;
+  }
+  @keyframes qaCpScan {
+    0%,
+    100% {
+      transform: translateY(0);
+    }
+    50% {
+      transform: translateY(-6px);
+    }
+  }
+  .qa-sk {
+    background: rgba(200, 220, 245, 0.18);
+    border-radius: 4px;
+  }
+  .qa-sk-bar {
+    height: 12px;
+  }
+  .qa-sk-input {
+    height: 28px;
+    background: rgba(200, 220, 245, 0.28);
+    box-shadow: inset 0 0 0 1px rgba(251, 191, 36, 0.5);
+  }
+  .qa-sk-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr 1fr;
+    gap: 8px;
+    margin: 4px 0;
+  }
+  .qa-sk-block {
+    background: rgba(200, 220, 245, 0.14);
+    border-radius: 6px;
+  }
+
+  /* === RIGHT: Live log feed (with done button stuck inside) === */
+  .qalive-right {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .qalive-feed {
+    padding: 22px 24px;
+    border-radius: 20px;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .qalive-feed .section-head {
+    flex-shrink: 0;
+    margin-bottom: 12px;
+  }
+  .qalive-feed-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink-soft);
+    padding: 12px 14px;
+    background: rgba(0, 0, 0, 0.25);
+    border-radius: 10px;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+  }
+  .qalive-feed-list::-webkit-scrollbar {
+    width: 6px;
+  }
+  .qalive-feed-list::-webkit-scrollbar-thumb {
+    background: rgba(180, 220, 255, 0.2);
+    border-radius: 3px;
+  }
+  .qalive-feed-list .line {
+    padding: 2px 0;
+    padding-left: 10px;
+    margin-left: -10px;
+    border-left: 2px solid transparent;
+    word-break: break-all;
+  }
+  .qalive-feed-list .line.new {
+    border-left-color: var(--accent);
+    animation: qaFlash 1s ease;
+  }
+  .qalive-feed-list .line.ok {
+    color: var(--accent);
+  }
+  .qalive-feed-list .line.warn {
+    color: var(--warn);
+  }
+  .qalive-feed-list .line.info {
+    color: #fff;
+  }
+  .qalive-feed-list .line.empty {
+    opacity: 0.55;
+  }
+  @keyframes qaFlash {
+    from {
+      background: rgba(255, 255, 255, 0.1);
+    }
+    to {
+      background: transparent;
+    }
+  }
+
+  /* LIVE pill — pulsing red dot */
+  .live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px 5px 10px;
+    border-radius: 999px;
+    background: rgba(244, 63, 94, 0.12);
+    box-shadow:
+      inset 0 0 0 1px rgba(244, 63, 94, 0.5),
+      inset 0 1px 0 rgba(255, 200, 210, 0.4),
+      0 0 16px rgba(244, 63, 94, 0.25);
+    font-family: var(--font-display);
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.18em;
+    color: #ff4d6d;
+    text-transform: uppercase;
+  }
+  .live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ff2d55;
+    box-shadow:
+      0 0 12px rgba(255, 45, 85, 0.85),
+      0 0 4px rgba(255, 45, 85, 1);
+    animation: liveDotPulse 1.2s ease-in-out infinite;
+    flex-shrink: 0;
+  }
+  @keyframes liveDotPulse {
+    0%,
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.55;
+      transform: scale(1.25);
+    }
+  }
+
+  .qalive-done {
+    width: 100%;
+    margin-top: 12px;
+    flex-shrink: 0;
+  }
+
   @media (max-width: 1280px) {
     .analysis-grid {
       grid-template-columns: 1fr;

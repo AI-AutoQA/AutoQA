@@ -7,7 +7,7 @@
 #   /autoqa/ec2/jenkins  ← 외부 EC2 Jenkins
 #   /autoqa/ec2/system   ← 외부 EC2 시스템 로그
 #   /autoqa/ecs/worker   ← Playwright Worker (ecs.tf에서 정의)
-#   /aws/lambda/autoqa-ai-starter ← AI EC2 자동 시작 Lambda
+#   /autoqa/ecs/ai-worker ← AI GPU Worker (ECS EC2 capacity provider)
 #
 # 알람:
 #   - SQS 적체, DLQ 메시지, ECS CPU, RDS 메모리
@@ -37,12 +37,6 @@ resource "aws_cloudwatch_log_group" "ec2_system" {
   name              = "/autoqa/ec2/system"
   retention_in_days = 7
   tags              = { Name = "${var.project}-ec2-system-logs" }
-}
-
-resource "aws_cloudwatch_log_group" "lambda_ai_starter" {
-  name              = "/aws/lambda/${var.project}-ai-starter"
-  retention_in_days = 7
-  tags              = { Name = "${var.project}-lambda-ai-starter-logs" }
 }
 
 # ── SNS Topic: 알람 수신 ──────────────────────────────────────────────────
@@ -206,6 +200,59 @@ resource "aws_cloudwatch_metric_alarm" "worker_scale_in" {
   }
 }
 
+# ── AI GPU Worker 콜드스타트 알람 (SQS → ECS Service 0/1) ───────────────
+resource "aws_cloudwatch_metric_alarm" "ai_gpu_worker_scale_out" {
+  alarm_name          = "${var.project}-ai-gpu-worker-scale-out"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  namespace           = "AWS/SQS"
+  period              = 60
+  statistic           = "Sum"
+  threshold           = 0
+  alarm_description   = "AI SQS 큐에 메시지가 있으면 GPU Worker service desiredCount를 1로 올림"
+  alarm_actions       = [aws_appautoscaling_policy.ai_gpu_worker_scale_out.arn]
+  dimensions          = { QueueName = aws_sqs_queue.ai.name }
+  treat_missing_data  = "notBreaching"
+}
+
+resource "aws_cloudwatch_metric_alarm" "ai_gpu_worker_scale_in" {
+  alarm_name          = "${var.project}-ai-gpu-worker-scale-in"
+  comparison_operator = "LessThanOrEqualToThreshold"
+  evaluation_periods  = 5
+  threshold           = 0
+  alarm_description   = "AI SQS 큐가 5분간 비어 있고 in-flight도 없으면 GPU Worker service desiredCount를 0으로 내림"
+  alarm_actions       = [aws_appautoscaling_policy.ai_gpu_worker_scale_in.arn]
+  treat_missing_data  = "notBreaching"
+
+  metric_query {
+    id          = "total"
+    expression  = "FILL(m1, 0) + FILL(m2, 0)"
+    label       = "AIQueueVisiblePlusInFlight"
+    return_data = true
+  }
+  metric_query {
+    id = "m1"
+    metric {
+      metric_name = "ApproximateNumberOfMessagesVisible"
+      namespace   = "AWS/SQS"
+      period      = 60
+      stat        = "Sum"
+      dimensions  = { QueueName = aws_sqs_queue.ai.name }
+    }
+  }
+  metric_query {
+    id = "m2"
+    metric {
+      metric_name = "ApproximateNumberOfMessagesNotVisible"
+      namespace   = "AWS/SQS"
+      period      = 60
+      stat        = "Sum"
+      dimensions  = { QueueName = aws_sqs_queue.ai.name }
+    }
+  }
+}
+
 # ── 운영 디버그 대시보드 ─────────────────────────────────────────────────
 # 서버 환경에서 장애 원인 추적 시 한 화면에서 서비스 상태와 로그를 확인한다.
 resource "aws_cloudwatch_dashboard" "server_debug" {
@@ -224,7 +271,7 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
           # AutoQA Server Debug Dashboard
 
           운영 디버그 순서: SQS 적체 확인 → ECS Worker 상태 확인 → Worker/Backend/AI 로그 확인 → RDS/NAT/EC2 호스트 지표 확인.
-          SQS 수동 검증 시 `jobId` 또는 `traceId`로 `/autoqa/ecs/worker`, `/autoqa/ec2/backend` 로그를 먼저 검색한다.
+          SQS 수동 검증 시 `jobId`, `reportId`, `traceId`로 `/autoqa/ecs/worker`, `/autoqa/ecs/ai-worker`, `/autoqa/ec2/backend` 로그를 먼저 검색한다.
           MD
         }
       },
@@ -243,6 +290,8 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
             aws_cloudwatch_metric_alarm.rds_low_memory.arn,
             aws_cloudwatch_metric_alarm.worker_scale_out.arn,
             aws_cloudwatch_metric_alarm.worker_scale_in.arn,
+            aws_cloudwatch_metric_alarm.ai_gpu_worker_scale_out.arn,
+            aws_cloudwatch_metric_alarm.ai_gpu_worker_scale_in.arn,
           ]
         }
       },
@@ -364,17 +413,16 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
         width  = 8
         height = 6
         properties = {
-          title   = "AI EC2 Health"
+          title   = "AI GPU ECS Task Count"
           region  = var.aws_region
           view    = "timeSeries"
           stacked = false
           period  = 60
           stat    = "Average"
           metrics = [
-            ["AWS/EC2", "CPUUtilization", "InstanceId", aws_instance.ai.id, { label = "ai cpu %" }],
-            ["AWS/EC2", "StatusCheckFailed", "InstanceId", aws_instance.ai.id, { label = "status check failed", yAxis = "right" }],
-            ["AWS/EC2", "NetworkIn", "InstanceId", aws_instance.ai.id, { label = "network in", yAxis = "right" }],
-            ["AWS/EC2", "NetworkOut", "InstanceId", aws_instance.ai.id, { label = "network out", yAxis = "right" }],
+            ["ECS/ContainerInsights", "RunningTaskCount", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "running tasks" }],
+            ["ECS/ContainerInsights", "DesiredTaskCount", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "desired tasks" }],
+            ["ECS/ContainerInsights", "PendingTaskCount", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "pending tasks" }],
           ]
         }
       },
@@ -385,7 +433,7 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
         width  = 8
         height = 6
         properties = {
-          title   = "AI Queue and Starter Lambda"
+          title   = "AI Queue Cold Start"
           region  = var.aws_region
           view    = "timeSeries"
           stacked = false
@@ -394,8 +442,8 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
           metrics = [
             ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.ai.name, { label = "ai queue visible" }],
             ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.ai.name, { label = "ai queue in-flight" }],
-            ["AWS/Lambda", "Invocations", "FunctionName", aws_lambda_function.ai_starter.function_name, { label = "starter invocations", yAxis = "right" }],
-            ["AWS/Lambda", "Errors", "FunctionName", aws_lambda_function.ai_starter.function_name, { label = "starter errors", yAxis = "right" }],
+            ["AWS/ECS", "CPUUtilization", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "ai cpu %", yAxis = "right" }],
+            ["AWS/ECS", "MemoryUtilization", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "ai memory %", yAxis = "right" }],
           ]
         }
       },
@@ -488,7 +536,7 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
           title  = "Backend Container Errors / Pipeline Events"
           region = var.aws_region
           view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_backend.name}' | fields @timestamp, @message\n| filter @message like /ERROR|Error|error|WARN|Exception|PAGE_ANALYSIS|SCENARIO_GENERATE|QA_EXECUTE|SQS|Redis|reportId|jobId/\n| sort @timestamp desc\n| limit 80"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_backend.name}' | fields @timestamp, @logStream, @message\n| filter @logStream like /backend/\n| filter @message like /ERROR|Error|error|WARN|Exception|PAGE_ANALYSIS|SCENARIO_GENERATE|QA_EXECUTE|SQS|Redis|reportId|jobId/\n| sort @timestamp desc\n| limit 80"
         }
       },
       {
@@ -505,16 +553,23 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
         }
       },
       {
-        type   = "log"
+        type   = "metric"
         x      = 8
         y      = 33
         width  = 8
         height = 6
         properties = {
-          title  = "AI Starter Lambda Logs"
-          region = var.aws_region
-          view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.lambda_ai_starter.name}' | fields @timestamp, @message\n| sort @timestamp desc\n| limit 80"
+          title   = "AI GPU ASG Capacity"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Average"
+          metrics = [
+            ["AWS/AutoScaling", "GroupDesiredCapacity", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "desired instances" }],
+            ["AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "in-service instances" }],
+            ["AWS/AutoScaling", "GroupPendingInstances", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "pending instances" }],
+          ]
         }
       },
       {
@@ -528,6 +583,32 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
           region = var.aws_region
           view   = "table"
           query  = "SOURCE '${aws_cloudwatch_log_group.ec2_system.name}' | fields @timestamp, @message\n| filter @message like /error|ERROR|failed|FAILED|oom|Out of memory|docker|nginx|redis/\n| sort @timestamp desc\n| limit 80"
+        }
+      },
+      {
+        type   = "log"
+        x      = 0
+        y      = 39
+        width  = 12
+        height = 6
+        properties = {
+          title  = "AI Worker Logs"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| filter @message like /AutoQA AI Worker|모델|SQS|job_id|Redis|S3|ERROR|Error|error|WARNING|RuntimeError|JSON|SCENARIO/\n| sort @timestamp desc\n| limit 120"
+        }
+      },
+      {
+        type   = "log"
+        x      = 12
+        y      = 39
+        width  = 12
+        height = 6
+        properties = {
+          title  = "AI GPU Worker Errors"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| filter @message like /ERROR|Error|error|FAILED|failed|Exception|OOM|MODEL_LOAD_FAILED|S3_FETCH_FAILED|S3_UPLOAD_FAILED/\n| sort @timestamp desc\n| limit 80"
         }
       },
     ]

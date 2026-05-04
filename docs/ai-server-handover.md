@@ -1,175 +1,231 @@
 # AI 서버 개발팀 전달사항
 
-> 기준일: 2026-04-28  
-> 대상: AI 서버 개발팀 / Python, ML, Docker 담당  
-> 목적: 인프라에서 제공하는 실행 환경과 AI 이미지가 맞물리도록 필요한 AI 서버 코드 수정 사항 정리
+> 기준일: 2026-05-04  
+> 대상: AI 서버 개발팀 / Python, ML, Docker, vLLM 담당  
+> 목적: Naver MVP 검증 중 확인된 AI GPU Worker 차단 요소와 다음 작업 기준 정리
 
 ---
 
-## 1. 현재 인프라 실행 계약
+## 1. MVP 검증 결과 요약
 
-AI 서버는 별도 GPU EC2에서 Docker Compose로 실행됩니다.
+검증 대상 URL은 `https://www.naver.com/`이고, 직접 SQS 메시지를 넣어 단계별로 확인했습니다.
+
+| 항목 | 결과 | 비고 |
+|---|---|---|
+| Web 분석 | 성공 | Playwright Worker가 Naver를 분석하고 S3 산출물을 업로드함 |
+| AI 시나리오 생성 | 미완료 | GPU/ECS는 구동했지만 현재 AI 이미지의 vLLM/transformers 조합에서 모델 로드 실패 |
+| QA 실행 | 성공 | AI 생성 대신 fallback suite를 S3에 올려 QA 실행 경로를 검증함 |
+| 정리 상태 | 완료 | 테스트 SQS 메시지 purge, ECS 서비스 desired 0, GPU ASG desired 0 |
+
+MVP job id:
+
+```text
+mvp-naver-20260504-140319
+```
+
+확인된 S3 산출물:
+
+```text
+s3://autoqa-artifacts-prod/reports/mvp-naver-20260504-140319/analysis/analysis-summary.json
+s3://autoqa-artifacts-prod/reports/mvp-naver-20260504-140319/analysis/final-report.json
+s3://autoqa-artifacts-prod/reports/mvp-naver-20260504-140319/analysis/site-summary.json
+s3://autoqa-artifacts-prod/reports/mvp-naver-20260504-140319/analysis/pages/p001_www_naver_com_/baseline-annotated.png
+s3://autoqa-artifacts-prod/jobs/mvp-naver-20260504-140319/result/scenarios.json
+s3://autoqa-artifacts-prod/reports/mvp-naver-20260504-140319/execute/suite-report.json
+```
+
+`suite-report.json` 기준 QA 실행은 `passed`, 총 1개 시나리오 / 2개 step 통과입니다. 단, `jobs/.../result/scenarios.json`은 AI가 생성한 결과가 아니라 다운스트림 검증을 위한 수동 fallback suite입니다.
+
+---
+
+## 2. 현재 운영 인프라 계약
+
+AI Worker는 ECS on EC2 구조로 실행됩니다. 모델 파일은 ECR 이미지에 넣지 않고, GPU EC2의 로컬 모델 캐시를 컨테이너 `/models`로 읽기 전용 mount합니다.
 
 | 항목 | 값 |
 |---|---|
-| 인스턴스 타입 | `g6.xlarge` On-Demand, NVIDIA L4 24GB VRAM |
-| AMI | Deep Learning Base OSS Nvidia Driver GPU AMI Ubuntu 22.04 |
-| 리전 | `ap-northeast-2` |
-| ECR 이미지 | `592931548131.dkr.ecr.ap-northeast-2.amazonaws.com/autoqa/ai:latest` |
-| 모델 EBS | 100GB gp3, host `/app/models` |
-| base 모델 host 경로 | `/app/models/base/gemma4` |
-| base 모델 container 경로 | `/models/base/gemma4` |
-| LoRA 경로 | Docker 이미지 내부 `/app/models/lora` |
-| FastAPI 포트 | `8000` |
-| SQS 큐 | 환경변수 `SQS_AI_URL` |
-| Redis | 환경변수 `REDIS_HOST`, `REDIS_PORT=6379` |
+| AWS profile | `autoqa-main` |
+| Account | `592931548131` |
+| Region | `ap-northeast-2` |
+| ECS cluster | `autoqa-gpu-cluster` |
+| ECS service | `autoqa-gemma-gpu-worker` |
+| Capacity provider | `autoqa-g6e-capacity-provider` |
+| ASG | `autoqa-ai-gpu-asg` |
+| Instance type | `g6e.xlarge` |
+| Baked AMI | `ami-087f719f8181fc6d1` |
+| ECR image | `592931548131.dkr.ecr.ap-northeast-2.amazonaws.com/autoqa/ai:latest` |
+| Worker command | `python -m app.worker` |
+| Host model cache | `/mnt/nvme/models` |
+| Container model cache | `/models` |
 
-인프라 user-data는 다음 순서로 동작합니다.
-
-1. EBS 볼륨을 `/app/models`에 마운트합니다.
-2. `/app/models/base/gemma4/config.json`이 없으면 HuggingFace에서 `google/gemma-4-E4B-it`을 다운로드합니다.
-3. ECR에서 `autoqa/ai:latest` 이미지를 pull합니다.
-4. `ai-server`, `ai-worker` 두 컨테이너를 Docker Compose로 실행합니다.
-5. idle 15분 후 EC2를 자동 Stop합니다.
-
----
-
-## 2. 컨테이너에 주입되는 환경변수
-
-AI 서버 코드는 아래 환경변수를 기준으로 동작해야 합니다.
-
-```env
-AWS_REGION=ap-northeast-2
-BASE_MODEL_PATH=/models/base/gemma4
-LORA_PATH=/app/models/lora
-REDIS_HOST={external_backend_ec2_public_ip}
-REDIS_PORT=6379
-SQS_AI_URL={autoqa-ai-queue-url}
-DEVICE_MAP=auto
-MAX_NEW_TOKENS=2048
-```
-
-중요한 경로 차이:
-
-- base 모델은 EBS에서 읽기 전용으로 마운트됩니다: `/models/base/gemma4`
-- LoRA adapter는 Docker 이미지 안에 포함됩니다: `/app/models/lora`
-- 따라서 AI 코드에서 base와 LoRA를 같은 디렉터리로 가정하면 운영 환경에서 모델을 찾지 못합니다.
-
----
-
-## 3. AI팀 필수 수정 사항
-
-### 3-1. Dockerfile을 GPU 런타임용으로 변경
-
-현재 CPU PyTorch 이미지를 사용하면 `g6.xlarge` GPU를 활용할 수 없습니다. CUDA 포함 PyTorch 베이스 이미지를 사용해주세요.
-
-예시 방향:
-
-```dockerfile
-FROM pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime
-
-WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc git \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY requirements.txt .
-# torch는 베이스 이미지에 포함되어 있으므로 requirements.txt 중복 설치를 제거하는 것을 권장합니다.
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY app ./app
-COPY models/lora /app/models/lora
-
-EXPOSE 8000
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-```
-
-### 3-2. 모델 로딩 경로를 환경변수 기반으로 분리
-
-운영 환경에서는 base 모델과 LoRA adapter 위치가 다릅니다.
-
-> **현재 코드 상태**: `model_service.py`가 `BASE_MODEL_ID` (HuggingFace 모델 ID 문자열) 환경변수를 읽습니다.
-> 그러나 Compose는 `BASE_MODEL_PATH` (EBS 로컬 경로)를 주입하며 `BASE_MODEL_ID`를 주입하지 않습니다.
-> 결과적으로 현재 코드는 EBS에 캐시된 모델을 무시하고 HuggingFace에서 다시 다운로드를 시도합니다.
-> **아래 필수 동작대로 코드를 수정해야 합니다.**
-
-필수 동작:
-
-- `BASE_MODEL_PATH`가 있으면 HuggingFace ID 대신 해당 로컬 경로에서 base 모델을 로드합니다.
-- `LORA_PATH`가 있고 해당 경로에 `adapter_config.json`이 있으면 PEFT adapter로 로드합니다.
-- `LORA_PATH`가 없으면 기존 로컬 개발 기본 경로를 사용해도 됩니다.
-- 모델 로드 실패 시 fallback으로 조용히 넘어가기보다 로그에 실패 원인을 명확히 남겨주세요.
-
-운영 기준 경로:
+현재 AMI 모델 경로:
 
 ```text
-BASE_MODEL_PATH=/models/base/gemma4
-LORA_PATH=/app/models/lora
+/models/gemma-base
+/models/lora
+/models/no-lora
+/models/qwen3-8b-fp8
 ```
 
-### 3-3. `app.worker` SQS 워커 구현
+현재 Terraform 변수는 Gemma 기준입니다.
 
-인프라 Compose는 아래 명령으로 worker 컨테이너를 실행합니다.
-
-```bash
-python -m app.worker
+```hcl
+ai_instance_type   = "g6e.xlarge"
+ai_base_model_id   = "google/gemma-4-E4B-it"
+ai_base_model_path = "/models/gemma-base"
+ai_lora_path       = "/models/lora"
+ai_gpu_ami_id      = "ami-087f719f8181fc6d1"
 ```
-
-> **현재 상태**: `ai/app/worker.py` 파일이 존재하지 않습니다. 신규 구현이 필요합니다.
-
-따라서 `ai/app/worker.py`가 필요합니다.
-
-worker 처리 흐름:
-
-1. `SQS_AI_URL`에서 long polling으로 메시지를 받습니다.
-2. 메시지 body에서 `job_id`, `s3_url`을 읽습니다.
-3. `s3_service.fetch_json_from_s3(s3_url)`로 분석 JSON을 가져옵니다.
-4. `model_service.generate_qa_from_analysis(analysis)`를 실행합니다.
-5. `redis_service.save_qa_result(job_id, qa_result)`로 Redis에 저장합니다.
-6. 성공한 경우에만 `delete_message`로 SQS 메시지를 삭제합니다.
-
-예상 메시지 형식:
-
-```json
-{
-  "job_id": "uuid-string",
-  "s3_url": "s3://autoqa-artifacts-prod/analysis/{job_id}.json"
-}
-```
-
-실패 처리 기준:
-
-- 처리 실패 시 메시지를 삭제하지 마세요.
-- SQS가 visibility timeout 이후 재시도합니다.
-- 반복 실패 시 DLQ로 이동합니다.
-- 종료 신호를 받으면 현재 처리 중인 작업을 마무리하고 종료하는 것이 좋습니다.
-
-### 3-4. `/health`에서 운영 상태를 확인 가능해야 함
-
-인프라 검증은 아래 엔드포인트로 진행합니다.
-
-```bash
-curl http://localhost:8000/health
-```
-
-권장 응답 필드:
-
-```json
-{
-  "status": "ok",
-  "model_loaded": true,
-  "model_used": "gemma-peft-adapter",
-  "redis_connected": true
-}
-```
-
-`model_loaded=false`이면 인프라에서는 컨테이너가 떠도 AI 기능 정상으로 보지 않습니다.
 
 ---
 
-## 4. ECR 이미지 push 절차
+## 3. SQS/Worker 메시지 계약
 
-현재 `autoqa/ai` ECR 저장소는 생성되어 있지만 이미지가 비어 있습니다. 첫 검증 전에 반드시 이미지를 push해야 합니다.
+AI Worker는 `SQS_WORK_QUEUE_URL`에서 long polling으로 메시지를 받고, 성공 시 `SQS_RESULT_QUEUE_URL`에 결과 메시지를 보낸 뒤 work message를 삭제합니다.
+
+주요 큐:
+
+```text
+AI work queue          https://sqs.ap-northeast-2.amazonaws.com/592931548131/autoqa-ai-queue
+Scenario result queue  https://sqs.ap-northeast-2.amazonaws.com/592931548131/autoqa-scenario-result-queue
+```
+
+work message body는 snake_case입니다.
+
+```json
+{
+  "job_id": "mvp-naver-20260504-140319",
+  "summary_s3_url": "s3://autoqa-artifacts-prod/reports/mvp-naver-20260504-140319/analysis/site-summary.json",
+  "bref_s3_url": "s3://autoqa-artifacts-prod/reports/mvp-naver-20260504-140319/analysis/final-report.json",
+  "callback": {
+    "result_s3_prefix": "s3://autoqa-artifacts-prod/jobs/mvp-naver-20260504-140319/result/"
+  },
+  "options": {}
+}
+```
+
+성공 시 Worker가 업로드해야 하는 파일:
+
+```text
+{callback.result_s3_prefix}/scenarios.json
+```
+
+S3 업로드 형식은 wrapper를 포함합니다.
+
+```json
+{
+  "jobId": "mvp-naver-20260504-140319",
+  "status": "completed",
+  "ts": 1770000000,
+  "result": {
+    "suiteId": "...",
+    "scenarios": []
+  }
+}
+```
+
+Worker는 Redis에도 `job_id` 기준 QA 시나리오 캐시를 저장합니다. S3 업로드가 성공하고 Redis 저장만 실패한 경우에는 S3 결과를 우선 정상 결과로 보고 계속 진행합니다.
+
+---
+
+## 4. 이번 검증에서 수정된 인프라 소스
+
+아래 수정은 Java/backend 변경 없이 `infra` 쪽에만 반영했습니다.
+
+| 파일 | 변경 내용 | 이유 |
+|---|---|---|
+| `infra/terraform/main/ai_ecs_userdata.sh.tpl` | `systemctl start --no-block ecs` 사용 | cloud-init `cloud-final`과 `ecs.service`의 동기 start deadlock 방지 |
+| `infra/terraform/main/ai_ecs_gpu.tf` | container command를 `python -m app.worker`로 override | AI Dockerfile 기본 CMD가 FastAPI 서버라 SQS Worker가 실행되지 않던 문제 수정 |
+| `infra/terraform/main/ai_ecs_gpu.tf` | `IDLE_TIMEOUT_SEC=300` | SQS 처리 후 5분 idle이면 Worker 종료 |
+| `infra/terraform/main/ai_ecs_gpu.tf` | ECS service lifecycle에서 `task_definition` ignore 제거 | 새 task definition이 service에 반영되도록 함 |
+
+주의: 소스 수정 후 실제 AWS 반영은 Terraform apply가 필요합니다. cleanup 과정에서는 비용 절감을 위해 ECS service와 ASG를 0으로 내렸습니다.
+
+---
+
+## 5. AI 이미지/모델 차단 요소
+
+현재 ECR AI 이미지에서 관측한 주요 패키지 조합:
+
+```text
+vllm 0.7.3
+transformers 5.7.0
+```
+
+Gemma4 로드 실패:
+
+```text
+ValueError: rope_scaling should have a 'rope_type' key
+```
+
+의미:
+
+- 현재 vLLM이 Gemma4 config의 RoPE 설정 형식을 제대로 해석하지 못합니다.
+- Gemma4 기준으로 계속 갈 경우 vLLM/transformers를 Gemma4 config와 호환되는 버전으로 명확히 pin해야 합니다.
+- 임시로 config를 변환하는 방식보다, 먼저 vLLM 공식 지원 버전으로 올리는 쪽을 권장합니다.
+
+Qwen3-8B-FP8 테스트에서 확인한 실패:
+
+```text
+Qwen2Tokenizer has no attribute all_special_tokens_extended
+```
+
+```text
+ValueError: The checkpoint you are trying to load has model type `qwen3` but Transformers does not recognize this architecture.
+```
+
+의미:
+
+- `vllm 0.7.3`과 현재 transformers 조합이 Qwen3 FP8과 맞지 않습니다.
+- transformers를 낮추면 tokenizer 문제는 바뀌지만 `qwen3` architecture를 모르는 문제가 발생했습니다.
+- tokenizer monkey patch 후에는 GPU 메모리 할당까지 진행됐지만 safetensors shard 로딩에서 장시간 정체됐습니다.
+
+AI팀 권장 작업:
+
+1. 우선 MVP 목표 모델을 하나로 고정합니다. 현재 인프라 기준은 Gemma4입니다.
+2. Gemma4를 지원하는 vLLM/transformers/CUDA 조합을 새 Docker image에서 명시적으로 pin합니다.
+3. 컨테이너 내부에서 `/models/gemma-base`, `/models/lora`를 mount한 상태로 `model_service.load_model()` 단독 smoke test를 먼저 통과시킵니다.
+4. 그 다음 `python -m app.worker`로 SQS 없이 로컬 fixture를 처리하는 테스트를 추가합니다.
+5. 마지막으로 실제 `autoqa-ai-queue`에 direct message를 넣어 `scenarios.json` 생성, result queue 발행, work message 삭제 순서를 검증합니다.
+
+---
+
+## 6. Cold-start/Autoscaling 차단 요소
+
+MVP 중 SQS queue attribute에는 메시지가 보였지만 CloudWatch SQS metric/alarm 반영이 늦거나 0으로 조회되어 scale-out이 즉시 발생하지 않았습니다. 이후 purge 후에는 stale scale-out action으로 desired가 다시 1로 올라가는 현상도 있었습니다.
+
+다음 작업이 필요합니다.
+
+| 항목 | 권장 수정 |
+|---|---|
+| Playwright scale-out metric math | `m1 + m2` 대신 `FILL(m1, 0) + FILL(m2, 0)` 검토 |
+| SQS scale-out statistic | 짧은 burst에는 `Sum`보다 `Maximum`이 안전한지 검증 |
+| AI scale-out 조건 | visible message만 볼지, visible + not visible을 함께 볼지 결정 |
+| Scale-in | AI는 5분 idle 정책과 CloudWatch scale-in이 같은 방향인지 검증 |
+| Manual cleanup | ASG instance가 scale-in protection 상태면 `set-instance-protection --no-protected-from-scale-in` 필요 |
+
+정리 시 최종 확인한 상태:
+
+```text
+autoqa-analyze-queue: 0 visible / 0 in-flight
+autoqa-ai-queue: 0 visible / 0 in-flight
+autoqa-execute-queue: 0 visible / 0 in-flight
+autoqa-page-analysis-result-queue: 0 visible / 0 in-flight
+autoqa-scenario-result-queue: 0 visible / 0 in-flight
+autoqa-execute-result-queue: 0 visible / 0 in-flight
+autoqa-result-queue: 0 visible / 0 in-flight
+
+autoqa-worker ECS service: desired 0 / running 0 / pending 0
+autoqa-gemma-gpu-worker ECS service: desired 0 / running 0 / pending 0
+autoqa-ai-gpu-asg: desired 0, GPU instances terminating
+scale-out alarms: OK, actions enabled
+```
+
+---
+
+## 7. AI팀 재검증 절차
+
+### 7-1. 이미지 빌드/push
 
 ```bash
 AWS_ACCOUNT=592931548131
@@ -177,7 +233,7 @@ AWS_REGION=ap-northeast-2
 ECR_REGISTRY=$AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com
 ECR_REPO=$ECR_REGISTRY/autoqa/ai
 
-aws ecr get-login-password --region $AWS_REGION \
+aws ecr get-login-password --profile autoqa-main --region $AWS_REGION \
   | docker login --username AWS --password-stdin $ECR_REGISTRY
 
 docker build -t $ECR_REPO:latest -t $ECR_REPO:$(date +%Y%m%d-%H%M) ./ai
@@ -185,34 +241,71 @@ docker push $ECR_REPO:latest
 docker push $ECR_REPO:$(date +%Y%m%d-%H%M)
 ```
 
-버전 태그도 함께 push하면 장애 시 특정 이미지로 롤백하기 쉽습니다.
+### 7-2. Terraform 반영
 
----
+```bash
+cd infra/terraform/main
+terraform fmt
+terraform validate
+terraform apply
+```
 
-## 5. AI팀 완료 기준
+### 7-3. Direct SQS 재검증
 
-AI팀 작업 완료 후 아래 항목이 모두 만족되어야 합니다.
+```bash
+aws sqs send-message \
+  --profile autoqa-main \
+  --region ap-northeast-2 \
+  --queue-url https://sqs.ap-northeast-2.amazonaws.com/592931548131/autoqa-ai-queue \
+  --message-body file://ai-message.json
+```
+
+관측 포인트:
+
+```bash
+aws ecs describe-services \
+  --profile autoqa-main \
+  --region ap-northeast-2 \
+  --cluster autoqa-gpu-cluster \
+  --services autoqa-gemma-gpu-worker
+
+aws logs tail /autoqa/ecs/ai-worker \
+  --profile autoqa-main \
+  --region ap-northeast-2 \
+  --since 30m
+
+aws s3 cp \
+  s3://autoqa-artifacts-prod/jobs/{job_id}/result/scenarios.json - \
+  --profile autoqa-main \
+  --region ap-northeast-2
+```
+
+성공 기준:
 
 | 확인 항목 | 기준 |
 |---|---|
-| ECR 이미지 | `autoqa/ai:latest` pull 가능 |
-| GPU 사용 | 컨테이너 안에서 `torch.cuda.is_available() == True` |
-| base 모델 | `BASE_MODEL_PATH=/models/base/gemma4`에서 로드 |
-| LoRA | `LORA_PATH=/app/models/lora`에서 로드 |
-| HTTP 서버 | `GET /health` 응답 |
-| Worker | `python -m app.worker` 실행 가능 |
-| SQS 처리 | 성공 시에만 메시지 삭제 |
-| Redis 저장 | `job_id` 기준 결과 조회 가능 |
+| Cold-start | SQS 메시지 입력 후 AI ECS desired/running이 1로 올라감 |
+| GPU instance | `g6e.xlarge`가 ASG로 1대 기동 후 ECS에 등록됨 |
+| Worker command | CloudWatch log에 `AutoQA AI Worker 시작` 출력 |
+| Model load | `model_service.is_model_loaded() == True` |
+| S3 result | `jobs/{job_id}/result/scenarios.json` 생성 |
+| Result queue | scenario result queue에 success payload 발행 |
+| Work queue | 성공 후 원본 AI work message 삭제 |
+| Scale-down | 큐가 비고 idle 5분 후 ECS desired 0, ASG desired 0 |
 
 ---
 
-## 6. 현재 알려진 차단 요소
+## 8. 완료 정의
 
-아래 항목은 AI 서버 코드/이미지 쪽에서 해결되어야 합니다.
+AI팀 작업은 아래가 모두 만족될 때 완료로 봅니다.
 
-1. `autoqa/ai` ECR 저장소에 아직 push된 이미지가 없습니다.
-2. 현재 Dockerfile은 CPU PyTorch를 설치하고 있어 GPU 추론에 맞지 않습니다.
-3. 현재 모델 로딩 코드는 운영 환경의 `BASE_MODEL_PATH`, `LORA_PATH` 분리를 반영해야 합니다.
-4. 현재 앱 패키지에 `app.worker`가 없으면 worker 컨테이너가 재시작 루프에 들어갑니다.
-
-인프라팀은 EBS 마운트, HuggingFace 토큰 주입, ECR pull, Docker Compose 실행, SQS 기반 Start 트리거까지 담당합니다.
+| 항목 | 기준 |
+|---|---|
+| 이미지 | `autoqa/ai:latest`에서 Gemma4 또는 선택 모델이 GPU로 로드됨 |
+| 버전 | vLLM/transformers/CUDA 버전이 requirements 또는 Dockerfile에 pin됨 |
+| Worker | `python -m app.worker`가 ECS에서 실행됨 |
+| 추론 | 실제 AI 생성 suite가 QA contract를 통과함 |
+| S3 | `scenarios.json`이 wrapper 형식으로 저장됨 |
+| Redis | `job_id` 기준 QA 시나리오 캐시 저장 |
+| SQS | 성공 시 result queue 발행 후 work message 삭제 |
+| 비용 | 메시지가 없으면 ECS/ASG가 0으로 내려감 |

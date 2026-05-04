@@ -24,6 +24,15 @@ alert_email = "ops@example.com"
 # worker_memory = 16384   # 16 GB (기본값)
 # worker_max_count = 4    # 최대 동시 실행 수 (기본값)
 
-# AI EC2 (기본 g6e.xlarge On-Demand, NVIDIA L40S 48GB)
-# ai_instance_type = "g6e.xlarge"
-ai_ec2_ami = "ami-0896d4f01f89b1ec8" # Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04) 20260424
+# AI GPU Worker (ECS EC2 capacity provider, 1x L40S GPU)
+# ai_instance_type = "g6e.xlarge"  # CPU/RAM 여유가 필요하면 g6e.2xlarge 또는 g6e.4xlarge
+# ai_gpu_worker_desired_count = 0
+# ai_gpu_worker_max_count = 1
+# ai_gpu_asg_min_size = 0
+# ai_gpu_asg_desired_capacity = 0
+# ai_gpu_asg_max_size = 1
+# ai_gpu_ami_id = "ami-xxxxxxxxxxxxxxxxx" # infra/scripts/bake-ai-model-ami.sh 결과값
+# ai_model_s3_uri = ""                    # prebaked AMI 사용 시 비워둠
+# ai_base_model_id = "google/gemma-4-E4B-it"
+# ai_base_model_path = "/models/gemma-base" # Qwen 사용 시 /models/qwen3-8b-fp8
+# ai_lora_path = "/models/lora"             # Qwen 단독 사용 시 /models/no-lora

@@ -55,7 +55,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "artifacts" {
     status = "Enabled"
 
     filter {
-      prefix = ""   # 버킷 전체 적용
+      prefix = "" # 버킷 전체 적용
     }
 
     # 30일 후: Standard → Standard-IA (저비용 스토리지, 접근 빈도 낮을 때)

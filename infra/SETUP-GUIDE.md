@@ -687,11 +687,11 @@ sudo systemctl status amazon-cloudwatch-agent
 
 ---
 
-## AI EC2 설정 (별도)
+## AI GPU Worker 설정 (ECS EC2 콜드스타트)
 
-> AI EC2(g6.xlarge On-Demand)는 `terraform apply`로 생성됩니다.
+> AI 추론은 `autoqa-ai-queue`에 메시지가 들어올 때만 ECS service desiredCount가 0 → 1로 올라가고, capacity provider가 g6e EC2를 시작하는 구조입니다. 큐가 5분간 비어 있으면 service desiredCount가 0으로 내려가며 컨테이너도 종료됩니다.
 
-### AI EC2 배포 순서
+### AI GPU Worker 배포 순서
 
 **1. HuggingFace 토큰 Secrets Manager 등록 (1회)**
 
@@ -703,9 +703,82 @@ aws secretsmanager create-secret \
   --profile autoqa-main
 ```
 
-**2. AI 팀이 ECR에 첫 이미지 push**
+**2. 기본 인프라 apply**
 
-> AI EC2 부팅 시 ECR에서 이미지를 pull하므로, 이미지가 없으면 실패합니다.
+> 모델 AMI bake 스크립트는 VPC, private subnet, AI GPU instance profile, security group을 Terraform output에서 읽습니다. 첫 실행 전에는 `ai_gpu_ami_id` 없이 한 번 apply해서 기반 리소스를 만들어 둡니다.
+
+```bash
+cd infra/terraform/main
+terraform apply
+```
+
+**3. Gemma4/Qwen3 모델이 들어간 AI GPU AMI 생성**
+
+> 이 단계에서 임시 `g6e.xlarge` 인스턴스가 1대 켜집니다. 모델 다운로드와 AMI 생성이 끝나면 스크립트가 임시 인스턴스를 종료합니다. `/mnt/nvme/models`는 AMI에 포함되는 root EBS 경로로 사용하며, instance store를 따로 마운트하지 않습니다.
+
+```bash
+cd /c/iforcu/S14P31A101
+bash infra/scripts/bake-ai-model-ami.sh
+```
+
+기본값은 Gemma4 + LoRA를 사용할 수 있도록 `terraform.tfvars`를 자동 갱신합니다. Qwen3-8B-FP8을 기본 모델로 쓰려면 아래처럼 실행합니다.
+
+```bash
+MODEL_PROFILE=qwen bash infra/scripts/bake-ai-model-ami.sh
+```
+
+자동으로 `terraform.tfvars`를 수정하지 않고 AMI만 만들려면 `UPDATE_TFVARS=0`을 붙입니다.
+
+실제 g6e 인스턴스를 띄우기 전에 변수 해상도만 확인하려면 아래처럼 dry run을 먼저 실행합니다.
+
+```bash
+DRY_RUN=1 MODEL_PROFILE=qwen bash infra/scripts/bake-ai-model-ami.sh
+```
+
+기본으로 아래 모델 캐시가 AMI에 들어갑니다.
+
+```text
+/mnt/nvme/models/
+  gemma-base/       # google/gemma-4-E4B-it
+  qwen3-8b-fp8/     # Qwen/Qwen3-8B-FP8
+  lora/             # ai/gemma4-stage3-v1-adapter 를 S3 경유로 sync
+  no-lora/          # Qwen 단독 실행용 빈 디렉터리
+```
+
+스크립트 완료 후 출력되는 AMI ID가 `terraform.tfvars`에 자동 반영됩니다. 수동으로 반영할 때는 아래 값을 사용합니다.
+
+Gemma4 + LoRA 사용:
+
+```hcl
+ai_gpu_ami_id      = "ami-xxxxxxxxxxxxxxxxx"
+ai_model_s3_uri    = ""
+ai_base_model_id   = "google/gemma-4-E4B-it"
+ai_base_model_path = "/models/gemma-base"
+ai_lora_path       = "/models/lora"
+```
+
+Qwen3-8B-FP8 단독 사용:
+
+```hcl
+ai_gpu_ami_id      = "ami-xxxxxxxxxxxxxxxxx"
+ai_model_s3_uri    = ""
+ai_base_model_id   = "Qwen/Qwen3-8B-FP8"
+ai_base_model_path = "/models/qwen3-8b-fp8"
+ai_lora_path       = "/models/no-lora"
+```
+
+**4. AI Worker에 prebaked AMI 반영**
+
+```bash
+cd infra/terraform/main
+terraform apply
+```
+
+> 기본값은 비용 절감을 위해 `ai_gpu_worker_desired_count=0`, `ai_gpu_asg_min_size=0`, `ai_gpu_asg_desired_capacity=0`입니다. SQS 요청이 없으면 GPU EC2와 컨테이너가 켜지지 않습니다. 모델은 ECR 이미지가 아니라 AMI의 EC2 host cache(`/mnt/nvme/models`)에 두고 ECS task가 `/models`로 마운트해서 읽습니다.
+
+**5. AI 팀이 ECR에 worker 이미지 push**
+
+> ECS task 시작 시 ECR에서 `autoqa/ai:latest` 이미지를 pull하므로, 이미지가 없으면 task 시작이 실패합니다.
 
 ```bash
 AWS_ACCOUNT=592931548131
@@ -716,37 +789,28 @@ docker build -t $AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/autoqa/ai:latest 
 docker push $AWS_ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/autoqa/ai:latest
 ```
 
-**3. terraform apply**
+**6. 동작 확인**
 
 ```bash
-cd infra/terraform/main
-terraform apply
-```
+terraform output ai_ecs_cluster_name
+terraform output ai_gpu_worker_service_name
+terraform output ai_gpu_asg_name
 
-> AI EC2 생성 후 자동으로 user-data 스크립트 실행:
-> EBS 마운트 → HF 모델 다운로드(~20분) → ECR pull → docker compose up
-
-**4. 동작 확인**
-
-```bash
-# AI EC2 부팅 로그 확인 (SSM 접속)
-aws ssm start-session \
-  --target $(terraform output -raw ai_instance_id) \
+aws ecs describe-services \
+  --cluster $(terraform output -raw ai_ecs_cluster_name) \
+  --services $(terraform output -raw ai_gpu_worker_service_name) \
   --region ap-northeast-2 \
   --profile autoqa-main
 
-# EC2 안에서
-cat /var/log/ai-startup.log
-curl http://localhost:8000/health
+aws autoscaling describe-auto-scaling-groups \
+  --auto-scaling-group-names $(terraform output -raw ai_gpu_asg_name) \
+  --region ap-northeast-2 \
+  --profile autoqa-main
 ```
 
-### AI EC2 이미지 업데이트 (신규 LoRA 배포 시)
+이미지 업데이트는 AI팀이 ECR에 새 태그를 push한 뒤 ECS task definition/service를 갱신하는 방식으로 처리합니다. 단일 AI EC2에 SSM으로 접속해 Docker Compose를 재시작하는 절차는 더 이상 사용하지 않습니다.
 
-```bash
-# AI팀이 ECR push 완료 후
-export AI_INSTANCE_ID=$(cd infra/terraform/main && terraform output -raw ai_instance_id)
-bash infra/ec2-setup/update-ai-image.sh
-```
+모델 업데이트는 `infra/scripts/bake-ai-model-ami.sh`를 다시 실행해 새 AMI를 만들고, `ai_gpu_ami_id`를 새 AMI로 바꾼 뒤 `terraform apply`합니다. 이전 AMI와 snapshot은 비용이 계속 발생하므로 새 AMI 검증 후 수동으로 정리합니다.
 
 ---
 
@@ -755,6 +819,8 @@ bash infra/ec2-setup/update-ai-image.sh
 ```
 infra/
 ├── SETUP-GUIDE.md          ← 지금 보고 있는 이 파일
+├── scripts/
+│   └── bake-ai-model-ami.sh ← Gemma4/Qwen3/LoRA prebaked AMI 생성
 ├── terraform/
 │   └── main/
 │       ├── terraform.tfvars.example  ← 변수 템플릿 (복사해서 사용)
@@ -768,6 +834,7 @@ infra/
 │       ├── s3.tf           ← 파일 저장소
         ├── ecr.tf          ← Docker 이미지 저장소 (playwright, ai 리포지토리)
         ├── ecs.tf          ← Playwright Worker ECS Fargate 자동화
+        ├── ai_ecs_gpu.tf   ← AI GPU Worker ECS EC2 capacity provider
 │       ├── iam.tf          ← IAM 사용자 및 권한
 │       └── cloudwatch.tf   ← 모니터링 및 알람
 └── ec2-setup/

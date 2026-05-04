@@ -104,24 +104,114 @@ variable "alert_email" {
   default     = ""
 }
 
-# ── AI EC2 (기본 g6e.xlarge On-Demand, NVIDIA L40S 48GB) ──────────────────────
+# ── AI GPU Worker (ECS on EC2, g6e capacity provider) ──────────────────────
 variable "ai_instance_type" {
-  description = "AI EC2 인스턴스 타입. 기본값 g6e.xlarge는 NVIDIA L40S 48GB VRAM 계열입니다."
+  description = "AI GPU ECS capacity provider EC2 인스턴스 타입. g6e.xlarge부터 1x L40S GPU를 제공합니다."
   type        = string
   default     = "g6e.xlarge"
 }
 
-variable "ai_ec2_ami" {
+variable "ai_gpu_ami_id" {
   description = <<-EOT
-    AI EC2에 사용할 Deep Learning AMI ID (CUDA 사전 설치).
-    ap-northeast-2 최신 AMI 확인:
-      aws ec2 describe-images \
-        --owners amazon \
-        --filters "Name=name,Values=Deep Learning Base OSS Nvidia Driver GPU AMI (Ubuntu 22.04)*" \
-        --query 'sort_by(Images, &CreationDate)[-1].ImageId' \
-        --output text \
-        --region ap-northeast-2
+    AI GPU ECS container instance AMI ID.
+    null이면 ECS GPU-optimized AL2023 SSM parameter를 사용합니다.
   EOT
   type        = string
-  # 기본값 없음 — terraform.tfvars 에 반드시 설정 필요
+  default     = null
+}
+
+variable "ai_worker_image_tag" {
+  description = "AI GPU worker ECR 이미지 태그"
+  type        = string
+  default     = "latest"
+}
+
+variable "ai_gpu_root_volume_size" {
+  description = "AI GPU ECS container instance root EBS size in GB"
+  type        = number
+  default     = 120
+}
+
+variable "ai_gpu_asg_min_size" {
+  description = "AI GPU Auto Scaling Group 최소 EC2 수. 콜드스타트 비용 절감을 위해 기본 0입니다."
+  type        = number
+  default     = 0
+}
+
+variable "ai_gpu_asg_desired_capacity" {
+  description = "AI GPU Auto Scaling Group desired EC2 수"
+  type        = number
+  default     = 0
+}
+
+variable "ai_gpu_asg_max_size" {
+  description = "AI GPU Auto Scaling Group 최대 EC2 수"
+  type        = number
+  default     = 1
+}
+
+variable "ai_gpu_worker_desired_count" {
+  description = "AI GPU ECS worker desired task count. SQS 기반 콜드스타트를 위해 기본 0입니다."
+  type        = number
+  default     = 0
+}
+
+variable "ai_gpu_worker_max_count" {
+  description = "AI GPU ECS worker 최대 task 수. 1 GPU당 task 1개를 권장합니다."
+  type        = number
+  default     = 1
+}
+
+variable "ai_gpu_task_cpu" {
+  description = "AI GPU ECS task CPU units"
+  type        = number
+  default     = 4096
+}
+
+variable "ai_gpu_task_memory" {
+  description = "AI GPU ECS task memory in MB"
+  type        = number
+  default     = 24576
+}
+
+variable "ai_model_cache_host_path" {
+  description = "EC2 host model cache path mounted into the AI worker task as /models"
+  type        = string
+  default     = "/mnt/nvme/models"
+}
+
+variable "ai_model_s3_uri" {
+  description = "Optional s3:// URI synced into ai_model_cache_host_path during EC2 boot. Empty string skips warmup."
+  type        = string
+  default     = ""
+}
+
+variable "ai_model_source_bucket_arns" {
+  description = "Additional S3 bucket ARNs allowed for model cache warmup when ai_model_s3_uri is outside the artifacts bucket"
+  type        = list(string)
+  default     = []
+}
+
+variable "ai_base_model_path" {
+  description = "Container path for Gemma base model"
+  type        = string
+  default     = "/models/gemma-base"
+}
+
+variable "ai_base_model_id" {
+  description = "HuggingFace model ID used only as a fallback label/download source when ai_base_model_path is missing"
+  type        = string
+  default     = "google/gemma-4-E4B-it"
+}
+
+variable "ai_lora_path" {
+  description = "Container path for the default LoRA adapter"
+  type        = string
+  default     = "/models/lora"
+}
+
+variable "ai_sqs_wait_time_seconds" {
+  description = "AI worker SQS long-poll wait time"
+  type        = number
+  default     = 20
 }

@@ -1,7 +1,7 @@
 {
   "agent": {
     "metrics_collection_interval": 60,
-    "run_as_user": "cwagent"
+    "run_as_user": "root"
   },
   "logs": {
     "logs_collected": {
@@ -22,11 +22,17 @@
             "timezone": "UTC"
           },
           {
-            "file_path": "/var/lib/docker/containers/*/*.log",
+            "file_path": "/var/log/autoqa/backend.log",
             "log_group_name": "/autoqa/ec2/backend",
-            "log_stream_name": "{instance_id}/container",
+            "log_stream_name": "{instance_id}/backend",
             "timezone": "UTC",
             "multi_line_start_pattern": "{datetime_format}"
+          },
+          {
+            "file_path": "/var/log/autoqa/jenkins.log",
+            "log_group_name": "/autoqa/ec2/jenkins",
+            "log_stream_name": "{instance_id}/jenkins",
+            "timezone": "UTC"
           },
           {
             "file_path": "/var/log/syslog",

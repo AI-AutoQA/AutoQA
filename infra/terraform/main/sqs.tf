@@ -3,8 +3,7 @@
 #
 # analyze-queue : 웹 분석 작업 (Playwright Worker가 소비)
 # execute-queue : QA 실행 작업 (Playwright Worker가 소비)
-# ai-queue      : AI 추론 작업 (AI EC2 SQS Worker가 소비)
-#                 AI EC2 Stopped 상태일 때 Backend가 여기에 투입
+# ai-queue      : AI 추론 작업 (ECS GPU Worker가 long polling으로 소비)
 # page-analysis-result-queue : Playwright 분석 완료·실패 결과
 # scenario-result-queue      : AI 시나리오 생성 완료·실패 결과
 # execute-result-queue       : Playwright 실행 완료·실패 결과
@@ -59,10 +58,7 @@ resource "aws_sqs_queue" "execute" {
   tags = { Name = "${var.project}-execute-queue" }
 }
 
-# AI 추론 작업 큐
-# Backend가 AI EC2 Stopped 상태일 때 job을 여기에 투입
-# AI EC2가 Start되면 이 큐를 폴링하여 처리
-# Lambda가 이 큐에 메시지가 쌓이면 AI EC2를 자동 Start
+# AI 추론 작업 큐 (Backend -> ECS GPU Worker)
 resource "aws_sqs_queue" "ai" {
   name = "${var.project}-ai-queue"
 
@@ -72,9 +68,7 @@ resource "aws_sqs_queue" "ai" {
 
   redrive_policy = jsonencode({
     deadLetterTargetArn = aws_sqs_queue.dlq.arn
-    # ai-starter Lambda도 같은 메시지를 받아 EC2를 깨우므로, 실제 Worker가
-    # 처리하기 전에 DLQ로 이동하지 않도록 여유를 둔다.
-    maxReceiveCount = 20
+    maxReceiveCount     = 5
   })
 
   # DLQ RedriveAllowPolicy가 먼저 업데이트된 후 생성되어야 함

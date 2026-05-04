@@ -136,18 +136,43 @@ output "cloudwatch_dashboard_url" {
   value       = "https://console.aws.amazon.com/cloudwatch/home?region=${var.aws_region}#dashboards:name=${aws_cloudwatch_dashboard.server_debug.dashboard_name}"
 }
 
-# ── AI EC2 ────────────────────────────────────────────────────────────────
-output "ai_instance_id" {
-  description = "AI EC2 인스턴스 ID (Lambda 환경변수로 사용)"
-  value       = aws_instance.ai.id
-}
-
-output "ai_ec2_public_ip" {
-  description = "AI EC2 공인 IP (Stop/Start 후 재할당 시 변경될 수 있음)"
-  value       = aws_instance.ai.public_ip
-}
-
 output "ai_queue_url" {
-  description = "AI SQS 큐 URL (Backend에서 job 투입 시 사용)"
+  description = "AI inference SQS 큐 URL (Backend -> ECS GPU Worker)"
   value       = aws_sqs_queue.ai.url
+}
+
+output "ai_ecs_cluster_name" {
+  description = "AI GPU ECS 클러스터 이름"
+  value       = aws_ecs_cluster.ai_gpu.name
+}
+
+output "ai_gpu_worker_service_name" {
+  description = "AI GPU Worker ECS 서비스 이름"
+  value       = aws_ecs_service.ai_gpu_worker.name
+}
+
+output "ai_gpu_capacity_provider_name" {
+  description = "AI GPU ECS capacity provider 이름"
+  value       = aws_ecs_capacity_provider.ai_gpu.name
+}
+
+output "ai_gpu_asg_name" {
+  description = "AI GPU Auto Scaling Group 이름"
+  value       = aws_autoscaling_group.ai_gpu.name
+}
+
+output "ai_gpu_base_ami_id" {
+  description = "AI 모델 AMI bake의 기준이 되는 ECS GPU optimized AL2023 AMI ID"
+  value       = data.aws_ssm_parameter.ecs_gpu_optimized_ami.value
+  sensitive   = true
+}
+
+output "ai_gpu_instance_profile_name" {
+  description = "AI GPU ECS container instance profile 이름 (model AMI bake 스크립트에서 사용)"
+  value       = aws_iam_instance_profile.ai_gpu_instance.name
+}
+
+output "ai_gpu_instance_security_group_id" {
+  description = "AI GPU ECS container instance security group ID (model AMI bake 스크립트에서 사용)"
+  value       = aws_security_group.ai_gpu_instance.id
 }

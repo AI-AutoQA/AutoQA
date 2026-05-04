@@ -207,10 +207,15 @@ resource "aws_iam_user_policy" "ec2_jenkins" {
         Resource = "*"
       },
       {
-        Sid      = "IAMPassRole"
-        Effect   = "Allow"
-        Action   = ["iam:PassRole"]
-        Resource = [aws_iam_role.ecs_worker_task.arn, aws_iam_role.ecs_worker_execution.arn]
+        Sid    = "IAMPassRole"
+        Effect = "Allow"
+        Action = ["iam:PassRole"]
+        Resource = [
+          aws_iam_role.ecs_worker_task.arn,
+          aws_iam_role.ecs_worker_execution.arn,
+          aws_iam_role.ai_gpu_task.arn,
+          aws_iam_role.ai_gpu_execution.arn,
+        ]
       },
     ]
   })

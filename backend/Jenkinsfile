@@ -9,6 +9,14 @@
 pipeline {
     agent any
 
+    parameters {
+        booleanParam(
+            name: 'FORCE_BACKEND_BUILD',
+            defaultValue: false,
+            description: 'backend/ 변경 감지 결과와 무관하게 백엔드 이미지를 빌드/배포합니다.'
+        )
+    }
+
     environment {
         IMAGE_NAME       = 'autoqa/backend'
         IMAGE_TAG        = "${BUILD_NUMBER}"
@@ -27,16 +35,21 @@ pipeline {
         stage('변경사항 감지') {
             steps {
                 script {
+                    if (params.FORCE_BACKEND_BUILD) {
+                        echo 'FORCE_BACKEND_BUILD=true — Backend 빌드/배포를 강제로 진행합니다.'
+                        return
+                    }
+
                     def changedFiles = sh(
                         script: '''
                             set -eu
 
                             base_commit=""
                             for candidate in \
-                                "${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}" \
-                                "${GIT_PREVIOUS_COMMIT:-}" \
                                 "${gitlabBefore:-}" \
-                                "${GITLAB_BEFORE:-}"
+                                "${GITLAB_BEFORE:-}" \
+                                "${GIT_PREVIOUS_COMMIT:-}" \
+                                "${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}"
                             do
                                 if [ -n "$candidate" ] \
                                     && ! echo "$candidate" | grep -Eq '^0+$' \

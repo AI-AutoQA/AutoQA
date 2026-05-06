@@ -26,7 +26,7 @@ resource "aws_ecs_cluster" "ai_gpu" {
 
   setting {
     name  = "containerInsights"
-    value = "enabled"
+    value = "disabled"
   }
 
   tags = { Name = "${var.project}-gpu-cluster" }
@@ -93,6 +93,12 @@ resource "aws_iam_role_policy_attachment" "ai_gpu_instance_ecs" {
 resource "aws_iam_role_policy_attachment" "ai_gpu_instance_ssm" {
   role       = aws_iam_role.ai_gpu_instance.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+# CloudWatch Agent가 nvidia GPU 메트릭을 AutoQA/AIGpu 네임스페이스에 전송할 수 있도록 허용
+resource "aws_iam_role_policy_attachment" "ai_gpu_instance_cw_agent" {
+  role       = aws_iam_role.ai_gpu_instance.name
+  policy_arn = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy"
 }
 
 resource "aws_iam_role_policy" "ai_gpu_instance_model_cache" {
@@ -241,10 +247,12 @@ resource "aws_launch_template" "ai_gpu" {
   block_device_mappings {
     device_name = "/dev/xvda"
     ebs {
-      volume_size           = var.ai_gpu_root_volume_size
-      volume_type           = "gp3"
-      encrypted             = true
-      delete_on_termination = true
+      volume_size                = var.ai_gpu_root_volume_size
+      volume_type                = "gp3"
+      throughput                 = var.ai_gpu_root_volume_throughput
+      volume_initialization_rate = var.ai_gpu_root_volume_initialization_rate
+      encrypted                  = true
+      delete_on_termination      = true
     }
   }
 
@@ -252,6 +260,8 @@ resource "aws_launch_template" "ai_gpu" {
     cluster_name          = aws_ecs_cluster.ai_gpu.name
     model_cache_host_path = var.ai_model_cache_host_path
     model_s3_uri          = var.ai_model_s3_uri
+    base_model_path       = var.ai_base_model_path
+    prewarm_model_on_boot = var.ai_prewarm_model_on_boot
   }))
 
   tag_specifications {
@@ -362,15 +372,19 @@ resource "aws_ecs_task_definition" "ai_gpu_worker" {
       { name = "BASE_MODEL_ID", value = var.ai_base_model_id },
       { name = "MODEL_PATH", value = var.ai_base_model_path },
       { name = "LORA_PATH", value = var.ai_lora_path },
+      { name = "MAX_NEW_TOKENS", value = tostring(var.ai_max_new_tokens) },
+      { name = "MAX_INPUT_CHARS", value = tostring(var.ai_max_input_chars) },
       { name = "REDIS_HOST", value = var.ext_ec2_eip },
       { name = "REDIS_PORT", value = "6379" },
+      { name = "REDIS_DB", value = tostring(var.ai_redis_db) },
       { name = "REDIS_PASSWORD", value = var.redis_password },
       { name = "REDIS_TTL_SECONDS", value = "86400" },
       { name = "IDLE_TIMEOUT_SEC", value = "300" },
-      { name = "USE_VLLM_LORA", value = "1" },
+      { name = "LOG_LEVEL", value = var.ai_log_level },
+      { name = "USE_VLLM_LORA", value = var.ai_use_vllm_lora ? "1" : "0" },
       { name = "VLLM_GPU_MEMORY_UTIL", value = "0.85" },
-      { name = "VLLM_MAX_MODEL_LEN", value = "12288" },
-      { name = "VLLM_MAX_LORA_RANK", value = "16" },
+      { name = "VLLM_MAX_MODEL_LEN", value = tostring(var.ai_vllm_max_model_len) },
+      { name = "VLLM_MAX_LORA_RANK", value = tostring(var.ai_vllm_max_lora_rank) },
     ]
 
     mountPoints = [{

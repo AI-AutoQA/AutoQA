@@ -103,6 +103,8 @@ ai/qwen3-stage-a-v1-adapter/
 
 # ── Docker ───────────────────────────────────
 infra/.env
+infra/ec2-setup/dozzle/*
+!infra/ec2-setup/dozzle/.gitkeep
 docker-compose.override.yml
 
 # ── Terraform ────────────────────────────────

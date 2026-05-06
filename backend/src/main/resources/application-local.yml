@@ -1,6 +1,6 @@
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/autoqa
+    url: jdbc:postgresql://localhost:5432/autoqa?stringtype=unspecified
     username: autoqa
     password: autoqa1234
   jpa:

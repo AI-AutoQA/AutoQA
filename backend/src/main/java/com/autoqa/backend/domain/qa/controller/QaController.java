@@ -66,8 +66,10 @@ public class QaController {
     @PostMapping("/start")
     public ResponseEntity<ApiResponse<PageDiscoverResponse>> startPipeline(
             @Valid @RequestBody PageDiscoverRequest request) {
-        log.info("POST /api/qa/start - pageUrl={}", request.getPageUrl());
-        PageDiscoverResponse result = pageAnalysisService.start(request.getPageUrl(), null);
+        log.info("POST /api/qa/start - pageUrl={}, hasCredentials={}",
+                request.getPageUrl(), request.getCredentials() != null);
+        PageDiscoverResponse result = pageAnalysisService.start(
+                request.getPageUrl(), null, request.getCredentials());
         return ResponseEntity.ok(ApiResponse.ok(result));
     }
 

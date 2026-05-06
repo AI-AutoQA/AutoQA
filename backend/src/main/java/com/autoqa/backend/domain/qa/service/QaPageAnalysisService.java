@@ -7,9 +7,11 @@ import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 
+import com.autoqa.backend.domain.qa.dto.credential.CredentialPayload;
 import com.autoqa.backend.domain.qa.dto.event.QaEvent;
 import com.autoqa.backend.domain.qa.dto.message.PageAnalysisMessage;
 import com.autoqa.backend.domain.qa.dto.response.PageDiscoverResponse;
+import com.autoqa.backend.infrastructure.aws.CredentialVaultService;
 import com.autoqa.backend.infrastructure.aws.QaSqsPublisher;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
 import com.autoqa.backend.infrastructure.redis.QaRedisPublisher;
@@ -34,15 +36,22 @@ public class QaPageAnalysisService {
     private final QaRedisStateService redisStateService;
     private final QaSqsPublisher sqsPublisher;
     private final QaRedisPublisher redisPublisher;
+    private final CredentialVaultService credentialVaultService;
 
-    public PageDiscoverResponse start(String pageUrl, Long userId) {
+    public PageDiscoverResponse start(String pageUrl, Long userId, CredentialPayload credentials) {
         String reportId = UUID.randomUUID().toString();
         LocalDateTime now = LocalDateTime.now();
+
+        String credentialSecretRef = null;
+        if (credentials != null) {
+            credentialSecretRef = credentialVaultService.store(reportId, credentials);
+        }
 
         QaPipelineState state = QaPipelineState.builder()
                 .reportId(reportId)
                 .userId(userId)
                 .pageUrl(pageUrl)
+                .credentialSecretRef(credentialSecretRef)
                 .status("PAGE_ANALYZING")
                 .createdAt(now)
                 .build();
@@ -55,11 +64,13 @@ public class QaPageAnalysisService {
                 .jobId(reportId)
                 .pageUrl(pageUrl)
                 .crawlOptions(PageAnalysisMessage.CrawlOptions.defaults())
+                .credentialSecretRef(credentialSecretRef)
                 .requestedAt(Instant.now().toString())
                 .traceId(reportId)
                 .build();
         sqsPublisher.publishPageAnalysis(msg);
-        log.info("PAGE_ANALYSIS published: reportId={}, pageUrl={}", reportId, pageUrl);
+        log.info("PAGE_ANALYSIS published: reportId={}, pageUrl={}, hasCredentials={}",
+                reportId, pageUrl, credentialSecretRef != null);
 
         return PageDiscoverResponse.builder()
                 .reportId(reportId)

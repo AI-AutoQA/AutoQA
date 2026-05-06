@@ -44,6 +44,9 @@ public class QaPipelineState {
     // Stage 3 (QA 실행) 산출물 — 최종 보고서
     private String resultS3Url;
 
+    // QA 대상 사이트 인증정보 시크릿 이름 (Secrets Manager). 평문 X, 이름만 저장.
+    private String credentialSecretRef;
+
     // 파이프라인 진행 단계
     private String status;
 

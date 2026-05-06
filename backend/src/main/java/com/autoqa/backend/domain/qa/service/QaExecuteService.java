@@ -55,6 +55,7 @@ public class QaExecuteService {
                 .suiteS3Url(suiteS3Url)
                 .testBrowser(testBrowser)
                 .executionOptions(QaExecuteMessage.ExecutionOptions.defaults())
+                .credentialSecretRef(state.getCredentialSecretRef())
                 .requestedAt(Instant.now().toString())
                 .traceId(reportId)
                 .build();

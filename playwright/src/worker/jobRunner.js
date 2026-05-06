@@ -50,6 +50,11 @@ import {
   uploadPageAnalysisArtifacts,
 } from '../infra/s3Artifacts.js';
 import { publishResultEvent } from './resultPublisher.js';
+import {
+  buildAnalysisArtifactsReadyEvent,
+  buildExecutionArtifactsReadyEvent,
+  createRealtimePublisher,
+} from './realtimeEvents.js';
 
 /**
  * Execute a single job message received from SQS.
@@ -92,6 +97,15 @@ export async function runJob(job, context = {}) {
 
   const startedAt = new Date();
   const startedTs = Date.now();
+  const emitRealtime = createRealtimePublisher({
+    jobId: effectiveJobId,
+    projectId,
+    jobType: effectiveJobType,
+    testType: effectiveTestType,
+    pageIndex,
+    scenarioIndex,
+    testBrowser,
+  });
 
   const log = async (message) => {
     await publishProgress(effectiveJobId, { message, jobType: effectiveJobType });
@@ -109,6 +123,15 @@ export async function runJob(job, context = {}) {
     status:    'RUNNING',
     startedAt: startedAt.toISOString(),
   });
+  const jobStartedLog = `작업을 시작합니다. 유형: ${effectiveJobType}, 실행 단계: ${effectiveTestType}.`;
+  await emitRealtime({
+    eventType: 'PLAYWRIGHT_JOB_STARTED',
+    stage: effectiveTestType === 'scenario' ? 'execute' : 'analysis',
+    status: 'RUNNING',
+    log: jobStartedLog,
+    message: jobStartedLog,
+    target: { url: targetUrl ?? null },
+  });
 
   try {
     await log(`AutoQA 실행 시작 (jobType=${effectiveJobType}, testType=${effectiveTestType})`);
@@ -116,15 +139,15 @@ export async function runJob(job, context = {}) {
     let outcome;
     switch (effectiveTestType) {
       case 'page-analysis':
-        outcome = await handlePageAnalysis({ jobId: effectiveJobId, baseUrl: targetUrl, credentials, authHints, crawlOptions, log });
+        outcome = await handlePageAnalysis({ jobId: effectiveJobId, baseUrl: targetUrl, credentials, authHints, crawlOptions, log, emitRealtime });
         break;
 
       case 'crawl':
-        outcome = await handleCrawl({ jobId: effectiveJobId, baseUrl: targetUrl, credentials, authHints, crawlOptions, log });
+        outcome = await handleCrawl({ jobId: effectiveJobId, baseUrl: targetUrl, credentials, authHints, crawlOptions, log, emitRealtime });
         break;
 
       case 'scenario':
-        outcome = await handleScenario({ jobId: effectiveJobId, suite, analysisReport, analysisS3Url, suiteS3Url, credentials, executionOptions, log });
+        outcome = await handleScenario({ jobId: effectiveJobId, suite, analysisReport, analysisS3Url, suiteS3Url, credentials, executionOptions, log, emitRealtime });
         break;
 
       case 'scenario-generate':
@@ -158,6 +181,21 @@ export async function runJob(job, context = {}) {
     });
 
     await log(`완료 (${(durationMs / 1000).toFixed(1)}s) → ${outcome.status}`);
+    const jobCompletedLog = `작업이 완료되었습니다. 최종 상태는 ${outcome.status}입니다. 소요 시간은 ${(durationMs / 1000).toFixed(1)}초입니다.`;
+    await emitRealtime({
+      eventType: 'PLAYWRIGHT_JOB_COMPLETED',
+      stage: effectiveTestType === 'scenario' ? 'execute' : 'analysis',
+      status: outcome.status,
+      log: jobCompletedLog,
+      message: jobCompletedLog,
+      durationMs,
+      artifacts: {
+        reportUrl: outcome?.reportUrl ?? null,
+        analysisS3Url: outcome?.analysisS3Url ?? null,
+        resultS3Url: outcome?.resultS3Url ?? null,
+        artifactPrefix: outcome?.artifactPrefix ?? null,
+      },
+    });
     await publishResultEvent(buildResultEvent({
       job,
       context,
@@ -195,6 +233,16 @@ export async function runJob(job, context = {}) {
       completedAt,
     }).catch(() => {});
 
+    await emitRealtime({
+      eventType: 'PLAYWRIGHT_JOB_FAILED',
+      stage: effectiveTestType === 'scenario' ? 'execute' : 'analysis',
+      status: 'ERROR',
+      log: `작업이 실패했습니다. 이유: ${msg}`,
+      message: `작업이 실패했습니다. 이유: ${msg}`,
+      error: { message: msg },
+      durationMs,
+    }).catch(() => {});
+
     await publishResultEvent(buildResultEvent({
       job,
       context,
@@ -211,9 +259,19 @@ export async function runJob(job, context = {}) {
 
 // ── Handlers ────────────────────────────────────────────────────────────────
 
-async function handlePageAnalysis({ jobId, baseUrl, credentials, authHints, crawlOptions, log }) {
+async function handlePageAnalysis({ jobId, baseUrl, credentials, authHints, crawlOptions, log, emitRealtime }) {
   if (!baseUrl) throw new Error('pageUrl is required for PAGE_ANALYSIS');
   await log(`페이지 분석 시작: ${baseUrl}`);
+  const analysisStartedLog = `URL 분석을 시작합니다: ${baseUrl}`;
+  await emitRealtime({
+    eventType: 'ANALYSIS_STARTED',
+    stage: 'analysis',
+    status: 'RUNNING',
+    log: analysisStartedLog,
+    message: analysisStartedLog,
+    progress: { scope: 'analysis', unit: 'page', current: 0, total: crawlOptions?.maxPages ?? null, percent: 0 },
+    target: { url: baseUrl },
+  });
 
   const result = await runCrawl({
     jobId:        String(jobId),
@@ -222,6 +280,7 @@ async function handlePageAnalysis({ jobId, baseUrl, credentials, authHints, craw
     crawlOptions: crawlOptions ?? {},
     credentials:  credentials  ?? null,
     authHints:    authHints    ?? null,
+    onEvent:      emitRealtime,
   });
 
   let artifacts = {};
@@ -243,7 +302,7 @@ async function handlePageAnalysis({ jobId, baseUrl, credentials, authHints, craw
   const failedPages = (summary.totalPagesFailed ?? 0) + manualVerificationPages;
   const passedPages = Math.max(totalPages - failedPages, 0);
 
-  return {
+  const outcome = {
     status:      failedPages > 0 && passedPages === 0 ? 'FAILED' : 'PASSED',
     totalTests:  totalPages,
     passedTests: passedPages,
@@ -254,6 +313,13 @@ async function handlePageAnalysis({ jobId, baseUrl, credentials, authHints, craw
     summary,
     ...artifacts,
   };
+  await emitRealtime(buildAnalysisArtifactsReadyEvent({
+    finalReport: result?.finalReport,
+    artifacts,
+    status: outcome.status,
+    reportUrl,
+  }));
+  return outcome;
 }
 
 async function handleAnalyze({ jobId, baseUrl, log }) {
@@ -273,9 +339,19 @@ async function handleAnalyze({ jobId, baseUrl, log }) {
   };
 }
 
-async function handleCrawl({ jobId, baseUrl, credentials, authHints, crawlOptions, log }) {
+async function handleCrawl({ jobId, baseUrl, credentials, authHints, crawlOptions, log, emitRealtime }) {
   if (!baseUrl) throw new Error('baseUrl is required for crawl');
   await log(`크롤 시작: ${baseUrl}`);
+  const analysisStartedLog = `URL 분석을 시작합니다: ${baseUrl}`;
+  await emitRealtime({
+    eventType: 'ANALYSIS_STARTED',
+    stage: 'analysis',
+    status: 'RUNNING',
+    log: analysisStartedLog,
+    message: analysisStartedLog,
+    progress: { scope: 'analysis', unit: 'page', current: 0, total: crawlOptions?.maxPages ?? null, percent: 0 },
+    target: { url: baseUrl },
+  });
 
   const result = await runCrawl({
     jobId:        String(jobId ?? generateJobId()),
@@ -284,6 +360,7 @@ async function handleCrawl({ jobId, baseUrl, credentials, authHints, crawlOption
     crawlOptions: crawlOptions ?? {},
     credentials:  credentials  ?? null,
     authHints:    authHints    ?? null,
+    onEvent:      emitRealtime,
   });
 
   const summary = result?.finalReport?.crawlSummary ?? {};
@@ -303,7 +380,7 @@ async function handleCrawl({ jobId, baseUrl, credentials, authHints, crawlOption
     reportUrl = artifacts.analysisS3Url;
   }
 
-  return {
+  const outcome = {
     status:      failedPages > 0 && passedPages === 0 ? 'FAILED' : 'PASSED',
     totalTests:  totalPages,
     passedTests: passedPages,
@@ -313,9 +390,16 @@ async function handleCrawl({ jobId, baseUrl, credentials, authHints, crawlOption
     summary,
     ...artifacts,
   };
+  await emitRealtime(buildAnalysisArtifactsReadyEvent({
+    finalReport: result?.finalReport,
+    artifacts,
+    status: outcome.status,
+    reportUrl,
+  }));
+  return outcome;
 }
 
-async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, suiteS3Url, credentials, executionOptions, log }) {
+async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, suiteS3Url, credentials, executionOptions, log, emitRealtime }) {
   let effectiveSuite = suite;
   if (!effectiveSuite && suiteS3Url) {
     await log(`시나리오 스위트 S3 로드: ${suiteS3Url}`);
@@ -330,6 +414,22 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
   }
 
   await log(`시나리오 스위트 실행: ${effectiveSuite.suiteId ?? '(unnamed)'}`);
+  const executionRequestedLog = `QA 실행 준비가 완료되었습니다. 시나리오 묶음: ${effectiveSuite.name ?? effectiveSuite.title ?? effectiveSuite.suiteId ?? '이름 없음'}.`;
+  await emitRealtime({
+    eventType: 'EXECUTION_REQUESTED',
+    stage: 'execute',
+    status: 'RUNNING',
+    log: executionRequestedLog,
+    message: executionRequestedLog,
+    execution: {
+      suiteId: effectiveSuite.suiteId ?? null,
+      suiteName: effectiveSuite.name ?? effectiveSuite.title ?? null,
+    },
+    artifacts: {
+      analysisS3Url,
+      suiteS3Url,
+    },
+  });
 
   let { suiteReport, runId, outputDir } = await runScenarioSuite({
     suite: effectiveSuite,
@@ -337,6 +437,7 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     credentials: credentials ?? {},
     headless:    executionOptions?.headless ?? true,
     maxParallelScenarios: executionOptions?.maxParallelScenarios,
+    onEvent:    emitRealtime,
   });
 
   const summary = buildExecuteSummary(suiteReport);
@@ -371,6 +472,16 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
   }
 
   const reportUrl = resultS3Url ?? outputDir ?? `outputs/qa-runs/${runId}/`;
+  const outcomeStatus = status;
+  await emitRealtime(buildExecutionArtifactsReadyEvent({
+    suiteReport,
+    status: outcomeStatus,
+    summary,
+    resultS3Url,
+    artifactPrefix,
+    executionArtifacts,
+    failureArtifacts,
+  }));
 
   return {
     status,

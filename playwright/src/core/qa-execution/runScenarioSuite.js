@@ -21,8 +21,12 @@ function makeLogger() {
   return { log, lines };
 }
 
-export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, headless, stopOnFailure, maxParallelScenarios, record = true, runType, selection } = {}) {
+export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, headless, stopOnFailure, maxParallelScenarios, record = true, runType, selection, onEvent = null } = {}) {
   const { log, lines: executionLog } = makeLogger();
+  const emit = async (event) => {
+    if (typeof onEvent !== 'function') return;
+    await onEvent(event).catch(() => {});
+  };
 
   // 1. Load analysis report before validation so targetRef/page consistency can be checked.
   log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
@@ -69,6 +73,22 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
   }
   if (scenarios.length === 0) throw new Error('스위트에서 매칭되는 시나리오를 찾을 수 없습니다.');
   log(`runType=${suiteDefaults.runType ?? '-'}  실행할 시나리오: ${scenarios.length}개  [${scenarios.map(s => s.scenarioId).join(', ')}]`);
+  const suiteStartedLog = `QA 실행을 시작합니다. 총 ${scenarios.length}개 시나리오를 실행합니다.`;
+  await emit({
+    eventType: 'EXECUTION_SUITE_STARTED',
+    stage: 'execute',
+    status: 'RUNNING',
+    log: suiteStartedLog,
+    message: suiteStartedLog,
+    progress: { scope: 'execute', unit: 'scenario', current: 0, total: scenarios.length, percent: 0 },
+    execution: {
+      suiteId: suite?.suiteId ?? null,
+      suiteName: suite?.name ?? suite?.title ?? null,
+      scenarioCount: scenarios.length,
+      runType: suiteDefaults.runType ?? null,
+      maxParallelScenarios: suiteDefaults.maxParallelScenarios,
+    },
+  });
 
   // 4. Prepare output dirs (runId assigned now so video dirs exist before context opens)
   // Use timestamp-prefixed ID so directories sort chronologically on the filesystem.
@@ -85,6 +105,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
 
   const startedAt        = new Date().toISOString();
   let   abortRequested   = false;  // set when stopOnFailure triggers a fail
+  let   completedScenarios = 0;
 
   // ── Per-scenario worker (must NOT throw — return result object) ─────────────
   async function runOneScenario(scenario, indexInBatch) {
@@ -102,15 +123,28 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     const traceOutputPath  = scenarioDefaults.saveTrace ? join(scenarioDir, 'trace.zip') : null;
 
     log(`\n[${indexInBatch + 1}/${scenarios.length}] 시나리오: ${scenario.scenarioId}  dir=${safeId}  (parallel)`);
+    const scenarioStartedLog = `${indexInBatch + 1}/${scenarios.length}번째 시나리오를 시작합니다: ${scenario.name ?? scenario.title ?? scenario.scenarioId}`;
+    await emit({
+      eventType: 'EXECUTION_SCENARIO_STARTED',
+      stage: 'execute',
+      status: 'RUNNING',
+      log: scenarioStartedLog,
+      message: scenarioStartedLog,
+      progress: { scope: 'execute', unit: 'scenario', current: completedScenarios, total: scenarios.length, percent: percent(completedScenarios, scenarios.length) },
+      scenario: {
+        scenarioId: scenario.scenarioId ?? null,
+        scenarioName: scenario.name ?? scenario.title ?? null,
+        scenarioIndex: indexInBatch + 1,
+        scenarioTotal: scenarios.length,
+      },
+    });
 
     let report;
-    let context;
     try {
       const ctx = await createScenarioContext(browser, scenarioDefaults, {
         videoDir,
         traceOutputPath,
       });
-      context = ctx;
       try {
         const result = await runScenario({
           suite,
@@ -121,6 +155,10 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
           page:               ctx.page,
           validationWarnings: validation.warnings ?? [],
           outputDir:          scenarioDir,
+          telemetry:          ctx.telemetry,
+          onEvent:            emit,
+          scenarioIndex:      indexInBatch + 1,
+          scenarioTotal:      scenarios.length,
         });
         report = result.report;
       } finally {
@@ -134,9 +172,13 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
           try {
             await stat(traceOutputPath).then(async () => {
               await unlink(traceOutputPath).catch(() => {});
-              log(`┃  🗑 trace.zip removed → ${traceOutputPath}`);
+              log(`┃  trace.zip removed → ${traceOutputPath}`);
             }).catch(() => {});
           } catch { /* non-fatal */ }
+        }
+        if (ctx.telemetry) {
+          report = report ?? {};
+          report.telemetry = ctx.telemetry.summary();
         }
       }
     } catch (err) {
@@ -151,6 +193,29 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
 
     report.outputDir = scenarioDir.replace(/\\/g, '/');
     await writeFile(join(scenarioDir, 'result.json'), JSON.stringify(report, null, 2));
+    completedScenarios++;
+    const scenarioStatusLabel = scenarioStatusLabelKo(report.status);
+    const scenarioFinishedLog = `${indexInBatch + 1}/${scenarios.length}번째 시나리오 ${scenarioStatusLabel}: ${report.scenarioName ?? scenario.name ?? scenario.title ?? scenario.scenarioId}`;
+    await emit({
+      eventType: 'EXECUTION_SCENARIO_FINISHED',
+      stage: 'execute',
+      status: normalizeRealtimeStatus(report.status),
+      log: scenarioFinishedLog,
+      message: scenarioFinishedLog,
+      progress: { scope: 'execute', unit: 'scenario', current: completedScenarios, total: scenarios.length, percent: percent(completedScenarios, scenarios.length) },
+      scenario: {
+        scenarioId: report.scenarioId ?? scenario.scenarioId ?? null,
+        scenarioName: report.scenarioName ?? scenario.name ?? scenario.title ?? null,
+        scenarioIndex: indexInBatch + 1,
+        scenarioTotal: scenarios.length,
+        status: report.status ?? null,
+        statusLabel: scenarioStatusLabel,
+        durationMs: report.durationMs ?? null,
+        summary: report.summary ?? null,
+        consoleErrorCount: report.telemetry?.consoleErrorCount ?? 0,
+        networkErrorCount: report.telemetry?.networkErrorCount ?? 0,
+      },
+    });
 
     if (report.status === 'failed' && scenarioDefaults.stopOnFailure && !abortRequested) {
       abortRequested = true;
@@ -196,4 +261,41 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
   log(`스위트 완료: 통과 ${passed} / 실패 ${failed}  →  ${runDir}`);
 
   return { suiteReport, runId, outputDir: runDir, executionLog };
+}
+
+function normalizeRealtimeStatus(status) {
+  switch (String(status ?? '').toLowerCase()) {
+    case 'passed':
+      return 'PASSED';
+    case 'partial':
+      return 'PARTIAL';
+    case 'skipped':
+      return 'SKIPPED';
+    case 'blocked':
+      return 'BLOCKED';
+    default:
+      return 'FAILED';
+  }
+}
+
+function percent(current, total) {
+  if (!total || total <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((current / total) * 100)));
+}
+
+function scenarioStatusLabelKo(status) {
+  switch (String(status ?? '').toLowerCase()) {
+    case 'passed':
+      return '통과';
+    case 'partial':
+      return '부분 성공';
+    case 'failed':
+      return '실패';
+    case 'skipped':
+      return '건너뜀';
+    case 'blocked':
+      return '차단됨';
+    default:
+      return status ? String(status) : '알 수 없음';
+  }
 }

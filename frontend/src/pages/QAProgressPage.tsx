@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import { connectQaSocket, type QaWsEvent, type QaExecuteDoneData, type QaExecuteFailedData } from '@/api/qaWs'
 import Button from '@/components/common/Button'
 import Card from '@/components/common/Card'
 
@@ -219,10 +220,61 @@ export default function QAProgressPage() {
   const [elapsed, setElapsed] = useState(0)
   const [completed, setCompleted] = useState(false)
 
+  const [executeError, setExecuteError] = useState<string | null>(null)
+  const [executeSummary, setExecuteSummary] = useState<QaExecuteDoneData | null>(null)
+  const reportId = jobId ?? null
+  const driveByWsRef = useRef<boolean>(!!reportId)
+  driveByWsRef.current = !!reportId
+
   const startedAt = useRef(Date.now())
   const pagesRef = useRef(pages)
   pagesRef.current = pages
   const userSelectedRef = useRef(false)
+
+  // ============ WebSocket subscription driven by reportId ============
+  useEffect(() => {
+    if (!reportId) return
+
+    const handleExecute = (event: QaWsEvent) => {
+      switch (event.eventType) {
+        case 'EXECUTE_STARTED':
+          // already showing the running UI; nothing to do
+          break
+        case 'QA_EXECUTE_DONE': {
+          const data = event.data as QaExecuteDoneData | undefined
+          if (data) {
+            setExecuteSummary(data)
+            setExecuted(data.totalScenarios)
+            setPassed(data.passed)
+            setWarned(data.partial)
+            setErrored(data.failed)
+          }
+          setCompleted(true)
+          break
+        }
+        case 'QA_EXECUTE_FAILED': {
+          const data = event.data as QaExecuteFailedData | undefined
+          setExecuteError(data?.errorMessage ?? event.message ?? 'QA 실행 실패')
+          setCompleted(true)
+          break
+        }
+      }
+    }
+
+    const client = connectQaSocket(reportId, {
+      onExecute: handleExecute,
+      onSubscribe: () => {
+        setExecuteError(null)
+      },
+      onError: (e) => {
+        setExecuteError(e instanceof Error ? e.message : 'WebSocket 오류')
+      },
+    })
+
+    return () => {
+      client.deactivate()
+    }
+  }, [reportId])
 
   // Elapsed clock
   useEffect(() => {
@@ -235,6 +287,7 @@ export default function QAProgressPage() {
 
   // Step ticker
   useEffect(() => {
+    if (driveByWsRef.current) return
     if (curStepIdx >= TOTAL) {
       setCompleted(true)
       // Finalize any running pages
@@ -550,14 +603,32 @@ export default function QAProgressPage() {
                   ))
                 )}
               </div>
+              {executeError && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: 'rgba(255, 134, 153, 0.08)',
+                    boxShadow: 'inset 0 0 0 1px rgba(255, 134, 153, 0.25)',
+                    fontSize: 12,
+                    color: 'var(--err)',
+                    fontFamily: 'var(--font-mono)',
+                  }}
+                >
+                  ⚠ {executeError}
+                </div>
+              )}
               <Button
                 type="button"
                 fullWidth
-                disabled={!completed}
+                disabled={!completed || !!executeError}
                 className="qalive-done"
                 onClick={() => navigate(`/qa/result/${jobId ?? '1'}`)}
               >
-                완료 →
+                {executeSummary
+                  ? `완료 → (${executeSummary.passed}/${executeSummary.totalScenarios})`
+                  : '완료 →'}
               </Button>
             </Card>
           </div>

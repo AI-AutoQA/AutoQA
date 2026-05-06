@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import Card from '@/components/common/Card'
 import Button from '@/components/common/Button'
+import { qaApi } from '@/api/qaApi'
+import { REPORT_ID_KEY } from '@/api/qaWs'
 
 type ActionType =
   | 'NAVIGATE'
@@ -260,12 +262,44 @@ type EditorMode =
   | { kind: 'create' }
   | { kind: 'edit'; id: string }
 
+interface ScenarioLocationState {
+  reportId?: string
+  url?: string
+}
+
 export default function QAScenarioPage() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const locState = (location.state ?? {}) as ScenarioLocationState
+  const reportId =
+    locState.reportId ??
+    (typeof window !== 'undefined' ? localStorage.getItem(REPORT_ID_KEY) : null)
   const [scenarios, setScenarios] = useState<ScenarioListItem[]>(SCENARIOS)
   const [details, setDetails] = useState<Record<string, ScenarioDetail>>(SCENARIO_DETAIL)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [editorMode, setEditorMode] = useState<EditorMode | null>(null)
+  const [executing, setExecuting] = useState(false)
+  const [executeError, setExecuteError] = useState<string | null>(null)
+
+  const handleExecute = async () => {
+    if (!reportId) {
+      setExecuteError('reportId가 없습니다. 분석 페이지에서 다시 시작해주세요.')
+      return
+    }
+    if (executing) return
+    setExecuting(true)
+    setExecuteError(null)
+    try {
+      await qaApi.execute({ report_id: reportId, test_browser: 'chromium' })
+      navigate(`/qa/progress/${reportId}`, {
+        state: { reportId, url: locState.url },
+      })
+    } catch (e: unknown) {
+      setExecuteError(e instanceof Error ? e.message : 'QA 실행을 시작하지 못했습니다.')
+    } finally {
+      setExecuting(false)
+    }
+  }
 
   const detail = activeId ? details[activeId] : null
 
@@ -539,12 +573,27 @@ export default function QAScenarioPage() {
             <button
               type="button"
               className="exec-ring"
-              onClick={() => navigate('/qa/progress/1')}
+              onClick={handleExecute}
+              disabled={executing}
               aria-label="QA 실행 시작"
             >
-              <span className="exec-inner">RUN</span>
+              <span className="exec-inner">{executing ? '...' : 'RUN'}</span>
             </button>
-            <div className="exec-hint">▸ 코어를 탭하여 시작</div>
+            <div className="exec-hint">
+              {executing ? '실행 요청 중...' : '▸ 코어를 탭하여 시작'}
+            </div>
+            {executeError && (
+              <div
+                style={{
+                  marginTop: 10,
+                  fontSize: 12,
+                  color: 'var(--err)',
+                  textAlign: 'center',
+                }}
+              >
+                {executeError}
+              </div>
+            )}
           </Card>
         </div>
       </div>

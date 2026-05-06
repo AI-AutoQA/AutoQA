@@ -4,6 +4,7 @@ import Card from '@/components/common/Card'
 import Button from '@/components/common/Button'
 import Badge from '@/components/common/Badge'
 import { qaApi, type QaReport } from '@/api/qaApi'
+import { REPORT_ID_KEY } from '@/api/qaWs'
 
 type FilterKey = 'all' | 'ok' | 'warn' | 'err' | 'run'
 
@@ -71,6 +72,8 @@ const issueClass = (status: StatusMeta) => {
   return 'text-ink-soft'
 }
 
+const URL_PATTERN = /^https?:\/\/.+/i
+
 export default function MainPage() {
   const navigate = useNavigate()
   const [url, setUrl] = useState('https://www.naver.com')
@@ -79,6 +82,8 @@ export default function MainPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [entries, setEntries] = useState<HistoryEntry[]>([])
+  const [starting, setStarting] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -117,8 +122,27 @@ export default function MainPage() {
       ? `검색 결과 ${filtered.length}건`
       : `표시됨 ${entries.length}건`
 
-  const onStartAnalyze = () => {
-    navigate('/analysis', { state: { url } })
+  const onStartAnalyze = async () => {
+    const trimmed = url.trim()
+    if (!trimmed || starting) return
+    if (!URL_PATTERN.test(trimmed)) {
+      setStartError('http:// 또는 https:// 로 시작하는 URL을 입력해주세요.')
+      return
+    }
+    setStarting(true)
+    setStartError(null)
+    try {
+      const res = await qaApi.start({ page_url: trimmed })
+      localStorage.setItem(REPORT_ID_KEY, res.report_id)
+      navigate('/analysis', {
+        state: { url: trimmed, reportId: res.report_id },
+      })
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'QA 분석을 시작하지 못했습니다.'
+      setStartError(msg)
+    } finally {
+      setStarting(false)
+    }
   }
 
   const onCardClick = (e: HistoryEntry) => {
@@ -150,22 +174,29 @@ export default function MainPage() {
           <input
             type="text"
             value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            onChange={(e) => {
+              setUrl(e.target.value)
+              if (startError) setStartError(null)
+            }}
             placeholder="https://your-service.com"
             className="flex-1 bg-transparent px-3 py-4 text-xl font-medium tracking-[0.01em] text-white outline-none placeholder:font-normal placeholder:text-[rgba(200,225,255,0.4)] max-md:text-base"
             onKeyDown={(e) => {
               if (e.key === 'Enter' && url.trim()) onStartAnalyze()
             }}
+            disabled={starting}
           />
           <Button
             variant="primary"
             onClick={onStartAnalyze}
-            disabled={!url.trim()}
+            disabled={!url.trim() || starting}
             className="!px-8"
           >
-            분석 시작
+            {starting ? '시작 중...' : '분석 시작'}
           </Button>
         </div>
+        {startError && (
+          <p className="mt-3 text-sm font-medium text-status-err">{startError}</p>
+        )}
       </Card>
 
       {/* HISTORY SECTION */}

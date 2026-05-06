@@ -100,6 +100,8 @@ public class JwtFilter extends OncePerRequestFilter {
             (permitAnalyzeWithoutAuth && path.equals("/api/qa/analyze")) ||
             path.startsWith("/swagger-ui") ||
             path.startsWith("/api-docs") ||
+            path.startsWith("/api/swagger-ui") ||
+            path.startsWith("/api/api-docs") ||
             path.equals("/error") ||
             path.equals("/favicon.ico") ||
             path.equals("/health");

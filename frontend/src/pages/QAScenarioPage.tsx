@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import Card from '@/components/common/Card'
 import Button from '@/components/common/Button'
@@ -19,6 +19,9 @@ interface ScenarioListItem {
   action: ActionType
   desc: string
   meta: string
+  pageId: string
+  pageName: string
+  pageUrl: string
 }
 
 interface ScenarioDetail {
@@ -37,42 +40,63 @@ const SCENARIOS: ScenarioListItem[] = [
     action: 'NAVIGATE',
     desc: '메인 페이지 접속 및 초기 로딩 확인',
     meta: 'GET https://www.naver.com · timeout 10s',
+    pageId: 'home',
+    pageName: '메인 페이지',
+    pageUrl: '/',
   },
   {
     id: '02',
     action: 'VERIFY',
     desc: '로고, 검색창, 주요 네비게이션 요소 렌더링 검증',
     meta: 'selector: #logo, #search-form, nav.gnb',
+    pageId: 'home',
+    pageName: '메인 페이지',
+    pageUrl: '/',
   },
   {
     id: '03',
     action: 'CLICK',
     desc: '검색 인풋 포커스 · 쿼리 "iron man" 입력',
     meta: 'input[name=query] · send keys',
+    pageId: 'search',
+    pageName: '검색 페이지',
+    pageUrl: '/search',
   },
   {
     id: '04',
     action: 'SUBMIT',
     desc: '검색 실행 후 결과 페이지 로딩 확인',
     meta: 'expect url match /search.naver.com/ · 5s',
+    pageId: 'search',
+    pageName: '검색 페이지',
+    pageUrl: '/search',
   },
   {
     id: '05',
     action: 'BRANCH',
     desc: '첫 번째 검색 결과 클릭 · 외부 링크 분기',
     meta: 'a.result-item:first-child · handle new tab',
+    pageId: 'search',
+    pageName: '검색 페이지',
+    pageUrl: '/search',
   },
   {
     id: '06',
     action: 'SCROLL',
     desc: '페이지 하단까지 스크롤 · 레이지 로딩 트리거',
     meta: 'scrollTo bottom · wait for idle',
+    pageId: 'profile',
+    pageName: '마이페이지',
+    pageUrl: '/profile',
   },
   {
     id: '07',
     action: 'RETURN',
     desc: '브라우저 뒤로가기 · 이전 상태 복원 검증',
     meta: 'history.back() · assert cached DOM',
+    pageId: 'profile',
+    pageName: '마이페이지',
+    pageUrl: '/profile',
   },
 ]
 
@@ -303,6 +327,21 @@ export default function QAScenarioPage() {
 
   const detail = activeId ? details[activeId] : null
 
+  const groupedScenarios = useMemo(() => {
+    const groups: { pageId: string; pageName: string; pageUrl: string; items: ScenarioListItem[] }[] = []
+    const indexByPage = new Map<string, number>()
+    for (const s of scenarios) {
+      const idx = indexByPage.get(s.pageId)
+      if (idx == null) {
+        indexByPage.set(s.pageId, groups.length)
+        groups.push({ pageId: s.pageId, pageName: s.pageName, pageUrl: s.pageUrl, items: [s] })
+      } else {
+        groups[idx].items.push(s)
+      }
+    }
+    return groups
+  }, [scenarios])
+
   const renumber = (list: ScenarioListItem[]) =>
     list.map((s, i) => ({ ...s, id: String(i + 1).padStart(2, '0') }))
 
@@ -330,10 +369,17 @@ export default function QAScenarioPage() {
   ) => {
     if (!editorMode) return
     if (editorMode.kind === 'create') {
-      // Append new with auto-id
+      // Append new with auto-id, attach to last existing page (or "manual" if empty)
       setScenarios((prev) => {
         const newId = String(prev.length + 1).padStart(2, '0')
-        const newItem: ScenarioListItem = { id: newId, ...list }
+        const last = prev[prev.length - 1]
+        const newItem: ScenarioListItem = {
+          id: newId,
+          ...list,
+          pageId: last?.pageId ?? 'manual',
+          pageName: last?.pageName ?? '수동 추가',
+          pageUrl: last?.pageUrl ?? '-',
+        }
         setDetails((prevDetails) => ({
           ...prevDetails,
           [newId]: {
@@ -378,57 +424,55 @@ export default function QAScenarioPage() {
           <div className="section-head">
             <div className="section-title">생성된 QA 시나리오</div>
             <div className="section-meta">
-              {scenarios.length} STEPS · EST 03:20
+              {scenarios.length} STEPS · {groupedScenarios.length} PAGES
             </div>
           </div>
 
           <div className="scen-items">
-            {scenarios.map((s) => (
-              <div
-                key={s.id}
-                className={['scen-item', activeId === s.id ? 'active' : ''].join(' ')}
-                onClick={() => setActiveId(s.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    setActiveId(s.id)
-                  }
-                }}
-              >
-                <div className="scen-num">{s.id}</div>
-                <div className="scen-body">
-                  <div className="scen-action">{s.action}</div>
-                  <div className="scen-desc">{s.desc}</div>
-                  <div className="scen-meta">{s.meta}</div>
+            {groupedScenarios.map((group) => (
+              <div key={group.pageId} className="scen-group">
+                <div className="scen-group-head">
+                  <div className="scen-group-name">{group.pageName}</div>
+                  <div className="scen-group-meta">
+                    {group.pageUrl} · {group.items.length} STEPS
+                  </div>
                 </div>
-                <div className="scen-controls">
-                  <button
-                    type="button"
-                    className="scen-icon-btn"
-                    title="수정"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setEditorMode({ kind: 'edit', id: s.id })
+                {group.items.map((s) => (
+                  <div
+                    key={s.id}
+                    className={['scen-item', activeId === s.id ? 'active' : ''].join(' ')}
+                    onClick={() => setActiveId(s.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setActiveId(s.id)
+                      }
                     }}
-                    aria-label="수정"
                   >
-                    ✎
-                  </button>
-                  <button
-                    type="button"
-                    className="scen-icon-btn del"
-                    title="삭제"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      handleDelete(s.id)
-                    }}
-                    aria-label="삭제"
-                  >
-                    ×
-                  </button>
-                </div>
+                    <div className="scen-num">{s.id}</div>
+                    <div className="scen-body">
+                      <div className="scen-action">{s.action}</div>
+                      <div className="scen-desc">{s.desc}</div>
+                      <div className="scen-meta">{s.meta}</div>
+                    </div>
+                    <div className="scen-controls">
+                      <button
+                        type="button"
+                        className="scen-icon-btn del"
+                        title="삭제"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleDelete(s.id)
+                        }}
+                        aria-label="삭제"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             ))}
           </div>
@@ -518,47 +562,6 @@ export default function QAScenarioPage() {
                         <div key={i} className="sd-action-step">
                           <div className="sd-step-dot" />
                           <div className="sd-step-text">{a}</div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {detail.selector && (
-                    <div className="sd-section">
-                      <div className="sd-label">대상 셀렉터</div>
-                      <div className="sd-code">{detail.selector}</div>
-                    </div>
-                  )}
-
-                  <div className="sd-section">
-                    <div className="sd-label">예상 이벤트</div>
-                    <div className="sd-events">
-                      {detail.events.map((ev) => (
-                        <div key={ev} className="sd-event">
-                          {ev}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="sd-section">
-                    <div className="sd-label">검증 항목</div>
-                    <div className="sd-verify">
-                      {detail.verify.map((v, i) => (
-                        <div key={i} className="sd-verify-item">
-                          {v}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="sd-section">
-                    <div className="sd-label">실행 설정</div>
-                    <div className="sd-settings">
-                      {detail.settings.map(([k, v]) => (
-                        <div key={k} className="sd-setting">
-                          <div className="sd-setting-k">{k}</div>
-                          <div className="sd-setting-v">{v}</div>
                         </div>
                       ))}
                     </div>

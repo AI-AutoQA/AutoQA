@@ -1,41 +1,18 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Card from '@/components/common/Card'
 import Button from '@/components/common/Button'
-import Badge from '@/components/common/Badge'
 import { qaApi, type QaReport } from '@/api/qaApi'
 import { REPORT_ID_KEY } from '@/api/qaWs'
-
-type FilterKey = 'all' | 'ok' | 'warn' | 'err' | 'run'
-
-type StatusMeta = {
-  key: FilterKey
-  label: string
-  variant: 'success' | 'warning' | 'error' | 'running'
-}
-
-const STATUSES: Record<Exclude<FilterKey, 'all'>, StatusMeta> = {
-  ok: { key: 'ok', label: '성공', variant: 'success' },
-  warn: { key: 'warn', label: '경고', variant: 'warning' },
-  err: { key: 'err', label: '실패', variant: 'error' },
-  run: { key: 'run', label: '실행 중', variant: 'running' },
-}
-
-const FILTERS: { key: FilterKey; label: string }[] = [
-  { key: 'all', label: '전체' },
-  { key: 'ok', label: '성공' },
-  { key: 'warn', label: '경고' },
-  { key: 'err', label: '실패' },
-  { key: 'run', label: '실행 중' },
-]
 
 interface HistoryEntry {
   id: string
   date: string
+  isoMonth: string
   url: string
   duration: string
-  status: StatusMeta
-  issues: number | null
+  issues: number
+  total: number
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
@@ -43,7 +20,13 @@ const pad2 = (n: number) => String(n).padStart(2, '0')
 function formatCreatedAt(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+function isoMonth(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`
 }
 
 function formatDuration(seconds: number): string {
@@ -54,36 +37,38 @@ function formatDuration(seconds: number): string {
 }
 
 function reportToEntry(r: QaReport): HistoryEntry {
-  const status: StatusMeta = r.fail_count > 0 ? STATUSES.err : STATUSES.ok
   return {
     id: r.report_id,
     date: formatCreatedAt(r.created_at),
+    isoMonth: isoMonth(r.created_at),
     url: r.page_url,
     duration: formatDuration(r.duration),
-    status,
     issues: r.fail_count,
+    total: r.total_scenarios,
   }
 }
 
-const issueClass = (status: StatusMeta) => {
-  if (status.key === 'err') return 'text-status-err'
-  if (status.key === 'warn') return 'text-amber-300'
-  if (status.key === 'ok') return 'text-status-ok'
-  return 'text-ink-soft'
-}
-
 const URL_PATTERN = /^https?:\/\/.+/i
+const MONTH_NAMES = ['1월', '2월', '3월', '4월', '5월', '6월', '7월', '8월', '9월', '10월', '11월', '12월']
 
 export default function MainPage() {
   const navigate = useNavigate()
   const [url, setUrl] = useState('https://www.naver.com')
   const [search, setSearch] = useState('')
-  const [activeFilter, setActiveFilter] = useState<FilterKey>('all')
+  const [monthFilter, setMonthFilter] = useState<string>('') // 'YYYY-MM' or ''
+  const [pickerYear, setPickerYear] = useState(() => new Date().getFullYear())
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [entries, setEntries] = useState<HistoryEntry[]>([])
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
+  const [authModalOpen, setAuthModalOpen] = useState(false)
+  const [authId, setAuthId] = useState('')
+  const [authPw, setAuthPw] = useState('')
+  const [authSkip, setAuthSkip] = useState(false)
+  const [authMsg, setAuthMsg] = useState<string | null>(null)
+  const datePickerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -107,53 +92,123 @@ export default function MainPage() {
     }
   }, [])
 
+  // Close month picker on outside click / Escape
+  useEffect(() => {
+    if (!pickerOpen) return
+    const onDocClick = (e: MouseEvent) => {
+      if (datePickerRef.current && !datePickerRef.current.contains(e.target as Node)) {
+        setPickerOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPickerOpen(false)
+    }
+    document.addEventListener('click', onDocClick)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('click', onDocClick)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [pickerOpen])
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return entries.filter((e) => {
-      const matchFilter = activeFilter === 'all' || e.status.key === activeFilter
-      const matchSearch =
-        !q || e.url.toLowerCase().includes(q) || e.date.toLowerCase().includes(q)
-      return matchFilter && matchSearch
+      const matchSearch = !q || e.url.toLowerCase().includes(q)
+      const matchMonth = !monthFilter || e.isoMonth === monthFilter
+      return matchSearch && matchMonth
     })
-  }, [entries, search, activeFilter])
+  }, [entries, search, monthFilter])
 
   const counterText =
-    search.trim() || activeFilter !== 'all'
+    search.trim() || monthFilter
       ? `검색 결과 ${filtered.length}건`
-      : `표시됨 ${entries.length}건`
+      : `총 ${entries.length}건`
 
-  const onStartAnalyze = async () => {
+  const onOpenAuthModal = () => {
     const trimmed = url.trim()
     if (!trimmed || starting) return
     if (!URL_PATTERN.test(trimmed)) {
       setStartError('http:// 또는 https:// 로 시작하는 URL을 입력해주세요.')
       return
     }
+    setStartError(null)
+    setAuthId('')
+    setAuthPw('')
+    setAuthSkip(false)
+    setAuthMsg(null)
+    setAuthModalOpen(true)
+  }
+
+  const onCloseAuthModal = () => {
+    if (starting) return
+    setAuthModalOpen(false)
+  }
+
+  const onSubmitAuth = async () => {
+    if (starting) return
+    if (!authSkip) {
+      if (!authId.trim()) {
+        setAuthMsg('아이디를 입력하거나, 입력 없이 이용을 체크하세요')
+        return
+      }
+      if (!authPw) {
+        setAuthMsg('비밀번호를 입력하거나, 입력 없이 이용을 체크하세요')
+        return
+      }
+    }
+    const trimmed = url.trim()
     setStarting(true)
     setStartError(null)
+    setAuthMsg(null)
     try {
       const res = await qaApi.start({ page_url: trimmed })
       localStorage.setItem(REPORT_ID_KEY, res.report_id)
+      setAuthModalOpen(false)
       navigate('/analysis', {
         state: { url: trimmed, reportId: res.report_id },
       })
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'QA 분석을 시작하지 못했습니다.'
+      setAuthMsg(msg)
       setStartError(msg)
     } finally {
       setStarting(false)
     }
   }
 
-  const onCardClick = (e: HistoryEntry) => {
-    if (e.status.key === 'run') navigate('/qa/scenario')
-    else navigate(`/qa/result/${e.id}`)
+  const monthDisplay = (() => {
+    if (!monthFilter) return '전체 기간'
+    const [y, m] = monthFilter.split('-').map(Number)
+    return `${y}년 ${m}월`
+  })()
+
+  const togglePicker = () => {
+    if (!pickerOpen && monthFilter) {
+      const [y] = monthFilter.split('-').map(Number)
+      setPickerYear(y)
+    }
+    setPickerOpen((v) => !v)
   }
 
+  const selectMonth = (year: number, month: number) => {
+    setMonthFilter(`${year}-${pad2(month)}`)
+    setPickerOpen(false)
+  }
+
+  const clearMonth = () => {
+    setMonthFilter('')
+    setPickerOpen(false)
+  }
+
+  const today = new Date()
+  const curY = today.getFullYear()
+  const curM = today.getMonth() + 1
+
   return (
-    <div className="page-container max-w-[1620px] !pt-4 !pb-8">
+    <div className="page-container max-w-[1620px] !pt-4 !pb-8 flex flex-col h-[calc(100vh-128px)] overflow-hidden">
       {/* HERO — URL 입력 + 분석 시작 */}
-      <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8">
+      <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8 flex-shrink-0">
         <h1 className="mb-4 text-4xl font-bold leading-snug tracking-[-0.02em] text-white max-md:text-2xl">
           URL을 지정하면 <span className="text-accent">AutoQA</span>가 나머지를 맡습니다
         </h1>
@@ -168,7 +223,22 @@ export default function MainPage() {
           ].join(' ')}
         >
           <div className="flex items-center gap-2 px-5 text-lg font-semibold tracking-[0.08em] text-accent max-md:text-base">
-            <span aria-hidden>▸</span>
+            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" aria-hidden>
+              <path
+                d="M9.5 14.5C10.5 15.5 12.5 15.5 13.5 14.5L17 11C18.5 9.5 18.5 7.5 17 6C15.5 4.5 13.5 4.5 12 6L11 7"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M14.5 9.5C13.5 8.5 11.5 8.5 10.5 9.5L7 13C5.5 14.5 5.5 16.5 7 18C8.5 19.5 10.5 19.5 12 18L13 17"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
             <span>대상</span>
           </div>
           <input
@@ -181,13 +251,13 @@ export default function MainPage() {
             placeholder="https://your-service.com"
             className="flex-1 bg-transparent px-3 py-4 text-xl font-medium tracking-[0.01em] text-white outline-none placeholder:font-normal placeholder:text-[rgba(200,225,255,0.4)] max-md:text-base"
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && url.trim()) onStartAnalyze()
+              if (e.key === 'Enter' && url.trim()) onOpenAuthModal()
             }}
             disabled={starting}
           />
           <Button
             variant="primary"
-            onClick={onStartAnalyze}
+            onClick={onOpenAuthModal}
             disabled={!url.trim() || starting}
             className="!px-8"
           >
@@ -200,8 +270,8 @@ export default function MainPage() {
       </Card>
 
       {/* HISTORY SECTION */}
-      <section className="mt-2">
-        <div className="mb-5 flex flex-wrap items-start justify-between gap-6">
+      <section className="mt-2 flex flex-1 flex-col min-h-0">
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-6 flex-shrink-0">
           <div className="flex flex-col gap-1">
             <h2 className="text-2xl font-extrabold tracking-[-0.01em] text-white max-md:text-xl">
               QA 진행 내역
@@ -256,35 +326,100 @@ export default function MainPage() {
               )}
             </div>
 
-            {/* 필터 칩 */}
-            <div
-              className={[
-                'flex gap-1.5 rounded-xl p-1 backdrop-blur-glass shadow-seg',
-              ].join(' ')}
-            >
-              {FILTERS.map((f) => {
-                const active = activeFilter === f.key
-                return (
-                  <button
-                    key={f.key}
-                    type="button"
-                    onClick={() => setActiveFilter(f.key)}
-                    className={[
-                      'rounded-lg px-4 py-2 text-sm font-semibold tracking-[0.01em] transition-colors duration-200',
-                      active
-                        ? 'bg-white/10 text-white shadow-seg-active'
-                        : 'bg-transparent text-ink-dim hover:text-white',
-                    ].join(' ')}
-                  >
-                    {f.label}
-                  </button>
-                )
-              })}
+            {/* 월 단위 날짜 필터 */}
+            <div ref={datePickerRef} className={['hist-date', monthFilter ? 'has-value' : 'is-empty', pickerOpen ? 'open' : ''].filter(Boolean).join(' ')}>
+              <button
+                type="button"
+                className="hist-date-trigger"
+                onClick={togglePicker}
+                aria-haspopup="dialog"
+                aria-expanded={pickerOpen}
+              >
+                <svg className="hist-date-icon" viewBox="0 0 24 24" fill="none" aria-hidden>
+                  <rect x="4" y="6" width="16" height="14" rx="2" stroke="currentColor" strokeWidth="2" />
+                  <line x1="4" y1="10" x2="20" y2="10" stroke="currentColor" strokeWidth="2" />
+                  <line x1="9" y1="3" x2="9" y2="7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                  <line x1="15" y1="3" x2="15" y2="7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+                <span className="hist-date-display">{monthDisplay}</span>
+              </button>
+              {monthFilter && (
+                <button
+                  type="button"
+                  className="hist-date-clear"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    clearMonth()
+                  }}
+                  aria-label="날짜 필터 지우기"
+                >
+                  ✕
+                </button>
+              )}
+
+              {pickerOpen && (
+                <div className="month-picker show" role="dialog">
+                  <div className="mp-head">
+                    <button
+                      type="button"
+                      className="mp-nav"
+                      onClick={() => setPickerYear((y) => y - 1)}
+                      aria-label="이전 연도"
+                    >
+                      ‹
+                    </button>
+                    <div className="mp-year">{pickerYear}년</div>
+                    <button
+                      type="button"
+                      className="mp-nav"
+                      onClick={() => setPickerYear((y) => y + 1)}
+                      aria-label="다음 연도"
+                    >
+                      ›
+                    </button>
+                  </div>
+                  <div className="mp-grid">
+                    {MONTH_NAMES.map((name, i) => {
+                      const m = i + 1
+                      const isCurrent = pickerYear === curY && m === curM
+                      const sel = monthFilter
+                        ? monthFilter === `${pickerYear}-${pad2(m)}`
+                        : false
+                      const cls = ['mp-cell']
+                      if (isCurrent) cls.push('current')
+                      if (sel) cls.push('selected')
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          className={cls.join(' ')}
+                          onClick={() => selectMonth(pickerYear, m)}
+                        >
+                          {name}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="mp-foot">
+                    <button type="button" className="mp-btn-clear" onClick={clearMonth}>
+                      초기화
+                    </button>
+                    <button
+                      type="button"
+                      className="mp-btn-this"
+                      onClick={() => selectMonth(curY, curM)}
+                    >
+                      이번 달
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
 
-        {/* CARD GRID */}
+        {/* CARD GRID — internal scroll only */}
+        <div className="flex-1 min-h-0 overflow-y-auto pr-1 -mr-1">
         {loading ? (
           <div className="flex items-center justify-center gap-3.5 py-16 font-mono text-sm font-medium tracking-wider text-ink-mute">
             <span className="h-4 w-4 animate-spin rounded-full border-2 border-[rgba(200,225,255,0.2)] border-t-accent" />
@@ -296,54 +431,62 @@ export default function MainPage() {
             <p className="text-sm font-medium text-ink-mute">{error}</p>
           </div>
         ) : filtered.length > 0 ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {filtered.map((e) => (
-              <Card
-                key={e.id}
-                padding="none"
-                className="cursor-pointer px-7 py-6 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-glass-hover"
-                onClick={() => onCardClick(e)}
-              >
-                <div className="mb-3.5 flex items-center justify-between">
-                  <span className="font-mono text-sm font-semibold tracking-wide text-ink-dim">
-                    {e.date}
-                  </span>
-                  <Badge variant={e.status.variant} size="sm">
-                    {e.status.label}
-                  </Badge>
-                </div>
-                <div
-                  title={e.url}
-                  className="mb-4 truncate font-mono text-base font-semibold text-white"
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 pb-2">
+            {filtered.map((e) => {
+              const issueClass = e.issues > 0 ? 'err' : 'ok'
+              return (
+                <Card
+                  key={e.id}
+                  padding="none"
+                  className="cursor-pointer px-7 py-6 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-glass-hover"
+                  onClick={() => navigate(`/qa/result/${e.id}`)}
                 >
-                  {e.url}
-                </div>
-                <div className="flex items-center justify-between gap-3.5">
-                  <div className="flex gap-5 font-mono text-sm font-medium text-ink-soft">
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-xs font-semibold uppercase tracking-[0.1em] text-ink-mute">
-                        소요
-                      </span>
-                      <span className="text-base font-bold text-white">{e.duration}</span>
-                    </div>
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-xs font-semibold uppercase tracking-[0.1em] text-ink-mute">
-                        이슈
-                      </span>
-                      <span className={['text-base font-bold', issueClass(e.status)].join(' ')}>
-                        {e.issues === null ? '—' : e.issues}
-                      </span>
-                    </div>
+                  <div className="mb-3.5 flex items-center justify-between">
+                    <span className="font-mono text-sm font-semibold tracking-wide text-ink-dim">
+                      {e.date}
+                    </span>
                   </div>
-                  <span
-                    className="text-xl text-ink-mute transition-[transform,color] duration-200 group-hover:translate-x-1 group-hover:text-white"
-                    aria-hidden
+                  <div
+                    title={e.url}
+                    className="mb-4 truncate font-mono text-base font-semibold text-white"
                   >
-                    ›
-                  </span>
-                </div>
-              </Card>
-            ))}
+                    {e.url}
+                  </div>
+                  <div className="flex items-center justify-between gap-3.5">
+                    <div className="flex gap-5 font-mono text-sm font-medium text-ink-soft">
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-xs font-semibold uppercase tracking-[0.1em] text-ink-mute">
+                          소요 시간
+                        </span>
+                        <span className="text-base font-bold text-white">{e.duration}</span>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-xs font-semibold uppercase tracking-[0.1em] text-ink-mute">
+                          이슈
+                        </span>
+                        <span
+                          className={[
+                            'text-base font-bold',
+                            issueClass === 'err' ? 'text-status-err' : 'text-status-ok',
+                          ].join(' ')}
+                        >
+                          {e.issues}
+                          <span className="ml-0.5 text-xs font-semibold text-ink-mute">
+                            /{e.total}
+                          </span>
+                        </span>
+                      </div>
+                    </div>
+                    <span
+                      className="text-xl text-ink-mute transition-[transform,color] duration-200 group-hover:translate-x-1 group-hover:text-white"
+                      aria-hidden
+                    >
+                      ›
+                    </span>
+                  </div>
+                </Card>
+              )
+            })}
           </div>
         ) : (
           <div className="mt-6 flex flex-col items-center gap-3.5 px-8 py-16">
@@ -375,7 +518,149 @@ export default function MainPage() {
             </p>
           </div>
         )}
+        </div>
       </section>
+
+      {authModalOpen && (
+        <TargetSiteAuthModal
+          authId={authId}
+          authPw={authPw}
+          authSkip={authSkip}
+          authMsg={authMsg}
+          submitting={starting}
+          onChangeId={setAuthId}
+          onChangePw={setAuthPw}
+          onToggleSkip={() => {
+            setAuthSkip((v) => !v)
+            setAuthMsg(null)
+          }}
+          onClose={onCloseAuthModal}
+          onSubmit={onSubmitAuth}
+        />
+      )}
+    </div>
+  )
+}
+
+interface TargetSiteAuthModalProps {
+  authId: string
+  authPw: string
+  authSkip: boolean
+  authMsg: string | null
+  submitting: boolean
+  onChangeId: (v: string) => void
+  onChangePw: (v: string) => void
+  onToggleSkip: () => void
+  onClose: () => void
+  onSubmit: () => void
+}
+
+function TargetSiteAuthModal({
+  authId,
+  authPw,
+  authSkip,
+  authMsg,
+  submitting,
+  onChangeId,
+  onChangePw,
+  onToggleSkip,
+  onClose,
+  onSubmit,
+}: TargetSiteAuthModalProps) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose, submitting])
+
+  return (
+    <div
+      className="modal-bg show"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !submitting) onClose()
+      }}
+    >
+      <div className="glass modal pw-modal" role="dialog" aria-modal>
+        <div className="modal-head">
+          <div>
+            <div className="modal-title">대상 사이트 인증</div>
+            <div className="pw-modal-sub">
+              로그인이 필요한 페이지가 있다면 인증 정보를 입력해주세요
+            </div>
+          </div>
+          <button
+            type="button"
+            className="modal-close"
+            onClick={onClose}
+            disabled={submitting}
+            aria-label="닫기"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className={['pw-form', authSkip ? 'skip-mode' : ''].filter(Boolean).join(' ')}>
+          <div className="field">
+            <label>아이디</label>
+            <input
+              className="input"
+              type="text"
+              value={authId}
+              onChange={(e) => onChangeId(e.target.value)}
+              placeholder="대상 사이트 아이디"
+              disabled={authSkip || submitting}
+            />
+          </div>
+          <div className="field">
+            <label>비밀번호</label>
+            <input
+              className="input"
+              type="password"
+              value={authPw}
+              onChange={(e) => onChangePw(e.target.value)}
+              placeholder="대상 사이트 비밀번호"
+              disabled={authSkip || submitting}
+            />
+          </div>
+
+          <label className="auth-skip">
+            <input
+              type="checkbox"
+              checked={authSkip}
+              onChange={onToggleSkip}
+              disabled={submitting}
+            />
+            <span className="auth-skip-box" aria-hidden>
+              <svg viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M5 12L10 17L19 7"
+                  stroke="currentColor"
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+            <span className="auth-skip-text">
+              아이디 / 비밀번호 입력 없이 이용하시겠습니까?
+            </span>
+          </label>
+
+          {authMsg && <div className="pw-msg error show">{authMsg}</div>}
+
+          <button
+            type="button"
+            className="btn primary"
+            onClick={onSubmit}
+            disabled={submitting}
+            style={{ width: '100%', marginTop: 8 }}
+          >
+            {submitting ? '시작 중...' : '시작'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }

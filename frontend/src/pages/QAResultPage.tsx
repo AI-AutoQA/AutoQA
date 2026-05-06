@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
 import * as THREE from 'three'
 import Button from '@/components/common/Button'
 import Card from '@/components/common/Card'
@@ -38,198 +38,6 @@ interface ReportNode {
   isWarning?: boolean
   pageId?: number
 }
-
-// ============ Issue catalog ============
-type Severity = 'high' | 'med' | 'low'
-
-interface Issue {
-  code: string
-  severity: Severity
-  page: string
-  title: string
-  desc: string
-  tags: string[]
-  location: string
-  steps: string[]
-  expected: string
-  actual: string
-  fixes: string[]
-}
-
-const ISSUES: Issue[] = [
-  {
-    code: 'ERR-502',
-    severity: 'high',
-    page: '/checkout',
-    title: '결제 단계 진입 시 500 응답 · 재시도 불가',
-    desc:
-      '결제 폼 제출 시 백엔드 서버가 500 Internal Server Error를 반환합니다. 자동 재시도 로직이 돌더라도 동일한 오류가 반복되어 사용자가 결제를 완료할 수 없습니다. 세션 ID가 만료된 상태에서 재요청을 보내는 패턴이 관찰됩니다.',
-    tags: ['HTTP 500', 'BACKEND', '재현 100%', '재시도 5회'],
-    location:
-      'POST /api/checkout/session\nx-request-id: 8af3-2c9d-1e44\nServer: nginx/1.24.0\nDuration: 2,847ms',
-    steps: [
-      '메인 페이지에서 상품 1개를 장바구니에 추가',
-      '장바구니에서 "결제하기" 버튼 클릭',
-      '결제 정보 입력 (카드 번호, CVC, 할부)',
-      '"주문하기" 버튼 클릭',
-      '500 응답 발생 → 페이지가 멈춤',
-    ],
-    expected: 'HTTP 200 응답과 함께 결제 완료 페이지로 리다이렉트',
-    actual: 'HTTP 500 Internal Server Error\n{"error":"session_expired","trace_id":"8af3..."}',
-    fixes: [
-      '세션 만료 전 클라이언트에서 갱신 토큰 재발급 처리',
-      '백엔드: 만료된 세션 ID에 대해 명확한 4xx 응답 반환',
-      '재시도 로직에 지수 백오프 + 최대 시도 횟수 제한 추가',
-      '사용자에게 명확한 에러 메시지와 다음 단계 안내 노출',
-    ],
-  },
-  {
-    code: 'ERR-OOM',
-    severity: 'high',
-    page: '/',
-    title: '메인 페이지 무한 스크롤 중 메모리 누수 감지',
-    desc:
-      '메인 피드를 18초간 스크롤했을 때 JavaScript 힙 메모리가 42MB에서 312MB로 급증했습니다. 이미지 컴포넌트가 언마운트되지 않고 누적되는 것으로 보입니다. 모바일 디바이스에서 크래시 위험이 있습니다.',
-    tags: ['MEMORY', 'PERFORMANCE', 'CRITICAL'],
-    location: 'src/components/InfiniteFeed.jsx:128\nuseEffect cleanup 누락 추정',
-    steps: [
-      '메인 페이지 진입',
-      '스크롤을 천천히 아래로 (약 18초)',
-      'Chrome DevTools Performance 탭에서 메모리 측정',
-      '힙 사이즈가 42MB → 312MB로 증가 확인',
-    ],
-    expected: '스크롤 후에도 메모리가 안정적으로 유지 (변동 폭 < 50MB)',
-    actual: '스크롤 18초간 메모리 +270MB 증가\nDOM 노드 수 8,400개 누적',
-    fixes: [
-      'IntersectionObserver를 사용해 화면 밖 카드 언마운트',
-      'useEffect cleanup 함수에서 이벤트 리스너 정리',
-      '이미지 컴포넌트에 lazy unmount 또는 가상 스크롤 적용',
-      'React DevTools Profiler로 컴포넌트 트리 검증',
-    ],
-  },
-  {
-    code: 'ERR-CLS',
-    severity: 'high',
-    page: '/login',
-    title: '로그인 폼 CLS 0.31 · 엘리먼트 밀림으로 오클릭 위험',
-    desc:
-      'Cumulative Layout Shift(CLS) 점수가 0.31로 Core Web Vitals 임계값(0.1)을 크게 초과합니다. 로그인 버튼이 폰트 로드 후 14px 아래로 이동하면서, 클릭하려던 사용자가 다른 요소를 잘못 클릭할 위험이 있습니다.',
-    tags: ['CWV', 'UX', 'A11Y'],
-    location:
-      'src/pages/Login.jsx + 폰트 @font-face 선언\n주요 시프트 원인: 비동기 폰트 로딩',
-    steps: [
-      '캐시를 비운 상태로 /login 진입',
-      '페이지 로드 직후 (200ms 시점) 로그인 버튼 위치 확인',
-      '폰트 로드 후 (1.4s 시점) 동일 버튼 위치 재확인',
-      '두 시점 사이 14px 수직 이동 발생',
-    ],
-    expected: 'CLS 점수 < 0.1 (Good 등급 유지)',
-    actual: 'CLS 0.31 (Poor 등급)\n로그인 버튼 14px 수직 이동',
-    fixes: [
-      'font-display: optional 또는 폰트 사전 로드 (preload) 적용',
-      '폰트 로드 전 size-adjust로 메트릭 통일',
-      '주요 컴포넌트에 명시적 width/height 지정으로 reserved space 확보',
-      '히어로 영역 이미지/광고 슬롯 크기 사전 예약',
-    ],
-  },
-  {
-    code: 'WRN-A11Y',
-    severity: 'med',
-    page: '다수',
-    title: '주요 버튼 12개에 aria-label 부재',
-    desc:
-      '아이콘만 있는 12개 버튼(검색, 메뉴, 닫기, 공유 등)에 텍스트 라벨이나 aria-label이 없어 스크린 리더 사용자가 기능을 인지할 수 없습니다. WCAG 2.1 AA 기준 위반.',
-    tags: ['ACCESSIBILITY', 'WCAG 2.1', 'AA'],
-    location:
-      '/, /search, /product, /cart 페이지의 헤더 영역\n검출된 selectors: button.icon-btn, button.fab, ...',
-    steps: [
-      '페이지 진입 후 NVDA 또는 VoiceOver 활성화',
-      'Tab 키로 헤더 영역 순회',
-      '아이콘 버튼 다다를 시 "버튼"이라고만 읽힘 (기능 설명 없음)',
-    ],
-    expected: '"검색 버튼", "메뉴 열기" 등 기능을 설명하는 음성 안내',
-    actual: '"버튼" 또는 빈 음성 안내\n12개 버튼이 동일하게 식별됨',
-    fixes: [
-      '각 아이콘 버튼에 aria-label="기능 설명" 속성 추가',
-      '시각적으로 숨긴 텍스트 (sr-only 클래스) 활용 검토',
-      'lighthouse-ci에 a11y 검사 추가하여 회귀 방지',
-      '디자인 시스템 컴포넌트에서 의무 prop으로 강제',
-    ],
-  },
-  {
-    code: 'WRN-IMG',
-    severity: 'med',
-    page: '/, /product/*',
-    title: '최적화되지 않은 이미지 파일 4개 (1.2MB+)',
-    desc:
-      '히어로 배너와 상품 썸네일 이미지 4개가 압축되지 않은 상태로 제공되어, 모바일 LCP(Largest Contentful Paint)가 1.4초 지연됩니다. 4G 환경에서 첫 화면 로드가 느려집니다.',
-    tags: ['PERFORMANCE', 'LCP', 'MOBILE'],
-    location:
-      '/static/img/hero-banner.jpg (1.4MB)\n/static/img/promo-1.jpg (980KB)\n/static/img/promo-2.jpg (1.1MB)\n/static/img/feature.jpg (1.2MB)',
-    steps: [
-      '모바일 4G 시뮬레이션으로 / 진입',
-      'Lighthouse Performance 측정',
-      'LCP 메트릭 확인 → 4.2초 (목표 < 2.5s)',
-      'Network 탭에서 큰 이미지 파일 식별',
-    ],
-    expected: 'LCP < 2.5s, 이미지 각 200KB 이하',
-    actual: 'LCP 4.2s, 평균 이미지 1.2MB\n모바일 데이터 사용량 증가',
-    fixes: [
-      '이미지를 WebP/AVIF 포맷으로 변환',
-      'srcset과 sizes로 디바이스별 적절한 해상도 제공',
-      'Cloudflare Images 또는 imgix CDN 도입',
-      '히어로 배너만 preload, 나머지는 lazy load',
-    ],
-  },
-  {
-    code: 'WRN-CONSOLE',
-    severity: 'med',
-    page: '/search',
-    title: '콘솔 에러 누적 · React key prop 경고',
-    desc:
-      '검색 결과 페이지에서 동일한 React key prop 경고가 47회 발생합니다. 검색어 변경 시마다 결과 리스트 컴포넌트가 비효율적으로 재렌더링되고 있을 가능성이 높습니다.',
-    tags: ['REACT', 'WARNING', 'CONSOLE'],
-    location:
-      'src/pages/Search/ResultList.jsx:42\nkey={index} 사용 → key={item.id}로 변경 필요',
-    steps: [
-      '/search 진입 후 검색어 입력',
-      '브라우저 콘솔 열기 (F12)',
-      '검색어를 3-4번 변경',
-      '"Each child in a list should have a unique key" 경고 47회 누적',
-    ],
-    expected: '콘솔에 경고 0건',
-    actual: 'Warning: Each child in a list should have a unique "key" prop. (×47)',
-    fixes: [
-      'key={index} 대신 안정적인 고유 ID 사용 (item.id)',
-      'ESLint 규칙 react/jsx-key 활성화',
-      'Pre-commit hook으로 콘솔 경고 검사',
-    ],
-  },
-  {
-    code: 'NFO-PERF',
-    severity: 'low',
-    page: '*',
-    title: 'JS 번들 코드 스플릿 기회 식별',
-    desc:
-      '메인 JS 번들 크기가 842KB(gzip 후 268KB)로, 라우트별 분할이 가능합니다. 첫 로드 시 사용하지 않는 코드 약 35%가 다운로드되고 있습니다.',
-    tags: ['BUNDLE', 'OPTIMIZATION', 'INFO'],
-    location: 'webpack.config.js / vite.config.ts\nentry: { main: "./src/index.tsx" } (단일 청크)',
-    steps: [
-      'webpack-bundle-analyzer 실행',
-      '메인 청크 사이즈 842KB 확인',
-      '라우트별 코드 사용량 분석',
-      '/admin, /report, /settings 코드가 모든 사용자에 다운로드되는 것 확인',
-    ],
-    expected: '메인 번들 < 300KB, 나머지는 라우트별 lazy 로드',
-    actual: '단일 번들 842KB, 모든 사용자 동일 다운로드',
-    fixes: [
-      'React.lazy() 또는 동적 import()로 라우트별 분할',
-      '관리자 페이지를 별도 청크로 분리',
-      '큰 라이브러리 (chart.js, mapbox 등) lazy load',
-      '캐싱 효율을 위한 vendor 청크 분리',
-    ],
-  },
-]
 
 // ============ Three.js helpers ============
 type RNode = ReportNode & { children: RNode[] }
@@ -461,13 +269,14 @@ function buildReportTree(detail: QaReportDetail | null, pages: QaPage[]): Report
 export default function QAResultPage() {
   const { jobId } = useParams()
   const reportId = jobId ?? null
-  const navigate = useNavigate()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null)
   const [selectedNode, setSelectedNode] = useState<ReportNode | null>(null)
   const [selectedScenarioId, setSelectedScenarioId] = useState<number | null>(null)
   const [detail, setDetail] = useState<QaReportDetail | null>(null)
   const [pages, setPages] = useState<QaPage[]>([])
+  const [scenariosByPage, setScenariosByPage] = useState<Record<number, QaScenario[]>>({})
+  const [activeScenario, setActiveScenario] = useState<{ pageId: number; scenario: QaScenario } | null>(null)
+  const [expandedPages, setExpandedPages] = useState<Set<number>>(() => new Set())
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState<string | null>(null)
 
@@ -481,10 +290,42 @@ export default function QAResultPage() {
     setLoading(true)
     setFetchError(null)
     Promise.all([qaApi.getReport(reportId), qaApi.getReportPages(reportId)])
-      .then(([d, p]) => {
+      .then(async ([d, p]) => {
         if (cancelled) return
         setDetail(d)
-        setPages(p.pages ?? [])
+        const pageList = p.pages ?? []
+        setPages(pageList)
+        // Fetch scenarios for each page in parallel
+        const results = await Promise.allSettled(
+          pageList.map((page) => qaApi.getPageScenarios(page.pageId)),
+        )
+        if (cancelled) return
+        const byPage: Record<number, QaScenario[]> = {}
+        results.forEach((res, i) => {
+          if (res.status === 'fulfilled') {
+            byPage[pageList[i].pageId] = res.value.scenarios ?? []
+          } else {
+            byPage[pageList[i].pageId] = []
+          }
+        })
+        setScenariosByPage(byPage)
+        // Expand first page by default + auto-pick first failing scenario
+        if (pageList.length > 0) {
+          setExpandedPages(new Set([pageList[0].pageId]))
+          for (const page of pageList) {
+            const scenarios = byPage[page.pageId] ?? []
+            const firstFail = scenarios.find((s) => s.scenarioStatus === 'FAILED')
+            if (firstFail) {
+              setActiveScenario({ pageId: page.pageId, scenario: firstFail })
+              setExpandedPages((prev) => new Set([...prev, page.pageId]))
+              return
+            }
+          }
+          const firstScenario = byPage[pageList[0].pageId]?.[0]
+          if (firstScenario) {
+            setActiveScenario({ pageId: pageList[0].pageId, scenario: firstScenario })
+          }
+        }
       })
       .catch((e: unknown) => {
         if (cancelled) return
@@ -499,23 +340,6 @@ export default function QAResultPage() {
   }, [reportId])
 
   const reportTree = useMemo(() => buildReportTree(detail, pages), [detail, pages])
-
-  const errorCount = useMemo(() => reportTree.filter((n) => n.isError).length, [reportTree])
-  const maxDepth = useMemo(() => {
-    if (reportTree.length === 0) return 0
-    const byId = new Map(reportTree.map((n) => [n.id, n]))
-    let m = 0
-    reportTree.forEach((n) => {
-      let d = 0
-      let cur: ReportNode | null = n
-      while (cur && cur.parent != null) {
-        d++
-        cur = byId.get(cur.parent) ?? null
-      }
-      if (d > m) m = d
-    })
-    return m
-  }, [reportTree])
 
   // ============ Three.js scene setup ============
   useEffect(() => {
@@ -927,9 +751,6 @@ export default function QAResultPage() {
   const scenarioCount = detail?.scenarioCount ?? 0
   const coveragePct =
     scenarioCount > 0 ? Math.round((successCount / scenarioCount) * 100) : 0
-  const score = scenarioCount > 0 ? Math.round((successCount / scenarioCount) * 100) : 0
-  const ringCircum = 276.5
-  const ringOffset = ringCircum * (1 - score / 100)
 
   return (
     <div className="page-container max-w-[1620px] !pt-4 !pb-8">
@@ -946,167 +767,27 @@ export default function QAResultPage() {
           <p className="text-sm font-medium text-ink-mute">{fetchError}</p>
         </Card>
       ) : (
-      <div className="rep-wrap">
-        {/* Summary card */}
-        <Card padding="none" className="rep-summary">
-          <div className="rep-summary-info">
-            <div className="rep-head-title">
-              {summaryHost || '—'} · 자율 QA 결과
-            </div>
-            <div className="rep-head-meta">
-              {detail ? formatCreatedAt(detail.createdAt) : ''} · DURATION{' '}
-              {detail ? formatDuration(detail.totalDuration) : '--:--'} · {reportTree.length} NODES ·
-              DEPTH {maxDepth}
-            </div>
-            {detail?.summary && (
-              <div className="rep-head-meta" style={{ marginTop: 4 }}>
-                {detail.summary}
-              </div>
-            )}
-          </div>
-
-          <div className="rep-summary-stats">
-            <div className="rep-stat-mini ok">
-              <div className="k">성공</div>
-              <div className="v">{successCount}</div>
-            </div>
-            <div className="rep-stat-mini warn">
-              <div className="k">전체</div>
-              <div className="v">{scenarioCount}</div>
-            </div>
-            <div className="rep-stat-mini err">
-              <div className="k">실패</div>
-              <div className="v">{failedCount}</div>
-            </div>
-            <div className="rep-stat-mini">
-              <div className="k">커버리지</div>
-              <div className="v">
-                {coveragePct}
-                <span className="unit">%</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="rep-summary-score">
-            <div className="score-ring">
-              <svg viewBox="0 0 100 100">
-                <circle className="ring-bg" cx="50" cy="50" r="44" />
-                <circle
-                  className="ring-fg"
-                  cx="50"
-                  cy="50"
-                  r="44"
-                  strokeDasharray={String(ringCircum)}
-                  strokeDashoffset={String(ringOffset)}
-                />
-              </svg>
-              <div className="score-center">
-                <div className="score-num">{score}</div>
-                <div className="score-lbl">품질</div>
-              </div>
-            </div>
-            <Button type="button" className="rep-pdf-btn">
-              PDF 내보내기
-            </Button>
-          </div>
-        </Card>
-
-        {/* Split layout */}
-        <div className="rep-split">
-          {/* Left: 3D graph */}
-          <div className="rep-graph">
-            <canvas ref={canvasRef} className="rep-canvas" />
-            <div className="rep-graph-overlay">
-              <div className="rep-graph-title">탐색 맵 · {reportTree.length}개 노드</div>
-              <div className="rep-graph-hud">
-                <div className="item">
-                  <b>{maxDepth}</b>
-                  <span className="lbl">깊이</span>
-                </div>
-                <div className="item">
-                  <b>{reportTree.length}</b>
-                  <span className="lbl">노드</span>
-                </div>
-                <div className="item">
-                  <b className="err">{errorCount}</b>
-                  <span className="lbl">실패</span>
-                </div>
-              </div>
-              <div className="rep-graph-legend">
-                <div className="lg ok">
-                  <span className="lg-dot" />
-                  성공
-                </div>
-                <div className="lg warn">
-                  <span className="lg-dot" />
-                  경고
-                </div>
-                <div className="lg err">
-                  <span className="lg-dot" />
-                  실패
-                </div>
-              </div>
-              <div className="rep-graph-hint">드래그 회전 · 휠 확대/축소</div>
-              <div className="rep-zoom-ctrl">
-                <button type="button" className="rep-zoom-btn" data-rep-zoom="in" aria-label="확대">
-                  +
-                </button>
-                <button
-                  type="button"
-                  className="rep-zoom-btn"
-                  data-rep-zoom="reset"
-                  aria-label="초기화"
-                >
-                  ⊙
-                </button>
-                <button
-                  type="button"
-                  className="rep-zoom-btn"
-                  data-rep-zoom="out"
-                  aria-label="축소"
-                >
-                  −
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Right: issues list */}
-          <Card padding="none" className="rep-issues">
-            <div className="section-head">
-              <div className="section-title">발견된 이슈</div>
-              <div className="section-meta">심각도 순</div>
-            </div>
-            <div className="rep-issues-list">
-              {ISSUES.map((issue) => (
-                <button
-                  type="button"
-                  key={issue.code}
-                  className="issue-row"
-                  onClick={() => setSelectedIssue(issue)}
-                >
-                  <span className={`sev ${issue.severity}`} />
-                  <span className="issue-code">{issue.code}</span>
-                  <span className="issue-body">
-                    <span className="t">{issue.title}</span>
-                    <span className="d">{issue.desc.slice(0, 60).replace(/\n/g, ' ')}…</span>
-                  </span>
-                  <span className="issue-page">{issue.page}</span>
-                  <span className="issue-arrow">›</span>
-                </button>
-              ))}
-            </div>
-          </Card>
-        </div>
-      </div>
-      )}
-
-      {selectedIssue && (
-        <IssueDetailModal
-          issue={selectedIssue}
-          onClose={() => setSelectedIssue(null)}
-          onNavigateHome={() => navigate('/main')}
-        />
+      <ReportLayout
+        host={summaryHost}
+        detail={detail}
+        pages={pages}
+        scenariosByPage={scenariosByPage}
+        activeScenario={activeScenario}
+        expandedPages={expandedPages}
+        successCount={successCount}
+        failedCount={failedCount}
+        scenarioCount={scenarioCount}
+        coveragePct={coveragePct}
+        onTogglePage={(pid) =>
+          setExpandedPages((prev) => {
+            const next = new Set(prev)
+            if (next.has(pid)) next.delete(pid)
+            else next.add(pid)
+            return next
+          })
+        }
+        onSelectScenario={(pid, sc) => setActiveScenario({ pageId: pid, scenario: sc })}
+      />
       )}
 
       {selectedNode && (
@@ -1130,106 +811,491 @@ export default function QAResultPage() {
   )
 }
 
-interface IssueDetailModalProps {
-  issue: Issue
-  onClose: () => void
-  onNavigateHome: () => void
+interface ReportLayoutProps {
+  host: string
+  detail: QaReportDetail | null
+  pages: QaPage[]
+  scenariosByPage: Record<number, QaScenario[]>
+  activeScenario: { pageId: number; scenario: QaScenario } | null
+  expandedPages: Set<number>
+  successCount: number
+  failedCount: number
+  scenarioCount: number
+  coveragePct: number
+  onTogglePage: (pageId: number) => void
+  onSelectScenario: (pageId: number, sc: QaScenario) => void
 }
 
-function IssueDetailModal({ issue, onClose, onNavigateHome: _ }: IssueDetailModalProps) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+function ReportLayout({
+  host,
+  detail,
+  pages,
+  scenariosByPage,
+  activeScenario,
+  expandedPages,
+  successCount,
+  failedCount,
+  scenarioCount,
+  coveragePct,
+  onTogglePage,
+  onSelectScenario,
+}: ReportLayoutProps) {
+  // Donut math (pass / fail / remainder-as-warn)
+  const radius = 48
+  const circ = 2 * Math.PI * radius
+  const passLen = scenarioCount > 0 ? (successCount / scenarioCount) * circ : 0
+  const failLen = scenarioCount > 0 ? (failedCount / scenarioCount) * circ : 0
+  const warnLen = Math.max(0, circ - passLen - failLen)
+
+  const totalPages = pages.length
+  const formatTime = (iso: string) => {
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return ''
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  }
+  const statusOf = (sc: QaScenario): 'pass' | 'warn' | 'err' => {
+    if (sc.scenarioStatus === 'FAILED') return 'err'
+    if (sc.failedStepCount > 0) return 'warn'
+    return 'pass'
+  }
+  const pageStatus = (sList: QaScenario[]): 'pass' | 'warn' | 'err' => {
+    if (sList.some((s) => s.scenarioStatus === 'FAILED')) return 'err'
+    if (sList.some((s) => s.failedStepCount > 0)) return 'warn'
+    return 'pass'
+  }
+
+  const activePageId = activeScenario?.pageId ?? null
+  const activeId = activeScenario?.scenario.scenarioId ?? null
+  const activeSc = activeScenario?.scenario ?? null
+  const activeStatus = activeSc ? statusOf(activeSc) : null
+
+  const detailUrl = (() => {
+    if (!activeScenario) return host
+    const page = pages.find((p) => p.pageId === activeScenario.pageId)
+    return page?.pageUrl || host
+  })()
 
   return (
-    <div
-      className="node-modal-bg"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
-      <div className="glass node-modal issue-modal" role="dialog" aria-modal>
-        <div className="node-modal-head">
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="im-code-line">
-              <span className={`im-sev ${issue.severity}`} />
-              <span className="im-code">{issue.code}</span>
-              <span className="im-page">{issue.page}</span>
-            </div>
-            <div className="node-modal-title" style={{ marginTop: 6 }}>
-              {issue.title}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="node-modal-close"
-            onClick={onClose}
-            aria-label="닫기"
-          >
-            ×
-          </button>
-        </div>
-
-        <div className="rep-tags">
-          {issue.tags.map((t) => (
-            <span key={t} className="rep-tag">
-              {t}
-            </span>
-          ))}
-        </div>
-
-        <div className="im-section">
-          <div className="im-section-title">상세 설명</div>
-          <div className="im-desc">{issue.desc}</div>
-        </div>
-
-        <div className="im-grid">
-          <div className="im-panel">
-            <div className="im-panel-title">발생 위치</div>
-            <div className="im-stack">{issue.location}</div>
-          </div>
-          <div className="im-panel">
-            <div className="im-panel-title">재현 단계</div>
-            <div className="im-steps">
-              {issue.steps.map((s, i) => (
-                <div key={i} className="im-step">
-                  <span className="num">{i + 1}.</span>
-                  <span>{s}</span>
+    <div className="rep-wrap">
+      <div className="rep-split">
+        <div className="rep-left">
+          {/* Overview card: title + metrics + donut */}
+          <div className="glass rep-overview">
+            <div className="rep-overview-body">
+              <div className="rep-overview-left">
+                <div className="rep-overview-info">
+                  <div className="rep-overview-title-row">
+                    <div className="rep-overview-title">
+                      {host || '—'} · 자율 QA 결과
+                    </div>
+                    <Button type="button" className="rep-pdf-btn-inline">
+                      PDF 내보내기
+                    </Button>
+                  </div>
+                  <div className="rep-overview-meta">
+                    {detail ? formatCreatedAt(detail.createdAt) : ''} · DURATION{' '}
+                    {detail ? formatDuration(detail.totalDuration) : '--:--'}
+                  </div>
                 </div>
-              ))}
+
+                <div className="rep-metric-grid">
+                  <div className="rep-metric">
+                    <div className="k">총 시나리오</div>
+                    <div className="v">{scenarioCount}</div>
+                  </div>
+                  <div className="rep-metric">
+                    <div className="k">소요 시간</div>
+                    <div className="v">
+                      {detail ? formatDuration(detail.totalDuration) : '--:--'}
+                    </div>
+                  </div>
+                  <div className="rep-metric">
+                    <div className="k">성공</div>
+                    <div className="v ok">{successCount}</div>
+                  </div>
+                  <div className="rep-metric">
+                    <div className="k">실패</div>
+                    <div className="v err">{failedCount}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rep-overview-right">
+                <div className="rep-donut-wrap">
+                  <svg className="rep-donut" viewBox="0 0 120 120">
+                    <circle className="rep-donut-track" cx="60" cy="60" r={radius} />
+                    <circle
+                      className="rep-donut-seg pass"
+                      cx="60"
+                      cy="60"
+                      r={radius}
+                      strokeDasharray={`${passLen} ${circ}`}
+                      strokeDashoffset="0"
+                    />
+                    <circle
+                      className="rep-donut-seg warn"
+                      cx="60"
+                      cy="60"
+                      r={radius}
+                      strokeDasharray={`${warnLen} ${circ}`}
+                      strokeDashoffset={`${-passLen}`}
+                    />
+                    <circle
+                      className="rep-donut-seg fail"
+                      cx="60"
+                      cy="60"
+                      r={radius}
+                      strokeDasharray={`${failLen} ${circ}`}
+                      strokeDashoffset={`${-(passLen + warnLen)}`}
+                    />
+                  </svg>
+                  <div className="rep-donut-center">
+                    <div className="rep-donut-value">{coveragePct}</div>
+                    <div className="rep-donut-label">품질 점수</div>
+                  </div>
+                </div>
+
+                <div className="rep-donut-legend">
+                  <div className="dl">
+                    <span className="d-dot ok" />
+                    성공{' '}
+                    <b>
+                      {scenarioCount > 0
+                        ? Math.round((successCount / scenarioCount) * 100)
+                        : 0}
+                      %
+                    </b>
+                  </div>
+                  <div className="dl">
+                    <span className="d-dot warn" />
+                    경고{' '}
+                    <b>
+                      {scenarioCount > 0
+                        ? Math.max(
+                            0,
+                            100 -
+                              Math.round((successCount / scenarioCount) * 100) -
+                              Math.round((failedCount / scenarioCount) * 100),
+                          )
+                        : 0}
+                      %
+                    </b>
+                  </div>
+                  <div className="dl">
+                    <span className="d-dot err" />
+                    실패{' '}
+                    <b>
+                      {scenarioCount > 0
+                        ? Math.round((failedCount / scenarioCount) * 100)
+                        : 0}
+                      %
+                    </b>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Scenario results — grouped by page */}
+          <div className="glass rep-table-card">
+            <div className="section-head">
+              <div className="section-title">시나리오 결과</div>
+              <div className="section-meta">
+                {scenarioCount}개 시나리오 · {totalPages}개 페이지
+              </div>
+            </div>
+
+            <div className="rep-table-wrap">
+              <div className="rep-page-list">
+                {pages.map((page) => {
+                  const list = scenariosByPage[page.pageId] ?? []
+                  const okN = list.filter((s) => statusOf(s) === 'pass').length
+                  const warnN = list.filter((s) => statusOf(s) === 'warn').length
+                  const errN = list.filter((s) => statusOf(s) === 'err').length
+                  const status = pageStatus(list)
+                  const expanded = expandedPages.has(page.pageId)
+                  return (
+                    <div
+                      key={page.pageId}
+                      className={['rep-page-group', expanded ? 'expanded' : '']
+                        .filter(Boolean)
+                        .join(' ')}
+                    >
+                      <button
+                        type="button"
+                        className="rep-page-head"
+                        onClick={() => onTogglePage(page.pageId)}
+                      >
+                        <div className={`rep-page-status ${status}`} />
+                        <div className="rep-page-info">
+                          <div className="rep-page-name">
+                            {urlPath(page.pageUrl)}
+                          </div>
+                          <div className="rep-page-url">{page.pageUrl}</div>
+                        </div>
+                        <div className="rep-page-summary">
+                          {okN > 0 && (
+                            <span className="rep-page-stat ok">✓ {okN}</span>
+                          )}
+                          {warnN > 0 && (
+                            <span className="rep-page-stat warn">⚠ {warnN}</span>
+                          )}
+                          {errN > 0 && (
+                            <span className="rep-page-stat err">✗ {errN}</span>
+                          )}
+                        </div>
+                        <div className="rep-page-chev" aria-hidden>
+                          ⌄
+                        </div>
+                      </button>
+                      <div className="rep-step-wrap">
+                        <div className="rep-step-list">
+                          {list.length === 0 ? (
+                            <div
+                              className="rep-step-row"
+                              style={{
+                                opacity: 0.6,
+                                fontSize: 12,
+                                color: 'rgba(200, 220, 245, 0.6)',
+                                cursor: 'default',
+                              }}
+                            >
+                              시나리오 없음
+                            </div>
+                          ) : (
+                            list.map((sc, i) => {
+                              const st = statusOf(sc)
+                              const rowCls =
+                                st === 'pass'
+                                  ? 'row-success'
+                                  : st === 'warn'
+                                    ? 'row-warn'
+                                    : 'row-fail'
+                              const isActive =
+                                activePageId === page.pageId &&
+                                activeId === sc.scenarioId
+                              return (
+                                <div
+                                  key={sc.scenarioId}
+                                  className={[
+                                    'rep-step-row',
+                                    rowCls,
+                                    isActive ? 'active' : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' ')}
+                                  onClick={() => onSelectScenario(page.pageId, sc)}
+                                  role="button"
+                                  tabIndex={0}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault()
+                                      onSelectScenario(page.pageId, sc)
+                                    }
+                                  }}
+                                >
+                                  <div className={`rep-step-status ${st}`} />
+                                  <div className="rep-step-num">{pad2(i + 1)}</div>
+                                  <div className="rep-step-info">
+                                    <div className="rep-step-action">
+                                      {sc.scenarioName}
+                                    </div>
+                                    <div className="rep-step-time">
+                                      {formatTime(sc.startedAt)}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={[
+                                      'status-pill',
+                                      st === 'pass' ? 'ok' : st,
+                                    ].join(' ')}
+                                  >
+                                    {st === 'pass'
+                                      ? '성공'
+                                      : st === 'warn'
+                                        ? '경고'
+                                        : '실패'}
+                                  </span>
+                                </div>
+                              )
+                            })
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           </div>
         </div>
 
-        <div className="im-grid">
-          <div className="im-panel">
-            <div className="im-panel-title">기대 동작</div>
-            <div className="im-expected">{issue.expected}</div>
-          </div>
-          <div className="im-panel">
-            <div className="im-panel-title">실제 동작</div>
-            <div className="im-actual">{issue.actual}</div>
-          </div>
-        </div>
-
-        <div className="im-section">
-          <div className="im-section-title">권장 조치</div>
-          <div className="im-fixes">
-            {issue.fixes.map((f, i) => (
-              <div key={i} className="im-fix">
-                {f}
+        {/* RIGHT: error / detail card */}
+        <div className="rep-right">
+          <div className="glass rep-detail-card">
+            <div className="section-head">
+              <div className="section-title">시나리오 상세</div>
+              <div className="section-meta">
+                {activeSc
+                  ? `시나리오 #${pad2(activeSc.scenarioId)}`
+                  : '항목을 선택하세요'}
               </div>
-            ))}
+            </div>
+
+            {/* Mock browser screenshot */}
+            <div className="rep-screenshot">
+              <div className="rep-ss-bar">
+                <div className="rep-ss-dot r" />
+                <div className="rep-ss-dot y" />
+                <div className="rep-ss-dot g" />
+                <div className="rep-ss-url">{detailUrl}</div>
+              </div>
+              <div className="rep-ss-body">
+                {activeStatus === 'err' ? (
+                  <div className="rep-ss-error-banner">
+                    <div className="rep-ss-err-icon">⚠</div>
+                    <div className="rep-ss-err-text">
+                      <div className="rep-ss-err-title">시나리오 실행 실패</div>
+                      <div className="rep-ss-err-msg">
+                        {activeSc?.scenarioSummary || '실패한 단계를 확인하세요'}
+                      </div>
+                    </div>
+                  </div>
+                ) : activeStatus === 'warn' ? (
+                  <div
+                    className="rep-ss-error-banner"
+                    style={{
+                      background: 'rgba(251,191,36,0.1)',
+                      boxShadow: 'inset 0 0 0 1.5px rgba(251,191,36,0.4)',
+                    }}
+                  >
+                    <div
+                      className="rep-ss-err-icon"
+                      style={{
+                        background: 'rgba(251,191,36,0.2)',
+                        color: '#fcd34d',
+                      }}
+                    >
+                      ⚠
+                    </div>
+                    <div className="rep-ss-err-text">
+                      <div className="rep-ss-err-title">일부 단계 경고</div>
+                      <div className="rep-ss-err-msg">
+                        {activeSc?.scenarioSummary || '실행은 완료되었지만 경고가 있습니다'}
+                      </div>
+                    </div>
+                  </div>
+                ) : activeStatus === 'pass' ? (
+                  <div className="rep-ss-ok-banner" style={{ display: 'flex' }}>
+                    <div className="rep-ss-ok-icon">✓</div>
+                    <div className="rep-ss-err-text">
+                      <div className="rep-ss-err-title">시나리오 성공</div>
+                      <div className="rep-ss-err-msg">
+                        {activeSc?.scenarioSummary || '모든 단계가 정상 통과했습니다'}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: 13,
+                      color: 'rgba(200, 220, 245, 0.55)',
+                      textAlign: 'center',
+                      padding: '20px 0',
+                    }}
+                  >
+                    좌측 시나리오를 선택하면 상세가 표시됩니다
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {activeSc && (
+              <>
+                <div className="rep-section-label">
+                  {activeStatus === 'err'
+                    ? '실패 사유'
+                    : activeStatus === 'warn'
+                      ? '경고 사유'
+                      : '실행 요약'}
+                </div>
+                <div className="rep-err-list">
+                  <div
+                    className="rep-err-item"
+                    style={
+                      activeStatus === 'pass'
+                        ? {
+                            background: 'rgba(74,222,128,0.05)',
+                            boxShadow: 'inset 0 0 0 1px rgba(74,222,128,0.2)',
+                          }
+                        : activeStatus === 'warn'
+                          ? {
+                              background: 'rgba(251,191,36,0.05)',
+                              boxShadow: 'inset 0 0 0 1px rgba(251,191,36,0.2)',
+                            }
+                          : undefined
+                    }
+                  >
+                    <span
+                      className="rep-err-bullet"
+                      style={
+                        activeStatus === 'pass'
+                          ? { color: '#4ade80' }
+                          : activeStatus === 'warn'
+                            ? { color: '#fbbf24' }
+                            : undefined
+                      }
+                    >
+                      ●
+                    </span>
+                    <span>
+                      성공 단계 {activeSc.successStepCount}개 / 실패 단계{' '}
+                      {activeSc.failedStepCount}개
+                    </span>
+                  </div>
+                  {activeSc.scenarioSummary && (
+                    <div
+                      className="rep-err-item"
+                      style={
+                        activeStatus === 'pass'
+                          ? {
+                              background: 'rgba(74,222,128,0.05)',
+                              boxShadow: 'inset 0 0 0 1px rgba(74,222,128,0.2)',
+                            }
+                          : activeStatus === 'warn'
+                            ? {
+                                background: 'rgba(251,191,36,0.05)',
+                                boxShadow: 'inset 0 0 0 1px rgba(251,191,36,0.2)',
+                              }
+                            : undefined
+                      }
+                    >
+                      <span
+                        className="rep-err-bullet"
+                        style={
+                          activeStatus === 'pass'
+                            ? { color: '#4ade80' }
+                            : activeStatus === 'warn'
+                              ? { color: '#fbbf24' }
+                              : undefined
+                        }
+                      >
+                        ●
+                      </span>
+                      <span>{activeSc.scenarioSummary}</span>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
       </div>
     </div>
   )
 }
+
 
 interface NodeDetailModalProps {
   node: ReportNode

@@ -12,12 +12,15 @@ ROOT_VOLUME_GB="${ROOT_VOLUME_GB:-120}"
 MODEL_ROOT="${MODEL_ROOT:-/mnt/nvme/models}"
 HF_SECRET_ID="${HF_SECRET_ID:-autoqa/hf-token}"
 GEMMA_MODEL_ID="${GEMMA_MODEL_ID:-google/gemma-4-E4B-it}"
-QWEN_MODEL_ID="${QWEN_MODEL_ID:-Qwen/Qwen3-8B-FP8}"
+QWEN_FP8_MODEL_ID="${QWEN_FP8_MODEL_ID:-Qwen/Qwen3-8B-FP8}"
+QWEN_BF16_MODEL_ID="${QWEN_BF16_MODEL_ID:-Qwen/Qwen3-8B}"
+QWEN_MODEL_ID="${QWEN_MODEL_ID:-$QWEN_BF16_MODEL_ID}"
 AMI_NAME="${AMI_NAME:-${PROJECT}-ai-gpu-models-$(date +%Y%m%d%H%M%S)}"
 LORA_LOCAL_DIR="${LORA_LOCAL_DIR:-$ROOT_DIR/ai/gemma4-stage3-v1-adapter}"
 TERMINATE_BAKE_INSTANCE="${TERMINATE_BAKE_INSTANCE:-1}"
 MAX_WAIT_MINUTES="${MAX_WAIT_MINUTES:-180}"
 MODEL_PROFILE="${MODEL_PROFILE:-gemma}"
+MODEL_SET="${MODEL_SET:-all}"
 UPDATE_TFVARS="${UPDATE_TFVARS:-1}"
 TFVARS_FILE="${TFVARS_FILE:-$TF_DIR/terraform.tfvars}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -44,6 +47,14 @@ tf_output_raw() {
 tf_output_json_first() {
   terraform -chdir="$TF_DIR" output -json "$1" \
     | "${PYTHON_CMD[@]}" -c 'import json, sys; print(json.load(sys.stdin)[0])'
+}
+
+tfvars_string_value() {
+  local key="$1"
+  if [[ ! -f "$TFVARS_FILE" ]]; then
+    return 0
+  fi
+  sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$TFVARS_FILE" | tail -n 1
 }
 
 tf_state_ssm_insecure_value() {
@@ -112,7 +123,14 @@ if [[ -z "$ARTIFACTS_BUCKET" ]]; then
 fi
 
 LORA_S3_URI="${LORA_S3_URI:-s3://${ARTIFACTS_BUCKET}/models/lora/}"
-BASE_AMI_ID="${BASE_AMI_ID:-$(tf_output_raw ai_gpu_base_ami_id)}"
+CURRENT_MODEL_AMI_ID="$(tfvars_string_value ai_gpu_ami_id)"
+BASE_AMI_ID="${BASE_AMI_ID:-$CURRENT_MODEL_AMI_ID}"
+if [[ -n "$BASE_AMI_ID" && "$BASE_AMI_ID" != ami-* ]]; then
+  BASE_AMI_ID=""
+fi
+if [[ -z "$BASE_AMI_ID" ]]; then
+  BASE_AMI_ID="$(tf_output_raw ai_gpu_base_ami_id)"
+fi
 if [[ -z "$BASE_AMI_ID" ]]; then
   BASE_AMI_ID="$(tf_state_ssm_insecure_value)"
 fi
@@ -150,6 +168,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   AWS_PROFILE=$AWS_PROFILE
   AWS_REGION=$AWS_REGION
   MODEL_PROFILE=$MODEL_PROFILE
+  MODEL_SET=$MODEL_SET
   BASE_AMI_ID=$BASE_AMI_ID
   INSTANCE_TYPE=$INSTANCE_TYPE
   SUBNET_ID=$SUBNET_ID
@@ -157,6 +176,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
   INSTANCE_PROFILE_NAME=$INSTANCE_PROFILE_NAME
   ARTIFACTS_BUCKET=$ARTIFACTS_BUCKET
   LORA_S3_URI=$LORA_S3_URI
+  GEMMA_MODEL_ID=$GEMMA_MODEL_ID
+  QWEN_FP8_MODEL_ID=$QWEN_FP8_MODEL_ID
+  QWEN_BF16_MODEL_ID=$QWEN_BF16_MODEL_ID
   TFVARS_FILE=$TFVARS_FILE
 
 [bake] no AWS resources were created because DRY_RUN=1
@@ -188,6 +210,9 @@ MODEL_ROOT="$MODEL_ROOT"
 HF_SECRET_ID="$HF_SECRET_ID"
 GEMMA_MODEL_ID="$GEMMA_MODEL_ID"
 QWEN_MODEL_ID="$QWEN_MODEL_ID"
+QWEN_FP8_MODEL_ID="$QWEN_FP8_MODEL_ID"
+QWEN_BF16_MODEL_ID="$QWEN_BF16_MODEL_ID"
+MODEL_SET="$MODEL_SET"
 LORA_S3_URI="$LORA_S3_URI"
 
 TOKEN=\$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
@@ -224,32 +249,67 @@ HF_TOKEN=\$(aws secretsmanager get-secret-value \
   --query SecretString \
   --output text)
 
-export HF_TOKEN HF_HUB_ENABLE_HF_TRANSFER=1 MODEL_ROOT GEMMA_MODEL_ID QWEN_MODEL_ID
+export HF_TOKEN HF_HUB_ENABLE_HF_TRANSFER=1 MODEL_ROOT GEMMA_MODEL_ID QWEN_MODEL_ID QWEN_FP8_MODEL_ID QWEN_BF16_MODEL_ID MODEL_SET
 
-mkdir -p "\$MODEL_ROOT/gemma-base" "\$MODEL_ROOT/qwen3-8b-fp8" "\$MODEL_ROOT/lora" "\$MODEL_ROOT/no-lora"
+mkdir -p "\$MODEL_ROOT/gemma-base" "\$MODEL_ROOT/qwen3-8b-fp8" "\$MODEL_ROOT/qwen3-8b-bf16" "\$MODEL_ROOT/lora" "\$MODEL_ROOT/no-lora"
 
 tag_status running "downloading-huggingface-models"
 python3 - <<'PY'
 import os
 from huggingface_hub import snapshot_download
+from pathlib import Path
 
 root = os.environ["MODEL_ROOT"]
 token = os.environ["HF_TOKEN"]
-models = [
-    (os.environ["GEMMA_MODEL_ID"], f"{root}/gemma-base"),
-    (os.environ["QWEN_MODEL_ID"], f"{root}/qwen3-8b-fp8"),
+model_set = os.environ.get("MODEL_SET", "all")
+all_models = [
+  ("gemma", os.environ["GEMMA_MODEL_ID"], f"{root}/gemma-base"),
+  ("qwen-fp8", os.environ["QWEN_FP8_MODEL_ID"], f"{root}/qwen3-8b-fp8"),
+  ("qwen-bf16", os.environ["QWEN_BF16_MODEL_ID"], f"{root}/qwen3-8b-bf16"),
 ]
 
-for repo_id, local_dir in models:
-    print(f"[autoqa-model-bake] downloading {repo_id} -> {local_dir}", flush=True)
-    snapshot_download(
-        repo_id=repo_id,
-        local_dir=local_dir,
-        token=token,
-        resume_download=True,
-        local_dir_use_symlinks=False,
-    )
+if model_set == "all":
+  models = all_models
+else:
+  selected = {part.strip() for part in model_set.split(",") if part.strip()}
+  if "qwen" in selected:
+    selected.add("qwen-bf16")
+  models = [model for model in all_models if model[0] in selected]
+  if not models:
+    raise SystemExit(f"MODEL_SET={model_set!r} selected no known models")
+
+def model_ready(local_dir: str) -> bool:
+  path = Path(local_dir)
+  has_config = (path / "config.json").is_file()
+  has_weights = (
+    (path / "model.safetensors.index.json").is_file()
+    or any(path.glob("*.safetensors"))
+    or any(path.glob("*.bin"))
+  )
+  return has_config and has_weights
+
+for key, repo_id, local_dir in models:
+  if model_ready(local_dir):
+    print(f"[autoqa-model-bake] already present, skipping {repo_id} -> {local_dir}", flush=True)
+    continue
+  print(f"[autoqa-model-bake] downloading {repo_id} -> {local_dir}", flush=True)
+  snapshot_download(
+      repo_id=repo_id,
+      local_dir=local_dir,
+      token=token,
+      resume_download=True,
+      local_dir_use_symlinks=False,
+  )
 PY
+
+model_set_contains() {
+  local key="\$1"
+  case ",\$MODEL_SET," in
+    *,all,*|*,\$key,*) return 0 ;;
+    *,qwen,*) [[ "\$key" == "qwen-bf16" ]] && return 0 || return 1 ;;
+    *) return 1 ;;
+  esac
+}
 
 if aws s3 ls "\$LORA_S3_URI" --region "\$REGION" >/dev/null 2>&1; then
   tag_status running "syncing-lora"
@@ -258,8 +318,18 @@ else
   echo "[autoqa-model-bake] WARN: LoRA S3 URI not found or empty: \$LORA_S3_URI"
 fi
 
-test -f "\$MODEL_ROOT/gemma-base/config.json"
-test -f "\$MODEL_ROOT/qwen3-8b-fp8/config.json"
+verify_model_dir() {
+  local dir="\$1"
+  test -f "\$dir/config.json"
+  if [[ ! -f "\$dir/model.safetensors.index.json" ]] && ! compgen -G "\$dir/*.safetensors" >/dev/null && ! compgen -G "\$dir/*.bin" >/dev/null; then
+    echo "[autoqa-model-bake] ERROR: no model weight files found under \$dir" >&2
+    return 1
+  fi
+}
+
+model_set_contains gemma && verify_model_dir "\$MODEL_ROOT/gemma-base"
+model_set_contains qwen-fp8 && verify_model_dir "\$MODEL_ROOT/qwen3-8b-fp8"
+model_set_contains qwen-bf16 && verify_model_dir "\$MODEL_ROOT/qwen3-8b-bf16"
 
 chmod -R a+rX "\$MODEL_ROOT"
 du -sh "\$MODEL_ROOT"/* || true
@@ -333,7 +403,7 @@ echo "[bake] creating AMI: $AMI_NAME"
 AMI_ID="$(aws_cli ec2 create-image \
   --instance-id "$INSTANCE_ID" \
   --name "$AMI_NAME" \
-  --description "AutoQA AI GPU worker AMI with Gemma4, Qwen3-8B-FP8, and LoRA cache under $MODEL_ROOT" \
+  --description "AutoQA AI GPU worker AMI with model set $MODEL_SET under $MODEL_ROOT" \
   --query ImageId \
   --output text)"
 
@@ -342,7 +412,10 @@ aws_cli ec2 create-tags \
   --tags \
     "Key=Name,Value=$AMI_NAME" \
     "Key=Purpose,Value=autoqa-ai-model-cache" \
+    "Key=ModelSet,Value=$MODEL_SET" \
     "Key=GemmaModelId,Value=$GEMMA_MODEL_ID" \
+    "Key=QwenFp8ModelId,Value=$QWEN_FP8_MODEL_ID" \
+    "Key=QwenBf16ModelId,Value=$QWEN_BF16_MODEL_ID" \
     "Key=QwenModelId,Value=$QWEN_MODEL_ID"
 
 aws_cli ec2 wait image-available --image-ids "$AMI_ID"
@@ -370,8 +443,9 @@ if profile == "qwen":
     "ai_gpu_ami_id": f'"{ami_id}"',
     "ai_model_s3_uri": '""',
     "ai_base_model_id": f'"{qwen_model_id}"',
-    "ai_base_model_path": '"/models/qwen3-8b-fp8"',
+    "ai_base_model_path": '"/models/qwen3-8b-bf16"',
     "ai_lora_path": '"/models/no-lora"',
+    "ai_use_vllm_lora": 'false',
   }
 else:
   values = {
@@ -380,6 +454,7 @@ else:
     "ai_base_model_id": f'"{gemma_model_id}"',
     "ai_base_model_path": '"/models/gemma-base"',
     "ai_lora_path": '"/models/lora"',
+    "ai_use_vllm_lora": 'true',
   }
 
 lines = tfvars_path.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -423,13 +498,14 @@ ai_model_s3_uri    = ""
 ai_base_model_path = "/models/gemma-base"
 ai_lora_path       = "/models/lora"
 
-For Qwen3-8B-FP8 instead, use:
+For Qwen3-8B-BF16 instead, use:
 
 ai_gpu_ami_id      = "$AMI_ID"
 ai_model_s3_uri    = ""
 ai_base_model_id   = "$QWEN_MODEL_ID"
-ai_base_model_path = "/models/qwen3-8b-fp8"
+ai_base_model_path = "/models/qwen3-8b-bf16"
 ai_lora_path       = "/models/no-lora"
+ai_use_vllm_lora   = false
 
 Then run:
   cd infra/terraform/main

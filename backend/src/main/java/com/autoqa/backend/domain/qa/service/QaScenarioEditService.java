@@ -66,6 +66,33 @@ public class QaScenarioEditService {
         return toResponse(reportId, state, data);
     }
 
+    public int addReportScenario(String reportId, String scenarioName,
+                                 List<Map<String, Object>> steps) {
+        redisStateService.getOrThrow(reportId);
+        QaRedisScenarioData data = readScenarioData(reportId);
+
+        int nextIndex = data.getScenarios().stream()
+                .mapToInt(QaRedisScenarioData.ScenarioItem::getScenarioIndex)
+                .max()
+                .orElse(-1) + 1;
+
+        List<Map<String, Object>> safeSteps = steps != null ? steps : new ArrayList<>();
+
+        QaRedisScenarioData.ScenarioItem item = new QaRedisScenarioData.ScenarioItem();
+        item.setPageIndex(0);
+        item.setScenarioIndex(nextIndex);
+        item.setName(scenarioName);
+        item.setSteps(safeSteps);
+
+        data.getScenarios().add(item);
+        data.setScenarioCount(data.getScenarios().size());
+        writeScenarioData(reportId, data);
+
+        log.info("Report scenario added: reportId={}, scenarioIndex={}, stepCount={}",
+                reportId, nextIndex, safeSteps.size());
+        return nextIndex;
+    }
+
     public ScenarioPreviewResponse updateScenario(String reportId, int scenarioIndex,
                                                   ScenarioPreviewUpdateRequest req) {
         QaPipelineState state = redisStateService.getOrThrow(reportId);

@@ -36,7 +36,7 @@ public class GmsClient {
                         new ChatMessage("user", userPrompt)
                 ),
                 Map.of("type", "json_object"),
-                0.3
+                1.0
         );
 
         RestClient client = RestClient.builder()

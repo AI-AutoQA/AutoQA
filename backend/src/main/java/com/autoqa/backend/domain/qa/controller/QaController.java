@@ -17,6 +17,7 @@ import com.autoqa.backend.common.ApiResponse;
 import com.autoqa.backend.domain.qa.dto.request.AnalyzeRequest;
 import com.autoqa.backend.domain.qa.dto.request.ExecuteRequest;
 import com.autoqa.backend.domain.qa.dto.request.PageDiscoverRequest;
+import com.autoqa.backend.domain.qa.dto.request.ScenarioAddRequest;
 import com.autoqa.backend.domain.qa.dto.request.ScenarioCreateRequest;
 import com.autoqa.backend.domain.qa.dto.request.ScenarioPreviewCreateRequest;
 import com.autoqa.backend.domain.qa.dto.request.ScenarioPreviewUpdateRequest;
@@ -24,6 +25,7 @@ import com.autoqa.backend.domain.qa.dto.request.ScenarioUpdateRequest;
 import com.autoqa.backend.domain.qa.dto.response.AnalyzeResponse;
 import com.autoqa.backend.domain.qa.dto.response.ExecuteResponse;
 import com.autoqa.backend.domain.qa.dto.response.PageDiscoverResponse;
+import com.autoqa.backend.domain.qa.dto.response.ScenarioAddResponse;
 import com.autoqa.backend.domain.qa.dto.response.PageItem;
 import com.autoqa.backend.domain.qa.dto.response.ReportDetailResponse;
 import com.autoqa.backend.domain.qa.dto.response.ReportListResponse;
@@ -35,6 +37,7 @@ import com.autoqa.backend.domain.qa.service.QaExecuteService;
 import com.autoqa.backend.domain.qa.service.QaPageAnalysisService;
 import com.autoqa.backend.domain.qa.service.QaQueryService;
 import com.autoqa.backend.domain.qa.service.QaScenarioEditService;
+import com.autoqa.backend.domain.qa.service.QaScenarioPromptService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -56,6 +59,7 @@ public class QaController {
     private final QaExecuteService executeService;
     private final QaQueryService queryService;
     private final QaScenarioEditService scenarioEditService;
+    private final QaScenarioPromptService scenarioPromptService;
 
     // ─── 0. 파이프라인 시작 (자동 진행) ──────────────────────
 
@@ -189,6 +193,19 @@ public class QaController {
             @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId,
             @Valid @RequestBody ScenarioPreviewCreateRequest request) {
         return ResponseEntity.ok(ApiResponse.ok(scenarioEditService.addScenario(reportId, request)));
+    }
+
+    @Operation(summary = "GMS 시나리오 추가",
+            description = "userPrompt(자연어)를 GMS 에 전달해 시나리오 1건을 만든 뒤, "
+                    + "Redis qa:scenarios:{reportId} 에 append 한다. "
+                    + "응답은 새로 추가된 시나리오의 scenarioId 와 status.")
+    @PostMapping("/reports/{reportId}/scenarios/add")
+    public ResponseEntity<ApiResponse<ScenarioAddResponse>> addReportScenario(
+            @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId,
+            @Valid @RequestBody ScenarioAddRequest request) {
+        log.info("POST /api/qa/reports/{}/scenarios/add - promptLen={}",
+                reportId, request.getUserPrompt() == null ? 0 : request.getUserPrompt().length());
+        return ResponseEntity.ok(ApiResponse.ok(scenarioPromptService.addScenario(reportId, request)));
     }
 
     @Operation(summary = "시나리오 수정 (검토 단계)")

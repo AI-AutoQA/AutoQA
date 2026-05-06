@@ -69,3 +69,12 @@ email:
 cookie:
   delete-age: 0
   max-age: 1209600
+
+# GMS (SSAFY GMS — OpenAI 호환 chat completions 프록시)
+# 모든 값은 .env 에서 관리. 빈 default 는 .env 누락 시 부팅 실패 방지용이며,
+# 실제 호출 시점에 GmsClient 가 빈 값을 명시적으로 거부한다.
+gms:
+  api-key: ${GMS_KEY:}
+  base-url: ${GMS_BASE_URL:}
+  model: ${GMS_MODEL:}
+  timeout-ms: ${GMS_TIMEOUT_MS:30000}

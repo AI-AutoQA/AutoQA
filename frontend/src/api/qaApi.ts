@@ -95,6 +95,30 @@ export interface QaScenarioDetail extends QaScenario {
   pageId: number
 }
 
+export interface QaStartRequest {
+  page_url: string
+}
+
+export interface QaStartResponse {
+  report_id: string
+  page_url: string
+  status: string
+  created_at: string
+}
+
+export type QaTestBrowser = 'chromium' | 'firefox' | 'webkit'
+
+export interface QaExecuteRequest {
+  report_id: string
+  test_browser?: QaTestBrowser
+}
+
+export interface QaExecuteResponse {
+  status: string
+  report_id: string
+  test_browser: string
+}
+
 export type QaStepStatus = 'SUCCESS' | 'FAILED' | 'RUNNING' | 'SKIPPED' | string
 export type QaStepType = 'NAVIGATE' | 'INPUT' | 'CLICK' | 'WAIT' | 'ASSERT' | string
 
@@ -126,6 +150,16 @@ const qaClient = axios.create({
 attachAuthInterceptors(qaClient)
 
 export const qaApi = {
+  start: (body: QaStartRequest) =>
+    qaClient
+      .post<ApiResponse<QaStartResponse>>('/start', body)
+      .then((r) => r.data.data),
+
+  execute: (body: QaExecuteRequest) =>
+    qaClient
+      .post<ApiResponse<QaExecuteResponse>>('/execute', body)
+      .then((r) => r.data.data),
+
   getReports: () =>
     qaClient.get<ApiResponse<QaReport[]>>('/reports').then((r) => r.data.data),
 

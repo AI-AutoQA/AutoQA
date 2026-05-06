@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import * as THREE from 'three'
 import Badge from '@/components/common/Badge'
 import Button from '@/components/common/Button'
 import Card from '@/components/common/Card'
+import {
+  qaApi,
+  type QaPage,
+  type QaPageGraphEdge,
+  type QaPageGraphNode,
+  type QaReportDetail,
+} from '@/api/qaApi'
+import { connectQaSocket, REPORT_ID_KEY, type QaWsEvent } from '@/api/qaWs'
 
 const depthLegend = [
   { label: '루트', className: 'analysis-depth-root' },
@@ -20,27 +28,6 @@ interface PageType {
   url: string
   isError?: boolean
 }
-
-const PAGE_TYPES: PageType[] = [
-  { name: 'LANDING · 메인페이지', type: 'LANDING', status: '200', url: '/' },
-  { name: 'LOGIN · 로그인 페이지', type: 'AUTH', status: '200', url: '/login' },
-  { name: 'SEARCH · 검색 페이지', type: 'SEARCH', status: '200', url: '/search' },
-  { name: 'PRODUCT · 상품 상세', type: 'PRODUCT', status: '200', url: '/product/1024' },
-  { name: 'CART · 장바구니', type: 'CART', status: '200', url: '/cart' },
-  {
-    name: 'CHECKOUT · 결제 페이지',
-    type: 'PAYMENT',
-    status: '500',
-    url: '/checkout',
-    isError: true,
-  },
-  { name: 'PROFILE · 마이페이지', type: 'USER', status: '200', url: '/profile' },
-  { name: 'CATEGORY · 카테고리', type: 'LIST', status: '200', url: '/category/tech' },
-  { name: 'REVIEW · 리뷰 페이지', type: 'CONTENT', status: '200', url: '/reviews' },
-  { name: 'SUPPORT · 고객지원', type: 'SUPPORT', status: '200', url: '/support' },
-  { name: 'EVENT · 이벤트', type: 'PROMO', status: '200', url: '/event/summer' },
-  { name: 'POLICY · 약관', type: 'STATIC', status: '200', url: '/policy/terms' },
-]
 
 const DEPTH_COLORS = [
   { hex: 0xffffff, css: '#ffffff' },
@@ -79,9 +66,9 @@ interface InitialStep {
 }
 
 const INITIAL_STEPS: InitialStep[] = [
-  { label: '타겟 연결 검증', status: 'done', time: '00:02' },
-  { label: 'DOM 트리 스캔', status: 'done', time: '00:08' },
-  { label: '페이지 구조 분석', status: 'active', time: '...' },
+  { label: '타겟 연결 검증', status: 'pending', time: '—' },
+  { label: 'DOM 트리 스캔', status: 'pending', time: '—' },
+  { label: '페이지 구조 분석', status: 'pending', time: '—' },
   { label: '상호작용 요소 식별', status: 'pending', time: '—' },
   { label: '시나리오 합성', status: 'pending', time: '—' },
   { label: '검증 및 준비', status: 'pending', time: '—' },
@@ -93,12 +80,7 @@ interface LogLine {
   text: string
 }
 
-const INITIAL_LOGS: LogLine[] = [
-  { time: '00:00.12', tone: 'info', text: 'AUTOQA-SYNTH INIT · connecting to target' },
-  { time: '00:00.84', tone: 'ok', text: 'HTTP 200 · content-length 48,211' },
-  { time: '00:01.02', tone: 'normal', text: 'parsing DOM tree · 2,847 nodes' },
-  { time: '00:02.33', tone: 'normal', text: 'classifying page archetype → "portal"' },
-]
+const INITIAL_LOGS: LogLine[] = []
 
 function roundRect(
   ctx: CanvasRenderingContext2D,
@@ -223,20 +205,424 @@ interface SelectedNodeInfo {
   depth: number
 }
 
+interface AnalysisGraphNode extends PageType {
+  id: string
+  parent: string | null
+}
+
+interface AnalysisLocationState {
+  url?: string
+  reportId?: string
+}
+
+function derivePageType(pageUrl: string): string {
+  const path = (() => {
+    try {
+      return new URL(pageUrl).pathname.toLowerCase()
+    } catch {
+      return pageUrl.toLowerCase()
+    }
+  })()
+  if (path === '/' || path === '') return 'ROOT'
+  if (path.includes('login') || path.includes('auth')) return 'AUTH'
+  if (path.includes('search')) return 'SEARCH'
+  if (path.includes('product') || path.includes('item')) return 'PRODUCT'
+  if (path.includes('cart')) return 'CART'
+  if (path.includes('checkout') || path.includes('payment')) return 'PAYMENT'
+  if (path.includes('profile') || path.includes('mypage')) return 'USER'
+  return 'PAGE'
+}
+
+function buildAnalysisGraph(
+  detail: QaReportDetail | null,
+  pages: QaPage[],
+  fallbackUrl?: string,
+): AnalysisGraphNode[] {
+  const graph = detail?.pageGraph
+
+  if (graph?.nodes?.length) {
+    const parentByChild = new Map<string | number, string | number | null>()
+    graph.edges?.forEach((edge) => parentByChild.set(edge.to, edge.from))
+    const ids = new Set<string | number>(graph.nodes.map((node) => node.id))
+
+    return graph.nodes.map((node, index) => {
+      const matchedPage = pages.find(
+        (page) => page.pageId === node.pageId || page.pageUrl === node.url,
+      )
+      const rawParent = parentByChild.has(node.id) ? parentByChild.get(node.id)! : null
+      const validParent = rawParent != null && ids.has(rawParent) ? String(rawParent) : null
+      const url = node.url || matchedPage?.pageUrl || fallbackUrl || '/'
+      const status =
+        node.status ||
+        (matchedPage?.parseStatus === 'DONE'
+          ? '200'
+          : matchedPage?.parseStatus || 'UNKNOWN')
+
+      return {
+        id: String(node.id ?? matchedPage?.pageId ?? index),
+        parent: validParent,
+        name: node.title || url,
+        type: node.type || derivePageType(url),
+        status,
+        url,
+        isError: node.isError ?? matchedPage?.parseStatus === 'FAILED',
+      }
+    })
+  }
+
+  if (pages.length) {
+    const rootUrl = fallbackUrl || detail?.targetUrl || pages[0].pageUrl
+    const rootId = 'root'
+    return [
+      {
+        id: rootId,
+        parent: null,
+        name: rootUrl,
+        type: 'ROOT',
+        status: '200',
+        url: rootUrl,
+        isError: false,
+      },
+      ...pages.map((page) => ({
+        id: String(page.pageId),
+        parent: rootId,
+        name: page.pageUrl,
+        type: derivePageType(page.pageUrl),
+        status: page.parseStatus === 'DONE' ? '200' : page.parseStatus,
+        url: page.pageUrl,
+        isError: page.parseStatus === 'FAILED',
+      })),
+    ]
+  }
+
+  return []
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : null
+}
+
+function readString(record: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = record[key]
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  return undefined
+}
+
+function normalizeEventPages(value: unknown): QaPage[] {
+  if (!Array.isArray(value)) return []
+
+  return value.flatMap((item, index) => {
+    const record = asRecord(item)
+    if (!record) return []
+
+    const pageUrl = readString(record, ['pageUrl', 'page_url', 'url', 'representativeUrl'])
+    if (!pageUrl) return []
+
+    const rawPageId = record.pageId ?? record.page_id ?? record.pageIndex ?? record.index
+    const pageId = typeof rawPageId === 'number' ? rawPageId : index + 1
+    const parseStatus =
+      readString(record, ['parseStatus', 'parse_status', 'status']) ?? 'DONE'
+
+    return [
+      {
+        pageId,
+        pageUrl,
+        parseStatus,
+        screenshotUrl: readString(record, ['screenshotUrl', 'screenshot_url']) ?? null,
+        pageAnalysis: null,
+      },
+    ]
+  })
+}
+
+function normalizeEventGraphNodes(value: unknown): QaPageGraphNode[] {
+  if (!Array.isArray(value)) return []
+
+  return value.flatMap((item, index) => {
+    const record = asRecord(item)
+    if (!record) return []
+
+    const id = record.id ?? record.dedupKey ?? record.key ?? index
+    const url = readString(record, ['url', 'pageUrl', 'page_url', 'representativeUrl'])
+    const title = readString(record, ['title', 'label', 'displayPath', 'normalizedPath'])
+    const status = readString(record, ['status', 'parseStatus', 'parse_status'])
+
+    return [
+      {
+        id: String(id),
+        url,
+        title,
+        type: url ? derivePageType(url) : undefined,
+        status,
+      },
+    ]
+  })
+}
+
+function normalizeEventGraphEdges(value: unknown): QaPageGraphEdge[] {
+  if (!Array.isArray(value)) return []
+
+  return value.flatMap((item) => {
+    const record = asRecord(item)
+    if (!record) return []
+
+    const from = record.from ?? record.source ?? record.sourceId
+    const to = record.to ?? record.target ?? record.targetId
+    if (from == null || to == null) return []
+
+    return [{ from: String(from), to: String(to) }]
+  })
+}
+
+function buildAnalysisGraphFromEventData(
+  data: unknown,
+  fallbackUrl?: string,
+): AnalysisGraphNode[] {
+  const record = asRecord(data)
+  if (!record) return []
+
+  const graphRecord =
+    asRecord(record.pageGraph) ??
+    asRecord(record.graph) ??
+    (Array.isArray(record.nodes) ? record : null)
+
+  const pages = normalizeEventPages(record.pages)
+
+  if (!graphRecord || !Array.isArray(graphRecord.nodes)) {
+    return pages.length ? buildAnalysisGraph(null, pages, fallbackUrl) : []
+  }
+
+  const nodes = normalizeEventGraphNodes(graphRecord.nodes)
+  const edges = normalizeEventGraphEdges(graphRecord.edges)
+
+  return buildAnalysisGraph(
+    {
+      reportId: 0,
+      userId: 0,
+      targetUrl: fallbackUrl ?? '',
+      summary: '',
+      scenarioCount: 0,
+      successCount: 0,
+      failedCount: 0,
+      totalDuration: 0,
+      testBrowser: '',
+      resultJson: null,
+      pageGraph: {
+        nodes,
+        edges,
+      },
+      createdAt: '',
+    },
+    pages,
+    fallbackUrl,
+  )
+}
+
+function buildSingleUrlGraph(pageUrl?: string): AnalysisGraphNode[] {
+  if (!pageUrl) return []
+
+  let host = 'target'
+  try {
+    host = new URL(pageUrl).host || host
+  } catch {
+    host = pageUrl
+  }
+
+  return [
+    {
+      id: 'root',
+      parent: null,
+      name: host,
+      type: 'ROOT',
+      status: 'ANALYZED',
+      url: pageUrl,
+      isError: false,
+    },
+    {
+      id: `page:${pageUrl}`,
+      parent: 'root',
+      name: pageUrl,
+      type: derivePageType(pageUrl),
+      status: 'ANALYZED',
+      url: pageUrl,
+      isError: false,
+    },
+  ]
+}
+
 export default function AnalysisPage() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const state = (location.state ?? {}) as AnalysisLocationState
+  const reportId =
+    state.reportId ??
+    (typeof window !== 'undefined' ? localStorage.getItem(REPORT_ID_KEY) : null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   const [percent, setPercent] = useState(0)
-  const [maxDepth, setMaxDepth] = useState(1)
+  const [maxDepth, setMaxDepth] = useState(0)
   const [nodeCount, setNodeCount] = useState(0)
   const [steps, setSteps] = useState<InitialStep[]>(INITIAL_STEPS)
   const [logs, setLogs] = useState<LogLine[]>(INITIAL_LOGS)
-  const [eta, setEta] = useState('합성 중')
+  const [eta, setEta] = useState('대기 중')
   const [scenarioReady, setScenarioReady] = useState(false)
   const [selectedNode, setSelectedNode] = useState<SelectedNodeInfo | null>(null)
+  const [graphNodes, setGraphNodes] = useState<AnalysisGraphNode[]>([])
   const logScrollRef = useRef<HTMLDivElement | null>(null)
+  const graphLoadedRef = useRef(false)
+
+  // ============ WebSocket subscription driven by reportId ============
+  useEffect(() => {
+    if (!reportId) return
+    graphLoadedRef.current = false
+    setGraphNodes([])
+    const padNum = (n: number) => String(n).padStart(2, '0')
+    const startedAt = Date.now()
+    const stamp = () => {
+      const s = Math.floor((Date.now() - startedAt) / 1000)
+      return `${padNum(Math.floor(s / 60))}:${padNum(s % 60)}.00`
+    }
+
+    const pushLog = (tone: LogLine['tone'], text: string) => {
+      setLogs((prev) => [...prev, { time: stamp(), tone, text }])
+    }
+
+    const setStage = (stageIdx: number) => {
+      setSteps((prev) =>
+        prev.map((s, i) => ({
+          ...s,
+          status: i < stageIdx ? 'done' : i === stageIdx ? 'active' : 'pending',
+        })),
+      )
+    }
+
+    const loadAnalysisGraph = async (
+      reason: string,
+      options: { force?: boolean } = {},
+    ) => {
+      try {
+        if (!options.force) {
+          const reports = await qaApi.getReports()
+          const reportExists = reports.some((report) => report.report_id === reportId)
+          if (!reportExists) return false
+        }
+
+        const [detailResult, pagesResult] = await Promise.allSettled([
+          qaApi.getReport(reportId),
+          qaApi.getReportPages(reportId),
+        ])
+        const detail =
+          detailResult.status === 'fulfilled' ? detailResult.value : null
+        const pages =
+          pagesResult.status === 'fulfilled' ? pagesResult.value.pages : []
+        const nextGraph = buildAnalysisGraph(detail, pages, state.url)
+
+        if (!nextGraph.length) return false
+
+        graphLoadedRef.current = true
+        setGraphNodes(nextGraph)
+        setNodeCount(nextGraph.length)
+        pushLog('ok', `GRAPH ${reason} · ${nextGraph.length} pages mapped`)
+        return true
+      } catch (error) {
+        pushLog(
+          'warn',
+          `GRAPH load failed · ${error instanceof Error ? error.message : 'unknown error'}`,
+        )
+        return false
+      }
+    }
+
+    const applyGraph = (nextGraph: AnalysisGraphNode[], reason: string) => {
+      if (!nextGraph.length) return false
+      graphLoadedRef.current = true
+      setGraphNodes(nextGraph)
+      setNodeCount(nextGraph.length)
+      pushLog('ok', `GRAPH ${reason} · ${nextGraph.length} pages mapped`)
+      return true
+    }
+
+    const handlePageDiscover = (event: QaWsEvent) => {
+      pushLog('normal', `EVENT ${event.eventType}`)
+      switch (event.eventType) {
+        case 'PAGE_ANALYSIS_STARTED':
+          setEta('페이지 분석 중')
+          setStage(2)
+          pushLog('info', `▸ 페이지 분석 시작 · ${event.message ?? ''}`)
+          break
+        case 'PAGE_ANALYSIS_DONE':
+          setStage(3)
+          setPercent(50)
+          if (
+            !applyGraph(
+              buildAnalysisGraphFromEventData(event.data, state.url),
+              'PAGE_ANALYSIS_DONE payload',
+            )
+          ) {
+            applyGraph(buildSingleUrlGraph(state.url), 'PAGE_ANALYSIS_DONE url fallback')
+          }
+          void loadAnalysisGraph('PAGE_ANALYSIS_DONE', { force: true })
+          pushLog('ok', `✓ 페이지 분석 완료 · ${event.message ?? ''}`)
+          break
+        case 'PAGE_ANALYSIS_FAILED':
+          setEta('실패')
+          pushLog('warn', `⚠ 페이지 분석 실패 · ${event.message ?? ''}`)
+          break
+      }
+    }
+
+    const handleScenarioGenerate = (event: QaWsEvent) => {
+      pushLog('normal', `EVENT ${event.eventType}`)
+      switch (event.eventType) {
+        case 'SCENARIO_GENERATE_STARTED':
+          setEta('시나리오 생성 중')
+          setStage(4)
+          setPercent(70)
+          pushLog('info', `▸ 시나리오 생성 시작 · ${event.message ?? ''}`)
+          break
+        case 'SCENARIO_GENERATE_DONE':
+          setStage(6)
+          setPercent(100)
+          setEta('완료')
+          setScenarioReady(true)
+          pushLog('ok', `✓ 시나리오 생성 완료 · ${event.message ?? ''}`)
+          break
+        case 'SCENARIO_GENERATE_FAILED':
+          setEta('실패')
+          pushLog('warn', `⚠ 시나리오 생성 실패 · ${event.message ?? ''}`)
+          break
+      }
+    }
+
+    const client = connectQaSocket(reportId, {
+      onConnect: () => {
+        setStage(1)
+        setEta('분석 요청됨')
+        pushLog('info', `▸ WebSocket 연결됨 · report ${reportId.slice(0, 8)}…`)
+      },
+      onSubscribe: (destination) => {
+        pushLog('info', `SUBSCRIBE ${destination}`)
+      },
+      onPageDiscover: handlePageDiscover,
+      onScenarioGenerate: handleScenarioGenerate,
+      onError: (e) => {
+        pushLog('warn', `⚠ WebSocket 오류 · ${e instanceof Error ? e.message : '알 수 없음'}`)
+      },
+    })
+
+    void loadAnalysisGraph('initial')
+    const pollId = window.setInterval(() => {
+      if (!graphLoadedRef.current) void loadAnalysisGraph('poll')
+    }, 5000)
+
+    return () => {
+      window.clearInterval(pollId)
+      client.deactivate()
+    }
+  }, [reportId, state.url])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -244,7 +630,6 @@ export default function AnalysisPage() {
     if (!canvas || !container) return
 
     let disposed = false
-    const startTime = Date.now()
 
     // ---------- Three.js scene setup ----------
     const w = canvas.clientWidth || 800
@@ -439,125 +824,107 @@ export default function AnalysisPage() {
         parent.children.push(node)
       }
 
-      // Side effects: log + HUD updates
-      const elapsed = ((Date.now() - startTime) / 1000).toFixed(2).padStart(5, '0')
-      setLogs((prev) => [
-        ...prev,
-        {
-          time: `00:${elapsed}`,
-          tone: isErr ? 'warn' : isRoot ? 'info' : 'normal',
-          text: `${isErr ? '⚠ ' : '✓ '}analyzing ${data.url} · type=${data.type}`,
-        },
-      ])
+      // HUD updates (graph metrics only — progress / steps / logs come from WS)
       let m = 0
       nodes.forEach((nn) => {
         const d = getDepth(nn)
         if (d > m) m = d
       })
       setNodeCount(nodes.length)
-      setMaxDepth(Math.min(4, Math.max(m, 1)))
-      setPercent(Math.min(100, Math.round((nodes.length / PAGE_TYPES.length) * 100)))
+      setMaxDepth(Math.min(4, m))
 
       return node
     }
 
-    const spawnChild = () => {
-      if (nodes.length >= PAGE_TYPES.length) return
-      const candidates = nodes.filter((n) => n.children.length < 3)
-      candidates.sort((a, b) => {
-        const aScore = a.children.length * 2 + getDepth(a)
-        const bScore = b.children.length * 2 + getDepth(b)
-        return aScore - bScore
+    // Seed root node from the URL the user submitted on MainPage.
+    // Child nodes will be populated from REST after PAGE_ANALYSIS_DONE (next step).
+    const rootUrl = state.url ?? '—'
+    const rootData: PageType = {
+      name: rootUrl,
+      type: 'ROOT',
+      status: '—',
+      url: rootUrl,
+    }
+    const fallbackRoot = addNode(null, rootData, new THREE.Vector3(0, 0, 0))
+
+    if (graphNodes.length > 0) {
+      const byId = new Map(graphNodes.map((node) => [node.id, node]))
+      const childrenByParent = new Map<string | null, AnalysisGraphNode[]>()
+      graphNodes.forEach((node) => {
+        const parent = node.parent && byId.has(node.parent) ? node.parent : null
+        const list = childrenByParent.get(parent) ?? []
+        list.push(node)
+        childrenByParent.set(parent, list)
       })
-      const pickFrom = candidates.slice(0, Math.max(1, Math.ceil(candidates.length / 2)))
-      const parent = pickFrom[Math.floor(Math.random() * pickFrom.length)]
-      const data = PAGE_TYPES[nodes.length]
 
-      const isFromRoot = !parent.parent
-      const depth = getDepth(parent) + 1
-      const r = isFromRoot ? 105 : 55 + depth * 10
+      const rootFromGraph =
+        childrenByParent.get(null)?.find((node) => node.url === state.url) ??
+        childrenByParent.get(null)?.[0] ??
+        graphNodes[0]
 
-      let dirBias: THREE.Vector3 | null = null
-      if (parent.parent) {
-        dirBias = parent.group.position.clone().sub(parent.parent.group.position).normalize()
-      }
+      const recById = new Map<string, NodeRec>()
+      if (rootFromGraph) recById.set(rootFromGraph.id, fallbackRoot)
 
-      let bestPos: THREE.Vector3 | null = null
-      let bestMinDist = -Infinity
-      for (let attempt = 0; attempt < 12; attempt++) {
-        let dir: THREE.Vector3
-        if (dirBias) {
-          const baseAng = Math.atan2(dirBias.x, dirBias.z)
-          const ang = baseAng + (Math.random() - 0.5) * Math.PI * 0.7
-          const tilt = dirBias.y * 0.5 + (Math.random() - 0.5) * 0.9
-          dir = new THREE.Vector3(
-            Math.cos(tilt) * Math.sin(ang),
-            Math.sin(tilt),
-            Math.cos(tilt) * Math.cos(ang),
-          )
+      const placeChild = (
+        parent: NodeRec,
+        index: number,
+        siblingCount: number,
+      ) => {
+        const depth = getDepth(parent) + 1
+        const radius = parent.parent ? 74 + depth * 18 : 130
+        const spread = Math.PI * 1.45
+        const base =
+          siblingCount <= 1
+            ? 0
+            : (index / (siblingCount - 1) - 0.5) * spread
+        const tilt = ((index % 3) - 1) * 0.38
+
+        let angle = base
+        if (parent.parent) {
+          const bias = parent.group.position
+            .clone()
+            .sub(parent.parent.group.position)
+            .normalize()
+          angle += Math.atan2(bias.x, bias.z)
         } else {
-          const ang = Math.random() * Math.PI * 2
-          const tilt = (Math.random() - 0.5) * 1.4
-          dir = new THREE.Vector3(
-            Math.cos(tilt) * Math.sin(ang),
-            Math.sin(tilt),
-            Math.cos(tilt) * Math.cos(ang),
+          angle += index * Math.PI * (3 - Math.sqrt(5))
+        }
+
+        const dir = new THREE.Vector3(
+          Math.cos(tilt) * Math.sin(angle),
+          Math.sin(tilt),
+          Math.cos(tilt) * Math.cos(angle),
+        )
+        return parent.group.position.clone().add(dir.multiplyScalar(radius))
+      }
+
+      const queue: Array<{ parentId: string | null; parentRec: NodeRec }> = [
+        { parentId: rootFromGraph?.id ?? null, parentRec: fallbackRoot },
+      ]
+
+      while (queue.length) {
+        const current = queue.shift()!
+        const directChildren = childrenByParent.get(current.parentId) ?? []
+        const orphanRoots =
+          current.parentId === rootFromGraph?.id
+            ? (childrenByParent.get(null) ?? []).filter(
+                (node) => node.id !== rootFromGraph?.id,
+              )
+            : []
+        const children = [...directChildren, ...orphanRoots]
+
+        children.forEach((child, index) => {
+          if (recById.has(child.id)) return
+          const childRec = addNode(
+            current.parentRec,
+            child,
+            placeChild(current.parentRec, index, children.length),
           )
-        }
-        const candPos = parent.group.position.clone().add(dir.multiplyScalar(r))
-        let minDist = Infinity
-        nodes.forEach((nn) => {
-          const d = nn.group.position.distanceTo(candPos)
-          if (d < minDist) minDist = d
+          recById.set(child.id, childRec)
+          queue.push({ parentId: child.id, parentRec: childRec })
         })
-        if (minDist > bestMinDist) {
-          bestMinDist = minDist
-          bestPos = candPos
-        }
       }
-      if (bestPos) addNode(parent, data, bestPos)
     }
-
-    // Seed root
-    addNode(null, PAGE_TYPES[0], new THREE.Vector3(0, 0, 0))
-
-    // ---------- Step pipeline ----------
-    const updateStepsAt = (stageIdx: number) => {
-      setSteps((prev) =>
-        prev.map((s, i) => ({
-          ...s,
-          status: i < stageIdx ? 'done' : i === stageIdx ? 'active' : 'pending',
-        })),
-      )
-    }
-    updateStepsAt(2)
-
-    let spawnCount = 0
-    const spawnTimer = window.setInterval(() => {
-      if (nodes.length >= PAGE_TYPES.length) {
-        window.clearInterval(spawnTimer)
-        // mark all done, enable next button
-        setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' as const })))
-        setEta('완료')
-        setPercent(100)
-        setScenarioReady(true)
-        const elapsed = ((Date.now() - startTime) / 1000).toFixed(2).padStart(5, '0')
-        setLogs((prev) => [
-          ...prev,
-          {
-            time: `00:${elapsed}`,
-            tone: 'ok',
-            text: `✓ 분석 완료 · ${nodes.length}개 페이지 · 12개 시나리오 준비됨`,
-          },
-        ])
-        return
-      }
-      spawnChild()
-      spawnCount++
-      if (spawnCount === 3) updateStepsAt(3)
-      else if (spawnCount === 6) updateStepsAt(4)
-      else if (spawnCount === 9) updateStepsAt(5)
-    }, 1100)
 
     // ---------- Interaction handlers ----------
     let downAt = { x: 0, y: 0 }
@@ -716,7 +1083,6 @@ export default function AnalysisPage() {
     return () => {
       disposed = true
       cancelAnimationFrame(rafId)
-      window.clearInterval(spawnTimer)
       canvas.removeEventListener('mousedown', onMouseDown)
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
@@ -744,7 +1110,7 @@ export default function AnalysisPage() {
       })
       renderer.dispose()
     }
-  }, [])
+  }, [graphNodes, state.url])
 
   // Auto-scroll log to bottom on new entries
   useEffect(() => {
@@ -838,7 +1204,11 @@ export default function AnalysisPage() {
               type="button"
               fullWidth
               disabled={!scenarioReady}
-              onClick={() => navigate('/qa/scenario')}
+              onClick={() =>
+                navigate('/qa/scenario', {
+                  state: { reportId, url: state.url },
+                })
+              }
             >
               시나리오 보기 →
             </Button>
@@ -868,44 +1238,6 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
   }, [onClose])
 
   const { data, depth } = node
-  const isErr = !!data.isError
-  // Mock per-page details — these would come from analysis output in real flow
-  const components =
-    data.type === 'PAYMENT'
-      ? [
-          ['button.primary "주문하기"', '클릭됨'],
-          ['input[name=card]', '입력됨'],
-          ['input[name=cvc]', '입력됨'],
-          ['select.installment', '변경됨'],
-          ['checkbox.agree', '선택됨'],
-          ['button.apply-coupon', '오류'],
-        ]
-      : data.type === 'AUTH'
-        ? [
-            ['input[name=id]', '입력됨'],
-            ['input[name=password]', '입력됨'],
-            ['button.submit', '클릭됨'],
-          ]
-        : data.type === 'SEARCH'
-          ? [
-              ['input[name=query]', '포커스'],
-              ['button.search', '클릭됨'],
-              ['a.result-item', '추적됨'],
-            ]
-          : [
-              ['a.nav-link', '추적됨'],
-              ['button.cta', '클릭됨'],
-            ]
-
-  const errors = isErr
-    ? [
-        ['오류 · 500 INTERNAL', `POST /api${data.url}/session · x-request-id 8af..`],
-        [
-          '콘솔 · 미처리 오류',
-          "TypeError: Cannot read properties of undefined (reading 'amount')",
-        ],
-      ]
-    : []
 
   return (
     <div
@@ -917,7 +1249,7 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
       <div className="glass node-modal" role="dialog" aria-modal>
         <div className="node-modal-head">
           <div>
-            <div className="node-modal-url">https://www.naver.com{data.url}</div>
+            <div className="node-modal-url">{data.url}</div>
             <div className="node-modal-title">{data.name}</div>
           </div>
           <button
@@ -934,37 +1266,12 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
           <span className="node-tag type">페이지 · {data.type}</span>
           <span className="node-tag">상태 · {data.status}</span>
           <span className="node-tag">깊이 · {depth}</span>
-          <span className="node-tag">DURATION · 2.4s</span>
         </div>
 
         <div className="node-modal-grid">
           <div className="node-modal-panel">
-            <div className="node-mp-title">상호작용 요소 · {components.length}개</div>
-            <div className="node-comp-list">
-              {components.map(([sel, action]) => (
-                <div key={sel} className="node-comp">
-                  <span>{sel}</span>
-                  <b>{action}</b>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="node-modal-panel">
-            <div className="node-mp-title">
-              발견된 오류 · {errors.length}건
-            </div>
-            {errors.length > 0 ? (
-              <div className="node-err-list">
-                {errors.map(([code, msg]) => (
-                  <div key={code} className="node-err-item">
-                    <div className="node-err-code">{code}</div>
-                    <div className="node-err-msg">{msg}</div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="node-err-empty">발견된 오류가 없습니다</div>
-            )}
+            <div className="node-mp-title">페이지 상세</div>
+            <div className="node-err-empty">분석 완료 후 표시됩니다</div>
           </div>
         </div>
       </div>

@@ -1,5 +1,10 @@
 # AutoQA 추론 (브라우저 ↔ 로컬 프록시 ↔ Vertex 워커)
 
+> **모델:** `qwen3-stage-a-v1` (Qwen3-8B base + LoRA r=32 a=64 stage A merged)
+> - `outputs/qwen3-stage-a-v1/merged_model/` (16GB) 로 GCS 업로드 후 워커가 그대로 사용
+> - ChatML(`<|im_start|>...`) 포맷 + `enable_thinking=False` + 출력 `<think>...</think>` strip
+> - bf16 풀 로드 (≥20GB VRAM) / 4-bit NF4 fallback. vLLM 미사용 (HF Transformers 경로).
+
 ## 아키텍처
 
 ```
@@ -106,10 +111,17 @@ bash inference/stop_worker.sh
 | `start_worker.sh` / `stop_worker.sh` | 로컬 | 워커 제어 |
 
 GCS 경로:
-- `gs://...gemma4-training/inference/worker.py` — 워커 코드 (자동 업로드됨)
-- `gs://...gemma4-training/inference/queue/{jobId}.json` — 추론 입력 큐
-- `gs://...gemma4-training/inference/results/{jobId}.json` — 추론 결과
-- `gs://...gemma4-training/inference/worker_status.json` — 워커 상태 (idle/running/stopped)
+- `gs://$GCS_BUCKET/outputs/qwen3-stage-a-v1/merged_model/` — 모델 가중치 (16GB, 사전 업로드 필요)
+- `gs://$GCS_BUCKET/inference/worker.py` — 워커 코드 (start_worker.sh 가 자동 업로드)
+- `gs://$GCS_BUCKET/inference/queue/{jobId}.json` — 추론 입력 큐
+- `gs://$GCS_BUCKET/inference/results/{jobId}.json` — 추론 결과
+- `gs://$GCS_BUCKET/inference/worker_status.json` — 워커 상태 (idle/running/stopped)
+
+`MODEL_PFX` 환경변수로 다른 경로의 모델 사용 가능 (vertex_worker_job.yaml.tpl 의 env 에 추가).
+모델 가중치 업로드 (1회만):
+```bash
+gcloud storage cp -r ai/qwen3-stage-a-v1/merged_model gs://$GCS_BUCKET/outputs/qwen3-stage-a-v1/
+```
 
 ---
 

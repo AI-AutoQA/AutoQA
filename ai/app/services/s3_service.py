@@ -93,13 +93,17 @@ def head_exists(s3_url: str) -> bool:
     """S3 객체 존재 여부 확인 (멱등성 체크용)."""
     from botocore.exceptions import ClientError
     bucket, key = parse_s3_url(s3_url)
+    logger.debug("S3 HEAD: s3://%s/%s", bucket, key)
     try:
         _get_client().head_object(Bucket=bucket, Key=key)
+        logger.info("S3 HEAD 존재함: s3://%s/%s", bucket, key)
         return True
     except ClientError as e:
         code = e.response["Error"]["Code"]
         if code in ("404", "NoSuchKey", "NotFound"):
+            logger.info("S3 HEAD 없음 (멱등성 OK): s3://%s/%s", bucket, key)
             return False
+        logger.error("S3 HEAD 실패: s3://%s/%s code=%s err=%s", bucket, key, code, e)
         raise RuntimeError(f"S3 head 실패 [{bucket}/{key}] ({code}): {e}") from e
 
 

@@ -21,6 +21,11 @@ workerPoolSpecs:
       env:
         - name: BUCKET
           value: "${GCS_BUCKET}"
+        - name: MODEL_PFX
+          # Qwen3-8B stage A merged. 다른 모델로 바꾸려면 이 prefix 만 변경.
+          value: "outputs/qwen3-stage-a-v1/merged_model/"
+        - name: MAX_NEW_TOKENS
+          value: "6144"
         - name: IDLE_TIMEOUT_SEC
           value: "7200"   # 2시간 (작업 세션 동안 워커 유지하여 큐 대기 줄임)
         - name: POLL_SEC

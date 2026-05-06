@@ -4,7 +4,10 @@
 # 사용법:
 #   cd ~/ec2-setup
 #   cp .env.example .env   # 값 채운 후 실행
+#   bash init-log-viewer-users.sh
 #   docker compose up -d
+#   # .env 변경 후 backend 환경변수 반영
+#   docker compose up -d --force-recreate --no-deps backend
 #
 # 이미지 빌드 방식 (ECR 미사용):
 #   Jenkins가 EC2에서 로컈 빌드 후 로컈 이미지 직접 실행
@@ -147,7 +150,7 @@ services:
       redis:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8082:8081"   # Nginx(8081)만 접근
+      - "127.0.0.1:8085:8081"   # Nginx(8081)만 접근
     environment:
       REDIS_HOSTS: local:redis:6379:0:${REDIS_PASSWORD}
       HTTP_USER: ${REDIS_COMMANDER_USER:-admin}
@@ -158,6 +161,28 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  # ── Container Logs UI (Dozzle, Nginx 8082 → 내부 8084) ───────────────
+  log-viewer:
+    image: amir20/dozzle:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8084:8080"   # Nginx(8082)만 접근
+    environment:
+      DOZZLE_AUTH_PROVIDER: simple
+      DOZZLE_AUTH_TTL: ${LOG_VIEWER_AUTH_TTL:-24h}
+      DOZZLE_ENABLE_ACTIONS: "false"
+      DOZZLE_ENABLE_SHELL: "false"
+      DOZZLE_NO_ANALYTICS: "true"
+    volumes:
+      # docker.sock은 root 권한과 동급이므로 actions/shell은 비활성화하고 read-only로 마운트합니다.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./dozzle:/data
     logging:
       driver: "json-file"
       options:

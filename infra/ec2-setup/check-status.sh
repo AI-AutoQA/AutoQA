@@ -14,6 +14,7 @@ AWS_REGION="${AWS_REGION:-ap-northeast-2}"
 COMPOSE_FILE="${COMPOSE_FILE:-$HOME/ec2-setup/docker-compose.yml}"
 ENV_FILE="${ENV_FILE:-$HOME/ec2-setup/.env}"
 JENKINS_URL="${JENKINS_URL:-https://${DOMAIN}:8443}"
+LOG_VIEWER_URL="${LOG_VIEWER_URL:-https://${DOMAIN}:8082}"
 RESULT=0
 
 section() { printf '\n== %s ==\n' "$1"; }
@@ -74,11 +75,29 @@ check_env_var() {
   local value="${!name-}"
   if [[ -z "$value" ]]; then
     fail ".env의 $name 값이 비어 있습니다."
-  elif [[ "$value" == *"<"* || "$value" == *">"* ]]; then
-    fail ".env의 $name 값이 placeholder 상태입니다: $value"
+  elif is_placeholder_value "$value"; then
+    fail ".env의 $name 값이 placeholder 상태입니다."
   else
     ok ".env $name 설정됨"
   fi
+}
+
+check_env_var_optional() {
+  local name="$1"
+  local default_note="$2"
+  local value="${!name-}"
+  if [[ -z "$value" ]]; then
+    warn ".env의 $name 값이 비어 있습니다. $default_note"
+  elif is_placeholder_value "$value"; then
+    fail ".env의 $name 값이 placeholder 상태입니다."
+  else
+    ok ".env $name 설정됨"
+  fi
+}
+
+is_placeholder_value() {
+  local value="$1"
+  [[ "$value" =~ \<[A-Za-z0-9_./:-]+\> ]]
 }
 
 check_aws_profile() {
@@ -209,6 +228,109 @@ check_docker_compose() {
   else
     warn "Jenkins compose service가 실행 중이 아닐 수 있습니다."
   fi
+
+  if $docker_bin compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" ps log-viewer 2>/dev/null | grep -q log-viewer; then
+    ok "Container Logs(log-viewer) compose service 확인됨"
+  else
+    warn "Container Logs(log-viewer) compose service가 실행 중이 아닐 수 있습니다."
+    info "실행: cd ~/ec2-setup && bash init-log-viewer-users.sh && docker compose up -d log-viewer"
+  fi
+}
+
+check_log_viewer() {
+  local data_dir="$HOME/ec2-setup/dozzle"
+  local users_file="$data_dir/users.yml"
+  local username="${LOG_VIEWER_USERNAME:-${JENKINS_ADMIN_ID:-}}"
+  local password="${LOG_VIEWER_PASSWORD:-${JENKINS_ADMIN_PASSWORD:-}}"
+
+  if [[ -z "$username" ]]; then
+    fail "LOG_VIEWER_USERNAME 또는 JENKINS_ADMIN_ID가 필요합니다."
+  else
+    ok "로그 뷰어 로그인 ID 설정됨"
+  fi
+
+  if [[ -z "$password" ]]; then
+    fail "LOG_VIEWER_PASSWORD 또는 JENKINS_ADMIN_PASSWORD가 필요합니다."
+  elif is_placeholder_value "$password"; then
+    fail "로그 뷰어 비밀번호가 placeholder 상태입니다."
+  else
+    ok "로그 뷰어 비밀번호 설정됨"
+  fi
+
+  if [[ -s "$users_file" ]]; then
+    ok "Dozzle users.yml 확인됨: $users_file"
+  else
+    warn "Dozzle users.yml이 없습니다."
+    info "생성: cd ~/ec2-setup && bash init-log-viewer-users.sh"
+  fi
+
+  local code
+  code="$(curl -k -sS -o /dev/null -w '%{http_code}' "$LOG_VIEWER_URL" 2>/dev/null || true)"
+  if [[ "$code" == "200" || "$code" == "302" || "$code" == "307" || "$code" == "308" || "$code" == "401" ]]; then
+    ok "Container Logs HTTPS 접근 가능: $LOG_VIEWER_URL ($code)"
+  else
+    warn "Container Logs HTTPS 접근 확인 실패: $LOG_VIEWER_URL (HTTP $code)"
+    info "확인: sudo ufw status, sudo nginx -t, docker compose ps log-viewer"
+  fi
+}
+
+check_backend_runtime_env() {
+  local docker_bin="$1"
+  if [[ -z "$docker_bin" ]]; then
+    return
+  fi
+
+  if ! $docker_bin inspect autoqa-backend-1 >/dev/null 2>/tmp/autoqa-check.err; then
+    warn "autoqa-backend-1 컨테이너가 없어 backend 런타임 환경변수 확인을 건너뜁니다."
+    info "backend 배포 후 확인: cd ~/ec2-setup && docker compose up -d --force-recreate --no-deps backend"
+    return
+  fi
+
+  local env_dump
+  env_dump="$($docker_bin inspect autoqa-backend-1 --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/tmp/autoqa-check.err || true)"
+  if [[ -z "$env_dump" ]]; then
+    fail "autoqa-backend-1 환경변수를 읽지 못했습니다: $(tr '\n' ' ' </tmp/autoqa-check.err)"
+    return
+  fi
+
+  local required=(
+    SPRING_PROFILES_ACTIVE
+    SPRING_DATASOURCE_URL
+    SPRING_DATA_REDIS_HOST
+    AWS_REGION
+    AWS_ACCESS_KEY_ID
+    AWS_SECRET_ACCESS_KEY
+    SQS_PAGE_ANALYSIS_QUEUE_URL
+    SQS_PAGE_ANALYSIS_RESULT_QUEUE_URL
+    SQS_SCENARIO_QUEUE_URL
+    SQS_SCENARIO_RESULT_QUEUE_URL
+    SQS_EXECUTE_QUEUE_URL
+    SQS_EXECUTE_RESULT_QUEUE_URL
+    SNS_TOPIC_ARN
+    S3_ARTIFACTS_BUCKET
+  )
+
+  local name value
+  for name in "${required[@]}"; do
+    value="$(awk -F= -v key="$name" '$1 == key {print substr($0, length(key) + 2); found=1} END { if (!found) exit 1 }' <<<"$env_dump" 2>/dev/null || true)"
+    if [[ -z "$value" ]]; then
+      fail "실행 중인 backend 컨테이너에 $name 환경변수가 없습니다."
+      info "반영 명령: cd ~/ec2-setup && docker compose up -d --force-recreate --no-deps backend"
+    elif is_placeholder_value "$value"; then
+      fail "실행 중인 backend 컨테이너의 $name 값이 placeholder 상태입니다."
+    else
+      ok "backend 컨테이너 $name 주입됨"
+    fi
+  done
+
+  local health
+  health="$($docker_bin inspect autoqa-backend-1 --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' 2>/dev/null || true)"
+  if [[ "$health" == "healthy" ]]; then
+    ok "backend 컨테이너 health=healthy"
+  else
+    warn "backend 컨테이너 health=$health"
+    info "로그 확인: docker logs --tail=200 autoqa-backend-1"
+  fi
 }
 
 check_jenkins_container_tools() {
@@ -308,7 +430,6 @@ for name in \
   DB_USERNAME \
   DB_PASSWORD \
   SPRING_JPA_HIBERNATE_DDL_AUTO \
-  SPRING_DATA_REDIS_HOST \
   REDIS_PASSWORD \
   MAIL_USERNAME \
   MAIL_PASSWORD \
@@ -331,6 +452,7 @@ for name in \
   JENKINS_ADMIN_PASSWORD; do
   check_env_var "$name"
 done
+check_env_var_optional SPRING_DATA_REDIS_HOST "docker-compose.yml 기본값(redis)을 사용할 수 있습니다."
 
 section "AWS 자격증명"
 check_aws_profile autoqa-app
@@ -341,10 +463,12 @@ check_jenkins_aws_permissions
 section "Nginx / Jenkins HTTPS"
 check_nginx
 check_jenkins_http
+check_log_viewer
 
 section "Docker / Jenkins 컨테이너"
 DOCKER_BIN="$(docker_cmd)"
 check_docker_compose "$DOCKER_BIN"
+check_backend_runtime_env "$DOCKER_BIN"
 check_jenkins_container_tools "$DOCKER_BIN"
 
 section "CloudWatch Agent"

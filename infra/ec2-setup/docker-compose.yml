@@ -83,6 +83,12 @@ services:
       S3_ARTIFACTS_BUCKET: ${S3_ARTIFACTS_BUCKET}
       S3_BUCKET: ${S3_ARTIFACTS_BUCKET}
 
+      # GMS (SSAFY GMS — OpenAI-compatible chat completions proxy)
+      GMS_KEY: ${GMS_KEY}
+      GMS_BASE_URL: ${GMS_BASE_URL:-https://gms.ssafy.io/gmsapi/api.openai.com/v1}
+      GMS_MODEL: ${GMS_MODEL:-gpt-5-mini}
+      GMS_TIMEOUT_MS: ${GMS_TIMEOUT_MS:-30000}
+
     volumes:
       # aws configure 프로파일 공유 (~/.aws)
       - ${HOST_HOME}/.aws:/root/.aws:ro

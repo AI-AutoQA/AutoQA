@@ -308,6 +308,10 @@ check_backend_runtime_env() {
     SQS_EXECUTE_RESULT_QUEUE_URL
     SNS_TOPIC_ARN
     S3_ARTIFACTS_BUCKET
+    GMS_KEY
+    GMS_BASE_URL
+    GMS_MODEL
+    GMS_TIMEOUT_MS
   )
 
   local name value
@@ -448,6 +452,10 @@ for name in \
   SQS_EXECUTE_RESULT_QUEUE_URL \
   SNS_TOPIC_ARN \
   S3_ARTIFACTS_BUCKET \
+  GMS_KEY \
+  GMS_BASE_URL \
+  GMS_MODEL \
+  GMS_TIMEOUT_MS \
   JENKINS_ADMIN_ID \
   JENKINS_ADMIN_PASSWORD; do
   check_env_var "$name"

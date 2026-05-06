@@ -21,11 +21,12 @@ if not BUCKET_NAME:
 QUEUE_PFX = os.getenv("QUEUE_PFX", "inference/queue/")
 RESULT_PFX = os.getenv("RESULT_PFX", "inference/results/")
 STATUS_KEY = os.getenv("STATUS_KEY", "inference/worker_status.json")
-MODEL_PFX = os.getenv("MODEL_PFX", "outputs/gemma4-stage3-v1/merged_model/")
+MODEL_PFX = os.getenv("MODEL_PFX", "outputs/qwen3-stage-a-v1/merged_model/")
 MODEL_LOCAL = "/tmp/model"
 IDLE_TIMEOUT_SEC = int(os.getenv("IDLE_TIMEOUT_SEC", "1800"))   # 30 min
 POLL_SEC = int(os.getenv("POLL_SEC", "5"))
-MAX_NEW_TOKENS = int(os.getenv("MAX_NEW_TOKENS", "4096"))
+# Qwen3-8B 학습 시 max_new_tokens=6144 사용 (16개 시나리오 * 평균 ~350tok 여유)
+MAX_NEW_TOKENS = int(os.getenv("MAX_NEW_TOKENS", "6144"))
 
 _client = gcs_storage.Client()
 _bucket = _client.bucket(BUCKET_NAME)
@@ -67,13 +68,22 @@ def load_model():
 
     log("loading tokenizer...")
     tok = AutoTokenizer.from_pretrained(MODEL_LOCAL)
+    # Qwen3 필수: padding_side='left' (학습/inference 일관성)
+    tok.padding_side = "left"
+    # EOS: <|im_end|> (151645). pad가 없으면 EOS 사용.
+    if tok.pad_token_id is None:
+        tok.pad_token = tok.eos_token
 
     use_gpu = torch.cuda.is_available()
     if use_gpu:
         vram = torch.cuda.get_device_properties(0).total_memory / 1024**3
         log(f"GPU={torch.cuda.get_device_name(0)} VRAM={vram:.1f}GB")
+        # Qwen3-8B bf16 ≈ 16GB + KV/logits(vocab 151,936 큼) → 32K context면 ~22GB 필요
         if vram >= 35:
-            log("bf16 full load (A100 40GB)")
+            log("bf16 full load (A100 40GB / L40S 48GB)")
+            kwargs = {"torch_dtype": torch.bfloat16, "device_map": {"": 0}, "low_cpu_mem_usage": True}
+        elif vram >= 20:
+            log("bf16 full load (L4 24GB / RTX 4090 24GB) — KV cache 제한 주의")
             kwargs = {"torch_dtype": torch.bfloat16, "device_map": {"": 0}, "low_cpu_mem_usage": True}
         else:
             log("4-bit NF4 quantized load")
@@ -327,118 +337,130 @@ def preprocess(site, brief, max_chars=20000):
     return json.dumps(combined, ensure_ascii=False)
 
 
-def build_prompt(combined_text):
+QWEN_SYSTEM_PROMPT = (
+    "You are AutoQA, a senior QA engineer that produces a strict JSON test suite "
+    "(QA Execution Contract v2) from a website analysis. "
+    "Follow the [CONTRACT] and [POLICY] sections exactly. "
+    "Output JSON only — no markdown, no explanations, no <think> blocks."
+)
+
+
+def _build_contract_block() -> str:
+    """학습과 동일하게 contract whitelist + 핵심 규칙을 평문으로."""
     return (
-        "다음은 웹사이트 분석 결과 두 가지를 결합한 JSON이다.\n"
-        "  · siteSummary - 서비스 전체 요약 (functionalPatterns 는 시나리오 생성 가능한 패턴만 포함됨)\n"
-        "  · scenarioBrief - 단일 페이지 (page+actionCandidates...) 또는 멀티 페이지 (pages[] 배열)\n"
-        "    멀티 페이지인 경우: 각 시나리오는 pages[] 중 하나를 선택해서 그 페이지 후보로만 만든다.\n"
-        "이 두 입력을 종합해 QA Execution Contract 규칙에 맞는 QA 시나리오 스위트 JSON을 생성하라.\n"
-        "JSON 외 다른 텍스트(설명, 마크다운, 코드블록)는 절대 출력하지 마라.\n\n"
-        f"{combined_text}\n\n"
-        "━━━ 절대 규칙 (위반 시 검증 실패) ━━━\n"
-        "1. 모든 step의 첫 필드는 \"type\" 이다. \"step\" 절대 사용 금지.\n"
-        "2. expectedSignals 는 항상 객체 배열: [{\"type\":\"...\", \"required\":true|false}]. 문자열 단일값 금지.\n"
-        "3. matcher 는 위 13종 화이트리스트만. urlChanged / domChanged / elementVisible 등은 SIGNAL이지 matcher 아니다.\n"
-        "4. expect step 의 matcher 는 반드시 \"assertion\":{\"matcher\":\"...\", \"value\":...} 객체 안에 들어간다. 평탄하게 두지 마라.\n"
-        "5. fill step 의 텍스트는 \"input\":{\"valueTemplate\":\"...\"} 안에 넣는다. 평탄한 \"value\":\"...\" 금지.\n"
-        "6. select step 의 값은 \"input\":{\"value\":\"...\"} 안에.\n"
-        "7. goto step 은 targetRef 사용 금지. 반드시 \"url\":\"/\" (또는 brief.page.url 의 path) 를 적는다.\n"
-        "8. nodeId 사용 규칙 (절대 위반 금지):\n"
-        "   - targetRef.nodeId 와 assertion.targetRef.nodeId 는 반드시 위 scenarioBrief.actionCandidates[].nodeId\n"
-        "     또는 scenarioBrief.assertionTargets[].nodeId 또는 scenarioBrief.elements[].nodeId 중 하나를\n"
-        "     **그대로 복사**할 것 (예: \"node-381\", \"node-31\", \"node-32\").\n"
-        "   - 의미를 추측해 만든 ID 절대 금지: \"node-search-input\", \"node-primary-cta\",\n"
-        "     \"node-global-nav-link\", \"node-tab-toggle\", \"node-external-link\" 같은 발명된 이름은 모두 잘못.\n"
-        "   - 적합한 후보가 brief에 없으면 그 시나리오 자체를 만들지 말고 다른 후보로 시나리오를 짜라.\n"
-        "   ✓ 올바름:  \"targetRef\": {\"nodeId\": \"node-31\"}   (brief.actionCandidates 에 존재)\n"
-        "   ✗ 잘못됨:  \"targetRef\": {\"nodeId\": \"node-search-input\"}   (brief에 없음, 검증 실패)\n"
-        "9. 페이지 일관성 (멀티 페이지 brief 인 경우 절대 위반 금지):\n"
-        "   - 각 scenario 의 첫 preconditions[0].goto.url 은 반드시 그 시나리오가 사용하는 page 의 url/normalizedPath 와 일치.\n"
-        "   - targetRef.nodeId 는 그 page 의 actionCandidates/elements/assertionTargets 안의 nodeId 만 허용.\n"
-        "   - 다른 page 의 nodeId 를 같은 시나리오에서 섞어 쓰지 마라 (검증 실패로 시나리오 통째 drop 됨).\n"
-        "   - pages[] 의 nodeId 는 'p001_..._:node-31' 같은 qualified 형태이며 그대로 복사해서 써야 한다.\n"
-        "10. 새 탭 / 팝업 검증:\n"
-        "   - 후보의 targetUrl 이 다른 호스트(외부 링크)이거나 target=_blank 의도이면 새 탭으로 열린다.\n"
-        "   - 새 탭은 현재 page URL 이 바뀌지 않으므로 urlChanged / toContainURL 절대 사용 금지.\n"
-        "   - 대신 expectedSignals 에 {\"type\":\"popupUrlContains\",\"urlContains\":\"...\",\"required\":true} 사용.\n"
-        "   - 새 탭 검증 뒤에는 현재 page 에 대한 toContainURL expect 를 추가하지 마라.\n"
-        "11. avoid_auto_generation 패턴: siteSummary.functionalPatterns 에서 이미 제거되어 있으니 그 패턴 후보로 시나리오 만들지 마라.\n\n"
-        "━━━ assertionHints → matcher/signal 매핑 (모델이 이를 따를 것) ━━━\n"
-        "후보의 assertionHints 가 \"visible_content_changed\" 면 → signal=\"domChanged\" + matcher=\"toBeVisible\" (또는 toContainText)\n"
-        "  → 같은 페이지 안에서 컨텐츠가 바뀌는 CTA(탭/필터/캐러셀 등) 는 절대 urlChanged 쓰지 마라.\n"
-        "후보의 assertionHints 가 \"url_changed\" 면 → signal=\"urlChanged\" + matcher=\"toContainURL\" (value는 path)\n"
-        "후보의 assertionHints 가 \"modal_opened\" 면 → signal=\"elementVisible\" + matcher=\"toBeVisible\"\n"
-        "후보의 assertionHints 가 \"tab_content_changed\" 면 → signal=\"domChanged\" + matcher=\"toContainText\"\n\n"
-        "━━━ 시나리오 다양성 ━━━\n"
-        "단순한 \"클릭 → urlChanged\" 패턴만 반복하지 말고:\n"
-        "  · 폼 입력(fill)+검색(click)+결과검증(expect)\n"
-        "  · CTA 클릭+컨텐츠 갱신(domChanged + toBeVisible)\n"
-        "  · 캡처(capture, kind=text/url/value)+stored 비교\n"
-        "  · scroll+toHaveScrollYLessThanOrEqual\n"
-        "등을 섞어서 in-page 검증을 충분히 포함하라.\n\n"
-        "━━━ 정확한 valid 예시 (필드명/구조 그대로 따라할 것) ━━━\n"
-        "{\n"
-        '  "suiteId": "GMARKET-HOMEPAGE-001",\n'
-        '  "title": "...",\n'
-        '  "description": "...",\n'
-        '  "analysisContext": {"analysisJobId": "<from brief.jobId>", "finalUrl": "<from brief.page.url>", "pageTitle": "<from brief.page.title>"},\n'
-        '  "environment": {"baseURL": "https://www.gmarket.co.kr", "locale": "ko-KR", "viewport": {"width": 1920, "height": 1080}},\n'
-        '  "defaults": {"executionPolicy": {"stopOnFailure": false, "maxStepRetries": 1, "timeoutMs": 15000, "expectTimeoutMs": 5000, "captureOnFailure": true, "captureOnSuccess": false},\n'
-        '               "safety": {"allowExternalNavigation": false, "allowFileUpload": false, "allowDestructiveAction": false, "allowSensitiveAuthAction": false}},\n'
-        '  "scenarios": [\n'
-        "    {\n"
-        '      "scenarioId": "GMARKET-SMOKE-001",\n'
-        '      "title": "메인 페이지 진입 후 로그인 버튼 가시화",\n'
-        '      "priority": "P0", "tags": ["@smoke"], "data": {},\n'
-        '      "preconditions": [{"stepId": "pre-1", "type": "goto", "name": "페이지 진입", "url": "/", "timeoutMs": 15000}],\n'
-        '      "steps": [\n'
-        '        {"stepId": "s1", "type": "waitFor", "name": "로그인 버튼 노출 대기",\n'
-        '         "targetRef": {"nodeId": "node-59"}, "resolution": {"preferred": "analysisRef", "strict": false},\n'
-        '         "waitFor": {"kind": "visible"}, "timeoutMs": 5000},\n'
-        '        {"stepId": "s2", "type": "expect", "name": "로그인 가시 검증",\n'
-        '         "assertion": {"matcher": "toBeVisible", "targetRef": {"nodeId": "node-59"}, "resolution": {"preferred": "analysisRef", "strict": false}},\n'
-        '         "timeoutMs": 5000}\n'
-        "      ]\n"
-        "    },\n"
-        "    {\n"
-        '      "scenarioId": "GMARKET-SEARCH-002",\n'
-        '      "title": "검색어 입력 후 결과 페이지 이동",\n'
-        '      "priority": "P1", "tags": ["@e2e", "@search"], "data": {"keyword": "노트북"},\n'
-        '      "preconditions": [{"stepId": "pre-1", "type": "goto", "name": "페이지 진입", "url": "/", "timeoutMs": 15000}],\n'
-        '      "steps": [\n'
-        '        {"stepId": "s1", "type": "fill", "name": "검색어 입력",\n'
-        '         "targetRef": {"nodeId": "node-17"}, "resolution": {"preferred": "analysisRef", "strict": false},\n'
-        '         "input": {"valueTemplate": "${data.keyword}"}, "timeoutMs": 5000},\n'
-        '        {"stepId": "s2", "type": "click", "name": "검색 실행",\n'
-        '         "targetRef": {"nodeId": "node-18"}, "resolution": {"preferred": "analysisRef", "strict": false},\n'
-        '         "expectedSignals": [{"type": "urlChanged", "required": true}], "timeoutMs": 5000},\n'
-        '        {"stepId": "s3", "type": "expect", "name": "검색 결과 URL 검증",\n'
-        '         "assertion": {"matcher": "toContainURL", "value": "/search"}, "timeoutMs": 5000}\n'
-        "      ]\n"
-        "    },\n"
-        "    {\n"
-        '      "scenarioId": "GMARKET-CTA-003",\n'
-        '      "title": "CTA 클릭 후 같은 페이지 내 콘텐츠 변경 검증",\n'
-        '      "priority": "P1", "tags": ["@regression", "@cta"], "data": {},\n'
-        '      "preconditions": [{"stepId": "pre-1", "type": "goto", "name": "페이지 진입", "url": "/", "timeoutMs": 15000}],\n'
-        '      "steps": [\n'
-        '        {"stepId": "s1", "type": "click", "name": "탭 CTA 클릭",\n'
-        '         "targetRef": {"nodeId": "node-300"}, "resolution": {"preferred": "analysisRef", "strict": false},\n'
-        '         "expectedSignals": [{"type": "domChanged", "required": true}], "timeoutMs": 5000},\n'
-        '        {"stepId": "s2", "type": "expect", "name": "탭 콘텐츠 가시 검증",\n'
-        '         "assertion": {"matcher": "toBeVisible", "targetRef": {"nodeId": "node-389"}, "resolution": {"preferred": "analysisRef", "strict": false}},\n'
-        '         "timeoutMs": 5000}\n'
-        "      ]\n"
-        "    }\n"
-        "  ]\n"
-        "}\n\n"
-        "━━━ 시나리오 1~5개. 화이트리스트 ━━━\n"
-        "step type(12): goto|click|fill|press|select|check|uncheck|waitFor|scrollToElement|scroll|expect|capture\n"
-        "matcher(13): toBeVisible|toBeHidden|toHaveText|toContainText|toHaveURL|toContainURL|toHaveValue|toHaveAttribute|toHaveCountGreaterThan|toSatisfyAny|textOrAriaStateChanged|toChangeFromStored|toHaveScrollYLessThanOrEqual\n"
-        "capture.kind(10): text|innerText|textContent|value|attribute|aria|screenshot|visible|url|scrollY\n"
-        "expectedSignals[].type(8): urlChanged|urlChangedOptional|domChanged|domChangedOptional|scrollChanged|networkRequest|elementVisible|popupUrlContains\n"
+        "step.type whitelist (12): goto|click|fill|press|select|check|uncheck|waitFor|scrollToElement|scroll|expect|capture\n"
+        "matcher whitelist (13): toBeVisible|toBeHidden|toHaveText|toContainText|toHaveURL|toContainURL|toHaveValue|toHaveAttribute|toHaveCountGreaterThan|toSatisfyAny|textOrAriaStateChanged|toChangeFromStored|toHaveScrollYLessThanOrEqual\n"
+        "capture.kind whitelist (10): text|innerText|textContent|value|attribute|aria|screenshot|visible|url|scrollY\n"
+        "expectedSignals[].type whitelist (8): urlChanged|urlChangedOptional|domChanged|domChangedOptional|scrollChanged|networkRequest|elementVisible|popupUrlContains\n"
+        "Step shape rules:\n"
+        "  - 모든 step 첫 필드는 \"type\" (\"step\" 사용 금지).\n"
+        "  - expectedSignals 항상 객체 배열: [{\"type\":\"...\", \"required\":true|false}].\n"
+        "  - expect step matcher는 \"assertion\":{\"matcher\":\"...\", \"value\":...} 안.\n"
+        "  - fill step 텍스트는 \"input\":{\"valueTemplate\":\"...\"} 안.\n"
+        "  - select step 값은 \"input\":{\"value\":\"...\"} 안.\n"
+        "  - goto step은 targetRef 금지, \"url\":\"/\" (또는 page url path) 사용.\n"
+        "  - capture step: 반드시 \"targetRef\":{\"nodeId\":\"...\"} 포함 (kind=url/scrollY 도 page-level 이지만 validator 가 strict 하므로 anchor 요소 nodeId 필수).\n"
+        "    \"capture\":{\"kind\":\"text|innerText|textContent|value|attribute|aria|screenshot|visible|url|scrollY\", \"saveAs\":\"key\", \"attributeName\":\"...(kind=attribute일 때만)\"} 형태로 묶을 것.\n"
+        "    captureKind / tag 같은 평탄 필드 절대 만들지 마라. capture 객체 안에만.\n"
+        "  - press step: 평탄 \"key\":\"Enter|Tab|Escape|...\" 형태. \"input\":{\"key\":...} 또는 \"press\":{\"key\":...} 금지 (validator 는 step.key 평탄 위치 요구).\n"
+        "  - waitFor step: \"waitFor\":{\"kind\":\"visible|hidden|attached|detached\"} 형태.\n"
+        "nodeId rules:\n"
+        "  - targetRef.nodeId / assertion.targetRef.nodeId는 [ANALYSIS-SUMMARY] 의 actionCandidates / assertionTargets / elements 의 nodeId 만 허용.\n"
+        "  - 의미 추측한 가짜 ID 금지 (\"node-search-input\", \"node-primary-cta\" 등).\n"
+        "  - 멀티 페이지: 한 시나리오는 한 페이지의 nodeId 만 사용. goto.url 도 그 페이지 url/normalizedPath 와 일치.\n"
+        "URL 변경 검증 (반드시 이 패턴만 사용 — capture+toChangeFromStored 패턴 절대 금지):\n"
+        "  ✓ 올바름: click step 에 \"expectedSignals\":[{\"type\":\"urlChanged\",\"required\":true}] +\n"
+        "    이어지는 expect step \"assertion\":{\"matcher\":\"toContainURL\",\"value\":\"/path\"}.\n"
+        "  ✗ 잘못됨: capture(kind=url, saveAs=u0) → click → expect(matcher=toChangeFromStored, storedKey=u0)\n"
+        "    이유: toChangeFromStored 는 element textContent 변화 검증 전용. URL 비교 용도 아님.\n"
+        "    또한 click 직후 navigation 시 framework retry 가 페이지 mismatch 에러를 일으킴.\n"
+        "  - toChangeFromStored 사용 가능 케이스: capture(kind=text|innerText|textContent, saveAs=K) 한 요소의\n"
+        "    텍스트가 같은 페이지 내 다른 액션 후 변경됐는지 검증할 때만.\n"
+        "Clickable target 선택 (no-op 클릭 방지):\n"
+        "  - <form> 요소 직접 클릭 금지 — 아무 동작도 일으키지 않아 click step 이 timeout 됨.\n"
+        "  - 검색/제출 의도면 actionCandidates 중 purpose=\"search_submit\" 인 button/svg 후보 선택.\n"
+        "  - <form> 안의 <button type=\"submit\"> 또는 click 가능한 명시적 submit 후보를 골라야 함.\n"
+        "Popup / new tab:\n"
+        "  - 후보의 targetUrl 호스트가 다르거나 _blank 의도면 새 탭.\n"
+        "  - 새 탭은 urlChanged / toContainURL 금지. expectedSignals 에 popupUrlContains 사용.\n"
+        "assertionHints → matcher/signal mapping:\n"
+        "  - visible_content_changed → signal=domChanged + matcher=toBeVisible(or toContainText)\n"
+        "  - url_changed → signal=urlChanged + matcher=toContainURL (path)\n"
+        "  - modal_opened → signal=elementVisible + matcher=toBeVisible\n"
+        "  - tab_content_changed → signal=domChanged + matcher=toContainText\n"
+        "Diversity (10개 시나리오를 다양한 archetype 으로): smoke (waitFor+expect), regression (h1+nav+login 가시),\n"
+        "  e2e (form_fill+click+url 변경), authSensitive (login click+url 변경), contentDiscovery (capture text),\n"
+        "  data_variable (fill+toHaveValue), select (dropdown 변경), press (Enter 키 제출),\n"
+        "  capture_variable (text capture+다른요소 toContainText), tab_switch (tab click+domChanged) 등을 섞을 것.\n"
+        "  단순한 \"클릭→urlChanged\" 패턴만 반복 금지.\n"
+        "avoid_auto_generation 패턴: [SITE-SUMMARY].functionalPatterns 에서 이미 제거되어 있으므로 그 패턴으로 시나리오 생성 금지."
     )
+
+
+_CONTRACT_BLOCK = _build_contract_block()
+
+
+def _build_policy_block() -> str:
+    return (
+        "출력 규칙:\n"
+        "  1. JSON 객체 1개만 출력. 마크다운/설명/코드펜스/<think>블록 모두 금지.\n"
+        "  2. 출력 keys: suiteId, title, description, analysisContext, environment, defaults, scenarios[]\n"
+        "     - analysisContext = {analysisJobId: brief.jobId, finalUrl: brief.page.url, pageTitle: brief.page.title}\n"
+        "     - environment = {baseURL: brief.page.url의 origin, locale: \"ko-KR\", viewport:{width:1920,height:1080}}\n"
+        "     - suiteId = \"DOMAIN-PURPOSE-NNN\"\n"
+        "     - defaults.executionPolicy = {stopOnFailure:false, maxStepRetries:1, timeoutMs:15000, expectTimeoutMs:5000, captureOnFailure:true, captureOnSuccess:false}\n"
+        "     - defaults.safety = {allowExternalNavigation:false, allowFileUpload:false, allowDestructiveAction:false, allowSensitiveAuthAction:false}\n"
+        "  3. scenario shape: {scenarioId, title, priority(\"P0\"|\"P1\"|\"P2\"|\"P3\"), tags[], data{}, preconditions[goto], steps[]}\n"
+        "  4. **시나리오 정확히 10개 생성**. P0 smoke 1개 이상 + P0 regression 1개 이상 포함.\n"
+        "     [CONTRACT] 의 Diversity 가이드대로 10개를 서로 다른 archetype 으로 다양화할 것.\n"
+        "     반복적인 패턴 금지 — 같은 nodeId 클릭만 반복하거나 같은 matcher 만 사용 금지.\n"
+        "  5. 절대 [CONTRACT] 의 whitelist 밖 step.type / matcher / signal 사용 금지."
+    )
+
+
+_POLICY_BLOCK = _build_policy_block()
+
+
+_INSTRUCTION_BLOCK = (
+    "위 [SITE-SUMMARY] 와 [ANALYSIS-SUMMARY] 를 종합해 QA Execution Contract v2 를 만족하는 "
+    "QA 시나리오 스위트 JSON 1개를 생성하라. 출력은 JSON 본문 한 개로 끝나야 한다."
+)
+
+
+def build_user_message(combined_text: str) -> str:
+    """학습 입력 포맷과 동일: [CONTRACT] / [POLICY] / [SITE-SUMMARY] / [ANALYSIS-SUMMARY] / [INSTRUCTION]."""
+    # combined_text 는 {"siteSummary": ..., "scenarioBrief": ...} 으로 직렬화된 JSON.
+    # 학습 시 SITE-SUMMARY / ANALYSIS-SUMMARY 가 분리돼 들어가므로 같은 모양으로 풀어준다.
+    try:
+        combined = json.loads(combined_text)
+        site_json = json.dumps(combined.get("siteSummary") or {}, ensure_ascii=False)
+        brief_json = json.dumps(combined.get("scenarioBrief") or {}, ensure_ascii=False)
+    except Exception:
+        # 만일을 위한 fallback — 둘을 합쳐서 ANALYSIS 쪽으로.
+        site_json = "{}"
+        brief_json = combined_text
+    return (
+        "[CONTRACT]\n" + _CONTRACT_BLOCK + "\n\n"
+        "[POLICY]\n" + _POLICY_BLOCK + "\n\n"
+        "[SITE-SUMMARY]\n" + site_json + "\n\n"
+        "[ANALYSIS-SUMMARY]\n" + brief_json + "\n\n"
+        "[INSTRUCTION]\n" + _INSTRUCTION_BLOCK
+    )
+
+
+def strip_think_blocks(text: str) -> str:
+    """학습 데이터 50% 가 thinking 포함 → 모델이 가끔 <think>...</think> 출력. 제거."""
+    if "<think>" not in text and "</think>" not in text:
+        return text
+    # 비탐욕 매칭으로 모든 <think>...</think> 블록 제거 (DOTALL)
+    text = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE)
+    # 여는 태그만 있고 닫는 태그가 없는 경우(생성 잘림) → 여는 태그 이전만 유지
+    if "<think>" in text:
+        text = text.split("<think>", 1)[0]
+    # 닫는 태그가 따로 남은 경우는 그 뒤만 유지 (chat_template 의 prefilled think 잔재)
+    if "</think>" in text:
+        text = text.split("</think>", 1)[1]
+    return text.strip()
 
 
 _VALID_SIGNALS = {"urlChanged","urlChangedOptional","domChanged","domChangedOptional",
@@ -588,9 +610,49 @@ def normalize_step(step: dict) -> None:
     if t == "waitFor" and "waitFor" not in step:
         step["waitFor"] = {"kind": "visible"}
 
-    # 9. capture step에 capture 객체 누락 → 기본 url
-    if t == "capture" and "capture" not in step:
-        step["capture"] = {"kind": "url", "saveAs": step.get("stepId", "captured_value")}
+    # 9. capture step 정규화
+    if t == "capture":
+        # 9a. 평탄 captureKind / tag → capture 객체 안으로 흡수
+        cap = step.get("capture") if isinstance(step.get("capture"), dict) else {}
+        if "captureKind" in step:
+            ck = step.pop("captureKind")
+            if "kind" not in cap or cap.get("kind") in (None, "url"):
+                # 평탄 captureKind 가 더 신뢰할 만한 의도 → 우선
+                cap["kind"] = ck
+        if "tag" in step and "saveAs" not in cap:
+            cap["saveAs"] = step.pop("tag")
+        elif "tag" in step:
+            step.pop("tag")
+        if "saveAs" in step and "saveAs" not in cap:
+            cap["saveAs"] = step.pop("saveAs")
+        if "kind" not in cap:
+            cap["kind"] = "url"
+        if "saveAs" not in cap:
+            cap["saveAs"] = step.get("stepId", "captured_value")
+        step["capture"] = cap
+
+    # 10. press step 정규화: validator.js 는 step.key 평탄 위치를 요구.
+    # input.key / press.key 가 있으면 평탄 step.key 로 끌어올림.
+    if t == "press":
+        # input.key → step.key
+        inp = step.get("input")
+        if isinstance(inp, dict) and "key" in inp:
+            if "key" not in step:
+                step["key"] = inp.pop("key")
+            else:
+                inp.pop("key")
+            if not inp:
+                step.pop("input")
+            else:
+                step["input"] = inp
+        # press.key → step.key (혹시 nested 로 들어왔을 경우)
+        nested = step.get("press")
+        if isinstance(nested, dict) and "key" in nested:
+            if "key" not in step:
+                step["key"] = nested.get("key")
+            step.pop("press", None)
+        if "key" not in step:
+            step["key"] = "Enter"  # 기본값
 
     # 10. resolution 누락한 targetRef 보유 step → 기본값
     if "targetRef" in step and "resolution" not in step:
@@ -761,6 +823,89 @@ def _repair_node_refs(scenario: dict, valid_nids: set[str], purpose_idx: dict[st
         scenario[steps_key] = kept
 
 
+def _convert_url_change_pattern(scenario: dict) -> None:
+    """학습 모델이 자주 만드는 잘못된 URL 변경 검증 패턴을 validator-호환 패턴으로 자동 변환.
+
+    잘못된 패턴 (모델 출력):
+        capture(kind=url, saveAs=K) → click → expect(matcher=toChangeFromStored, storedKey=K)
+    올바른 패턴 (변환 후):
+        click(expectedSignals=[urlChanged]) → expect(matcher=toContainURL, value="/")
+        (capture step 은 redundant 해서 제거)
+
+    이유:
+      - toChangeFromStored 는 element textContent 변화 검증 전용. URL 비교 용도 아님.
+      - 그리고 capture step 자체가 validator 에러(targetRef 누락) / 시맨틱 오해 유발.
+      - urlChanged signal 을 click 에 붙이면 framework 가 navigation 을 예상해서 retry 안 함.
+
+    text/innerText/textContent capture + toChangeFromStored 조합은 보존 (정상 사용).
+    """
+    steps = scenario.get("steps") or []
+    if not steps:
+        return
+
+    # url-kind capture 의 saveAs → step index
+    url_captures: dict[str, int] = {}
+    for i, step in enumerate(steps):
+        if step.get("type") != "capture":
+            continue
+        cap = step.get("capture") if isinstance(step.get("capture"), dict) else {}
+        if cap.get("kind") == "url":
+            save_as = cap.get("saveAs")
+            if isinstance(save_as, str) and save_as:
+                url_captures[save_as] = i
+
+    if not url_captures:
+        return
+
+    drop_indices: set[int] = set()
+    for i, step in enumerate(steps):
+        if step.get("type") != "expect":
+            continue
+        a = step.get("assertion") if isinstance(step.get("assertion"), dict) else {}
+        if a.get("matcher") != "toChangeFromStored":
+            continue
+        stored_key = a.get("storedKey")
+        if stored_key not in url_captures:
+            continue  # text 등 다른 kind capture 와 매칭 — 정상 사용, 보존
+        capture_idx = url_captures[stored_key]
+        if capture_idx >= i:
+            continue  # capture 가 expect 뒤 — 비정상 순서, 패스
+
+        # capture 와 expect 사이의 click 찾기
+        click_step = None
+        for j in range(capture_idx + 1, i):
+            if steps[j].get("type") == "click":
+                click_step = steps[j]
+                break
+        if click_step is None:
+            continue  # click 없으면 의미 있는 패턴 아님
+
+        # 1. click 에 urlChanged signal 추가 (이미 있으면 중복 안 함)
+        sigs = click_step.get("expectedSignals") or []
+        if not any(
+            isinstance(s, dict) and s.get("type") in ("urlChanged", "urlChangedOptional")
+            for s in sigs
+        ):
+            sigs.append({"type": "urlChanged", "required": True})
+        click_step["expectedSignals"] = sigs
+
+        # 2. expect 를 toContainURL 로 변환 (page-level 검증)
+        # 더 좋은 path 추정: click.targetRef 의 candidate.targetUrl 에서 path 추출 가능하지만,
+        # 여기선 가용 정보가 제한적이므로 "/" 로 기본 설정 (validator 통과 + 가장 안전).
+        a["matcher"] = "toContainURL"
+        a["value"] = "/"
+        a.pop("storedKey", None)
+        a.pop("targetRef", None)
+        a.pop("resolution", None)
+        step["assertion"] = a
+
+        # 3. redundant 한 url-capture step 드롭
+        drop_indices.add(capture_idx)
+
+    if drop_indices:
+        scenario["steps"] = [s for i, s in enumerate(steps) if i not in drop_indices]
+
+
 def _populate_data_for_templates(scenario: dict) -> None:
     """valueTemplate에서 ${data.X} 참조하는데 data.X가 없으면 기본값 채움.
     예: scenario가 검색을 의도하면서 data가 비어있어 검색어가 안 입력되는 문제 해결."""
@@ -911,6 +1056,8 @@ def _filter_scenarios_for_page_binding(result: dict, pages_lookup: list[dict]) -
             continue
         # 페이지별 검증/복구 (repair 가 못 고치는 step 은 drop, 다른 페이지 nodeId 도 자동 drop)
         _repair_node_refs(sc, page["valid_nids"], page["purpose_idx"])
+        # capture step 에 targetRef 누락 시 그 페이지의 anchor nodeId 자동 부여
+        _ensure_capture_targets(sc, page["valid_nids"])
         # 복구 후 action step 이 하나도 안 남았거나, 남은 step 의 targetRef 가 모두 invalid 면 scenario drop
         steps = sc.get("steps") or []
         action_steps = [s for s in steps if s.get("type") not in ("goto",)]
@@ -1006,9 +1153,15 @@ def normalize_qa_output(result: dict, brief: dict | None = None) -> dict:
                 step["stepId"] = f"s{step_idx+1}"
         # ${data.X} 참조하는데 data.X 없으면 기본값 채움 (검색어 빈 값 문제 해결)
         _populate_data_for_templates(sc)
+        # 학습 모델이 자주 만드는 잘못된 URL 변경 패턴 자동 변환:
+        # capture(url)+toChangeFromStored → click(urlChanged)+toContainURL.
+        # 단일/멀티 페이지 공통 — qualify/page-binding 전에 변환해야 step 인덱스가 안정.
+        _convert_url_change_pattern(sc)
         # 단일 페이지: 합산 valid_nids 로 invalid nodeId 복구 (멀티 페이지는 아래 _filter_scenarios_for_page_binding 에서 페이지별 처리)
         if not is_multi_page and valid_nids:
             _repair_node_refs(sc, valid_nids, purpose_idx)
+            # capture step 에 targetRef 누락 시 anchor 자동 부여 (validator 강제)
+            _ensure_capture_targets(sc, valid_nids)
         # 단일 페이지: short → qualified 복원 (executor 는 qualified id 로 strict match)
         if short_to_qualified:
             _qualify_node_refs(sc, short_to_qualified)
@@ -1019,6 +1172,21 @@ def normalize_qa_output(result: dict, brief: dict | None = None) -> dict:
     if is_multi_page:
         _filter_scenarios_for_page_binding(result, pages_lookup)
     return result
+
+
+def _ensure_capture_targets(scenario: dict, nodeid_pool: list[str] | set[str]) -> None:
+    """validator 가 capture step 에 targetRef 를 강제하므로, 누락 시 anchor nodeId 자동 부여.
+    nodeid_pool 은 해당 페이지(멀티) 또는 전체(단일)의 nodeId 집합/리스트."""
+    pool = list(nodeid_pool) if nodeid_pool else []
+    if not pool: return
+    anchor = pool[0]  # importance 정렬은 호출부에서 보장
+    for steps_key in ("preconditions", "steps"):
+        for step in (scenario.get(steps_key) or []):
+            if step.get("type") != "capture": continue
+            tref = step.get("targetRef")
+            if not (isinstance(tref, dict) and isinstance(tref.get("nodeId"), str) and tref.get("nodeId")):
+                step["targetRef"] = {"nodeId": anchor}
+                step.setdefault("resolution", {"preferred": "analysisRef", "strict": False})
 
 
 def _qualify_node_refs(scenario: dict, short_to_qualified: dict[str, str]) -> None:
@@ -1040,17 +1208,28 @@ def _qualify_node_refs(scenario: dict, short_to_qualified: dict[str, str]) -> No
 def run_inference(tok, mdl, site, brief):
     import torch
     combined = preprocess(site, brief)
-    prompt = tok.apply_chat_template([{"role":"user", "content": build_prompt(combined)}],
-                                      tokenize=False, add_generation_prompt=True)
+    messages = [
+        {"role": "system", "content": QWEN_SYSTEM_PROMPT},
+        {"role": "user", "content": build_user_message(combined)},
+    ]
+    # Qwen3 chat_template 의 enable_thinking=False 분기는 add_generation_prompt 시
+    # '<|im_start|>assistant\n<think>\n\n</think>\n\n' 를 미리 채워줌 → think 모드 차단.
+    prompt = tok.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True, enable_thinking=False,
+    )
     inputs = tok(prompt, return_tensors="pt").to(mdl.device)
     t0 = time.time()
     with torch.no_grad():
-        out = mdl.generate(**inputs, max_new_tokens=MAX_NEW_TOKENS, do_sample=False,
-                            pad_token_id=tok.eos_token_id)
+        out = mdl.generate(
+            **inputs, max_new_tokens=MAX_NEW_TOKENS, do_sample=False,
+            eos_token_id=tok.eos_token_id, pad_token_id=tok.pad_token_id or tok.eos_token_id,
+        )
     raw = tok.decode(out[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True).strip()
     log(f"  inference {time.time()-t0:.1f}s, output {len(raw)} chars")
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+    # Qwen3: 학습 데이터 50% 가 thinking 포함 → 출력에서 <think>...</think> 제거
+    raw = strip_think_blocks(raw)
     if "```" in raw:
         m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
         if m: raw = m.group(1).strip()
@@ -1083,14 +1262,35 @@ def process_one(tok, mdl, queue_blob):
         log(f"  failed to download {queue_blob.name}: {e}")
         return
 
+    # 실제 추론 (모델 generate) 시작/종료 timestamp 와 소요시간 기록.
+    # FLEX_START 큐 대기 / 모델 다운로드 / 모델 로드 시간을 제외한, 순수 generate 시간.
+    inf_started_at = int(time.time())
+    inf_t0 = time.time()
     try:
         result = run_inference(tok, mdl, payload["siteSummary"], payload["scenarioBrief"])
-        result_obj = {"jobId": job_id, "filename": payload.get("filename"),
-                      "status": "completed", "result": result, "ts": int(time.time())}
+        inf_finished_at = int(time.time())
+        inf_duration_sec = round(time.time() - inf_t0, 2)
+        result_obj = {
+            "jobId": job_id, "filename": payload.get("filename"),
+            "status": "completed", "result": result,
+            "inferenceStartedAt": inf_started_at,
+            "inferenceFinishedAt": inf_finished_at,
+            "inferenceDurationSec": inf_duration_sec,
+            "ts": int(time.time()),
+        }
+        log(f"  ⏱ inference took {inf_duration_sec}s")
     except Exception as e:
-        log(f"  inference exception: {e}")
-        result_obj = {"jobId": job_id, "filename": payload.get("filename"),
-                      "status": "failed", "error": f"{type(e).__name__}: {e}", "ts": int(time.time())}
+        inf_finished_at = int(time.time())
+        inf_duration_sec = round(time.time() - inf_t0, 2)
+        log(f"  inference exception after {inf_duration_sec}s: {e}")
+        result_obj = {
+            "jobId": job_id, "filename": payload.get("filename"),
+            "status": "failed", "error": f"{type(e).__name__}: {e}",
+            "inferenceStartedAt": inf_started_at,
+            "inferenceFinishedAt": inf_finished_at,
+            "inferenceDurationSec": inf_duration_sec,
+            "ts": int(time.time()),
+        }
 
     result_blob = _bucket.blob(RESULT_PFX + f"{job_id}.json")
     result_blob.upload_from_string(json.dumps(result_obj, ensure_ascii=False),

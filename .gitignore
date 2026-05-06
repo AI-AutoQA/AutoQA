@@ -89,17 +89,17 @@ blob-report/
 
 # ── AI model weights ─────────────────────────
 ai/models/*
+ai/qwen3-stage-a-v1/
+ai/qwen3-stage-a-v1-adapter/
+
 !ai/models/.gitkeep
-ai/gemma4-stage3-v1/
-ai/gemma4-stage3-v1/merged_model/
-ai/gemma4-stage3-v1/merged_model_bf16/
-# 모든 stage 가중치/양자화 산출물 (future-proof)
-ai/gemma4-*/
 *.safetensors
 *.gguf
 *.bin
 *.pt
 *.pth
+
+.claude/
 
 # ── Docker ───────────────────────────────────
 infra/.env

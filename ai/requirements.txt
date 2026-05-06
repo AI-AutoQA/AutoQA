@@ -1,3 +1,4 @@
+# FastAPI 서버 (로컬 디버그 라우터 + /health)
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
 pydantic==2.11.3
@@ -6,9 +7,14 @@ python-dotenv==1.1.0
 # AWS 연동 (S3 + SQS)
 boto3>=1.34.0
 
-# Redis 연동 (멱등성 백업용 — 옵션)
+# Redis (멱등성 + 진행 이벤트 publish)
 redis>=5.0.0
 
-# 모델 서빙 — vLLM 운영 추론 엔진. transformers 는 vllm 의존성으로 자동 설치됨.
-# vLLM 0.7+ 가 LoRA 동적 로드 + Gemma multimodal 아키텍처 지원.
-vllm>=0.7.0,<0.8
+# ── 모델 서빙 ─────────────────────────────────────────────────────────
+# vLLM 0.8.5+ : Qwen3 base 아키텍처 정식 지원, --quantization fp8 옵션.
+#   handover §5 의 "vllm 0.7.3 + qwen3 architecture not recognized" 차단 요소 해결을 위해
+#   0.8.x 로 pin. 0.7.x 는 Gemma4 RoPE / Qwen3 인식 모두 실패.
+# transformers 4.57.x : Qwen3 모델이 학습 시 사용한 버전. 4.56 미만은 Qwen3 architecture 미인식.
+# CUDA 12.4 driver 는 베이스 이미지(pytorch:2.5.1-cuda12.4)가 충족.
+vllm>=0.8.5,<0.9
+transformers>=4.57.0,<4.59

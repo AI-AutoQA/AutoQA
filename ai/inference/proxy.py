@@ -13,6 +13,12 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
+# Windows: uvicorn 0.35 + ProactorEventLoop 조합이 WinError 10014 (잘못된 포인터)
+# 를 던지며 startup 직후 죽는 문제 해결. SelectorEventLoop 로 강제.
+if sys.platform == "win32":
+    import asyncio
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
@@ -110,7 +116,8 @@ def get_worker_status() -> dict:
 
 class Job:
     __slots__ = ("id", "filename", "status", "created_at", "queued_at",
-                 "started_at", "finished_at", "result", "error")
+                 "started_at", "finished_at", "result", "error",
+                 "inference_started_at", "inference_finished_at", "inference_duration_sec")
     def __init__(self, jid, fname):
         self.id = jid; self.filename = fname
         self.status = "queued"
@@ -118,12 +125,19 @@ class Job:
         self.queued_at = self.created_at
         self.started_at = None; self.finished_at = None
         self.result = None; self.error = None
+        # 워커가 보내주는 실제 generate 시작/종료/소요시간 (큐 대기 / 모델 로드 제외)
+        self.inference_started_at = None
+        self.inference_finished_at = None
+        self.inference_duration_sec = None
 
     def to_summary(self):
         return {
             "id": self.id, "filename": self.filename, "status": self.status,
             "createdAt": self.created_at, "queuedAt": self.queued_at,
             "startedAt": self.started_at, "finishedAt": self.finished_at,
+            "inferenceStartedAt": self.inference_started_at,
+            "inferenceFinishedAt": self.inference_finished_at,
+            "inferenceDurationSec": self.inference_duration_sec,
             "hasResult": self.result is not None, "error": self.error,
             "progress": {"chunks": 0, "chars": 0, "elapsed": 0},
         }
@@ -287,6 +301,16 @@ def _poll_loop():
                                 job.finished_at = datetime.now().isoformat(timespec="seconds")
                                 if job.started_at is None:
                                     job.started_at = job.finished_at
+                                # 워커가 기록한 실제 추론 timestamp / 소요시간 추출
+                                ist = obj.get("inferenceStartedAt")
+                                ifn = obj.get("inferenceFinishedAt")
+                                idur = obj.get("inferenceDurationSec")
+                                if isinstance(ist, (int, float)):
+                                    job.inference_started_at = datetime.fromtimestamp(ist).isoformat(timespec="seconds")
+                                if isinstance(ifn, (int, float)):
+                                    job.inference_finished_at = datetime.fromtimestamp(ifn).isoformat(timespec="seconds")
+                                if isinstance(idur, (int, float)):
+                                    job.inference_duration_sec = idur
                             except Exception as e:
                                 logger.warning("result parse failed for %s: %s", jid, e)
                     elif jid not in queued:

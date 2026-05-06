@@ -318,10 +318,15 @@
     jobs.forEach(j=>{
       const card = jobsList.querySelector(`.job-card[data-job-id="${j.id}"]`);
       if (!card) return;
+      // 워커가 보내준 실제 추론 시작/종료/소요시간 (큐 대기 + 모델 로드 제외)
+      const infLine = j.inferenceDurationSec != null
+        ? `추론: ${j.inferenceStartedAt||'?'} → ${j.inferenceFinishedAt||'?'} (${j.inferenceDurationSec}s)`
+        : null;
       const meta = [
         `등록: ${j.createdAt||'-'}`,
         j.startedAt?`시작: ${j.startedAt}`:null,
         j.finishedAt?`종료: ${j.finishedAt}`:null,
+        infLine,
         j.status==='running'?`생성: ${j.progress.chars}자 / ${j.progress.elapsed}s`:null,
       ].filter(Boolean).join(' · ');
       const m = card.querySelector('.job-meta');

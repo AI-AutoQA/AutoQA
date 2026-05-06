@@ -1,9 +1,18 @@
 """
-AutoQA 모델 서비스 — Gemma4 + LoRA(Stage3) 추론.
+AutoQA 모델 서비스 — Qwen3-8B Stage A (LoRA merged) vLLM 추론.
 
-운영 환경 (handover §2):
-  - BASE_MODEL_PATH=/models/base/gemma4   (EBS 마운트, HuggingFace cache 아님)
-  - LORA_PATH=/app/models/lora            (Docker 이미지 내장)
+운영 환경 (handover/ai-server-handover.md §2):
+  - 컨테이너 모델 캐시: /models  (호스트 /mnt/nvme/models read-only mount)
+  - BASE_MODEL_PATH 기본값: /models/qwen3-merged (인프라팀이 AMI 에 추가해야 함)
+  - LORA_PATH: 옵션 — 머지 모델 사용 시 빈 값 / 미존재면 무시
+
+Qwen3 특이사항:
+  - ChatML 포맷 (`<|im_start|>...`) — apply_chat_template 사용
+  - enable_thinking=False 필수 (학습 데이터 50% thinking 포함)
+  - 출력에서 <think>...</think> 블록 strip
+  - tokenizer.padding_side = "left"
+  - EOS = <|im_end|> (token id 151645)
+  - vocab 151,936
 
 전처리/프롬프트/정규화 로직은 inference/worker.py 의 검증된 구현을 그대로 가져온다.
 """
@@ -21,17 +30,22 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 # ── 환경 설정 ────────────────────────────────────────────────────────────
-BASE_MODEL_PATH = os.getenv("BASE_MODEL_PATH", "/models/base/gemma4")
-BASE_MODEL_ID   = os.getenv("BASE_MODEL_ID", "google/gemma-4-E4B-it")  # 폴백
-LORA_PATH       = os.getenv("LORA_PATH", "/app/models/lora")
-MAX_NEW_TOKENS  = int(os.getenv("MAX_NEW_TOKENS", "4096"))
+# 인프라(ai-server-handover.md): 컨테이너에 호스트 /mnt/nvme/models 가 /models 로 ro mount.
+# BASE_MODEL_PATH 는 그 하위 경로를 가리켜야 함.
+BASE_MODEL_PATH = os.getenv("BASE_MODEL_PATH", "/models/qwen3-merged")
+BASE_MODEL_ID   = os.getenv("BASE_MODEL_ID", "Qwen/Qwen3-8B")  # HF 폴백 (인터넷 접근 가능 시)
+LORA_PATH       = os.getenv("LORA_PATH", "")  # 비어있으면 LoRA 미사용 (머지 모델)
+# Qwen3 학습 시 max_new_tokens=6144 사용
+MAX_NEW_TOKENS  = int(os.getenv("MAX_NEW_TOKENS", "6144"))
 MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "20000"))
 
-# vLLM 추론 엔진 옵션
-USE_VLLM_LORA       = os.getenv("USE_VLLM_LORA", "1") not in ("0", "false", "False", "")
+# vLLM 추론 엔진 옵션 (Qwen3 8B + L4/L40S/A100 GPU 가정)
+USE_VLLM_LORA       = os.getenv("USE_VLLM_LORA", "0") not in ("0", "false", "False", "")
 VLLM_GPU_MEM_UTIL   = float(os.getenv("VLLM_GPU_MEMORY_UTIL", "0.85"))
-VLLM_MAX_MODEL_LEN  = int(os.getenv("VLLM_MAX_MODEL_LEN", "12288"))  # input + output
-VLLM_MAX_LORA_RANK  = int(os.getenv("VLLM_MAX_LORA_RANK", "16"))     # 어댑터 r=16
+VLLM_MAX_MODEL_LEN  = int(os.getenv("VLLM_MAX_MODEL_LEN", "16384"))  # input + output
+VLLM_MAX_LORA_RANK  = int(os.getenv("VLLM_MAX_LORA_RANK", "32"))     # Qwen3 stage-a r=32
+VLLM_DTYPE          = os.getenv("VLLM_DTYPE", "bfloat16")            # FP8 모델은 "auto"
+VLLM_QUANTIZATION   = os.getenv("VLLM_QUANTIZATION", "")             # FP8 모델은 "fp8"
 
 # 모듈 수준 싱글톤
 _tokenizer    = None  # HF tokenizer (chat_template 적용 용)
@@ -55,7 +69,7 @@ def _resolve_base() -> str:
 
 
 def load_model() -> None:
-    """애플리케이션 시작 시 1회 호출. vLLM 엔진 + (선택) LoRA 어댑터를 GPU 에 상주."""
+    """애플리케이션 시작 시 1회 호출. vLLM 엔진을 GPU 에 상주."""
     global _tokenizer, _engine, _lora_request, _model_label, _loaded
     if _loaded:
         return
@@ -70,18 +84,24 @@ def load_model() -> None:
         return
 
     base_src = _resolve_base()
-    lora_dir = Path(LORA_PATH)
-    has_lora = lora_dir.is_dir() and (lora_dir / "adapter_config.json").exists()
+    lora_dir = Path(LORA_PATH) if LORA_PATH else None
+    has_lora = (
+        lora_dir is not None
+        and lora_dir.is_dir()
+        and (lora_dir / "adapter_config.json").exists()
+    )
     use_lora = USE_VLLM_LORA and has_lora
 
-    # vLLM 엔진 인자
+    # vLLM 엔진 인자 (Qwen3 base + bfloat16; FP8 모델일 땐 quantization=fp8)
     engine_kwargs: dict[str, Any] = {
         "model": base_src,
-        "dtype": "bfloat16",
+        "dtype": VLLM_DTYPE,
         "gpu_memory_utilization": VLLM_GPU_MEM_UTIL,
         "max_model_len": VLLM_MAX_MODEL_LEN,
         "trust_remote_code": True,
     }
+    if VLLM_QUANTIZATION:
+        engine_kwargs["quantization"] = VLLM_QUANTIZATION
     if use_lora:
         engine_kwargs["enable_lora"] = True
         engine_kwargs["max_lora_rank"] = VLLM_MAX_LORA_RANK
@@ -89,28 +109,41 @@ def load_model() -> None:
 
     try:
         t0 = time.time()
-        # 토크나이저: LoRA 디렉터리에 chat_template.jinja 가 있으므로 우선 사용
-        tok_src = str(lora_dir) if has_lora and (lora_dir / "tokenizer.json").exists() else base_src
+        # 토크나이저: Qwen3 chat_template 이 base 디렉터리 안에 있으므로 base_src 우선.
+        # LoRA 디렉터리에 별도 tokenizer 가 있으면(학습 시 저장된 경우) 그것 사용.
+        tok_src = (
+            str(lora_dir)
+            if has_lora and (lora_dir / "tokenizer.json").exists()
+            else base_src
+        )
         logger.info("토크나이저 로드: %s", tok_src)
         _tokenizer = AutoTokenizer.from_pretrained(tok_src, trust_remote_code=True)
+        # Qwen3 필수: padding_side='left' (학습/inference 일관성)
+        _tokenizer.padding_side = "left"
+        if _tokenizer.pad_token_id is None:
+            _tokenizer.pad_token = _tokenizer.eos_token
 
-        logger.info("vLLM 엔진 로드: model=%s lora=%s max_model_len=%d gpu_mem_util=%.2f",
-                    base_src, use_lora, VLLM_MAX_MODEL_LEN, VLLM_GPU_MEM_UTIL)
+        logger.info(
+            "vLLM 엔진 로드: model=%s lora=%s dtype=%s quant=%s max_model_len=%d gpu_mem_util=%.2f",
+            base_src, use_lora, VLLM_DTYPE, VLLM_QUANTIZATION or "-",
+            VLLM_MAX_MODEL_LEN, VLLM_GPU_MEM_UTIL,
+        )
         _engine = LLM(**engine_kwargs)
 
         if use_lora:
             _lora_request = LoRARequest(
-                lora_name="qa-stage3",
+                lora_name="qa-stage-a",
                 lora_int_id=1,
                 lora_path=str(lora_dir),
             )
-            _model_label = "gemma4-stage3-v1"
+            _model_label = "qwen3-stage-a-v1+lora"
         else:
             _lora_request = None
-            _model_label = "gemma4-base" if has_lora else "gemma4-base-no-adapter"
+            _model_label = "qwen3-stage-a-v1" if "qwen3" in base_src.lower() else os.path.basename(base_src)
             if has_lora and not USE_VLLM_LORA:
-                logger.info("USE_VLLM_LORA=0 — LoRA 동적 로드 비활성, base 모델만 사용 "
-                            "(머지된 모델을 BASE_MODEL_PATH 에 두는 것을 권장)")
+                logger.info(
+                    "USE_VLLM_LORA=0 — LoRA 동적 로드 비활성. 머지된 모델을 BASE_MODEL_PATH 에 두는 것을 권장."
+                )
 
         logger.info("vLLM 모델 로드 완료 (%.1fs) — label=%s", time.time() - t0, _model_label)
 
@@ -352,54 +385,114 @@ def _preprocess(site: dict, brief: dict, max_chars: int = MAX_INPUT_CHARS) -> st
     return json.dumps(combined, ensure_ascii=False)
 
 
-def _build_prompt(combined_text: str) -> str:
+# ── 프롬프트 (Qwen3 학습 포맷: 시스템 + [CONTRACT]/[POLICY]/[SITE-SUMMARY]/[ANALYSIS-SUMMARY]/[INSTRUCTION]) ──
+
+QWEN_SYSTEM_PROMPT = (
+    "You are AutoQA, a senior QA engineer that produces a strict JSON test suite "
+    "(QA Execution Contract v2) from a website analysis. "
+    "Follow the [CONTRACT] and [POLICY] sections exactly. "
+    "Output JSON only — no markdown, no explanations, no <think> blocks."
+)
+
+_CONTRACT_BLOCK = (
+    "step.type whitelist (12): goto|click|fill|press|select|check|uncheck|waitFor|scrollToElement|scroll|expect|capture\n"
+    "matcher whitelist (13): toBeVisible|toBeHidden|toHaveText|toContainText|toHaveURL|toContainURL|toHaveValue|toHaveAttribute|toHaveCountGreaterThan|toSatisfyAny|textOrAriaStateChanged|toChangeFromStored|toHaveScrollYLessThanOrEqual\n"
+    "capture.kind whitelist (10): text|innerText|textContent|value|attribute|aria|screenshot|visible|url|scrollY\n"
+    "expectedSignals[].type whitelist (8): urlChanged|urlChangedOptional|domChanged|domChangedOptional|scrollChanged|networkRequest|elementVisible|popupUrlContains\n"
+    "Step shape rules:\n"
+    "  - 모든 step 첫 필드는 \"type\" (\"step\" 사용 금지).\n"
+    "  - expectedSignals 항상 객체 배열: [{\"type\":\"...\", \"required\":true|false}].\n"
+    "  - expect step matcher는 \"assertion\":{\"matcher\":\"...\", \"value\":...} 안.\n"
+    "  - fill step 텍스트는 \"input\":{\"valueTemplate\":\"...\"} 안.\n"
+    "  - select step 값은 \"input\":{\"value\":\"...\"} 안.\n"
+    "  - goto step은 targetRef 금지, \"url\":\"/\" (또는 page url path) 사용.\n"
+    "  - capture step: 반드시 \"targetRef\":{\"nodeId\":\"...\"} 포함 (kind=url/scrollY 도 page-level 이지만 validator 가 strict 하므로 anchor 요소 nodeId 필수).\n"
+    "    \"capture\":{\"kind\":\"text|innerText|textContent|value|attribute|aria|screenshot|visible|url|scrollY\", \"saveAs\":\"key\", \"attributeName\":\"...(kind=attribute일 때만)\"} 형태로 묶을 것.\n"
+    "    captureKind / tag 같은 평탄 필드 절대 만들지 마라. capture 객체 안에만.\n"
+    "  - press step: 평탄 \"key\":\"Enter|Tab|Escape|...\" 형태. \"input\":{\"key\":...} 또는 \"press\":{\"key\":...} 금지 (validator 는 step.key 평탄 위치 요구).\n"
+    "  - waitFor step: \"waitFor\":{\"kind\":\"visible|hidden|attached|detached\"} 형태.\n"
+    "nodeId rules:\n"
+    "  - targetRef.nodeId / assertion.targetRef.nodeId는 [ANALYSIS-SUMMARY] 의 actionCandidates / assertionTargets / elements 의 nodeId 만 허용.\n"
+    "  - 의미 추측한 가짜 ID 금지 (\"node-search-input\", \"node-primary-cta\" 등).\n"
+    "  - 멀티 페이지: 한 시나리오는 한 페이지의 nodeId 만 사용. goto.url 도 그 페이지 url/normalizedPath 와 일치.\n"
+    "URL 변경 검증 (반드시 이 패턴만 사용 — capture+toChangeFromStored 패턴 절대 금지):\n"
+    "  ✓ 올바름: click step 에 \"expectedSignals\":[{\"type\":\"urlChanged\",\"required\":true}] +\n"
+    "    이어지는 expect step \"assertion\":{\"matcher\":\"toContainURL\",\"value\":\"/path\"}.\n"
+    "  ✗ 잘못됨: capture(kind=url, saveAs=u0) → click → expect(matcher=toChangeFromStored, storedKey=u0)\n"
+    "    이유: toChangeFromStored 는 element textContent 변화 검증 전용. URL 비교 용도 아님.\n"
+    "    또한 click 직후 navigation 시 framework retry 가 페이지 mismatch 에러를 일으킴.\n"
+    "  - toChangeFromStored 사용 가능 케이스: capture(kind=text|innerText|textContent, saveAs=K) 한 요소의\n"
+    "    텍스트가 같은 페이지 내 다른 액션 후 변경됐는지 검증할 때만.\n"
+    "Clickable target 선택 (no-op 클릭 방지):\n"
+    "  - <form> 요소 직접 클릭 금지 — 아무 동작도 일으키지 않아 click step 이 timeout 됨.\n"
+    "  - 검색/제출 의도면 actionCandidates 중 purpose=\"search_submit\" 인 button/svg 후보 선택.\n"
+    "  - <form> 안의 <button type=\"submit\"> 또는 click 가능한 명시적 submit 후보를 골라야 함.\n"
+    "Popup / new tab:\n"
+    "  - 후보의 targetUrl 호스트가 다르거나 _blank 의도면 새 탭.\n"
+    "  - 새 탭은 urlChanged / toContainURL 금지. expectedSignals 에 popupUrlContains 사용.\n"
+    "assertionHints → matcher/signal mapping:\n"
+    "  - visible_content_changed → signal=domChanged + matcher=toBeVisible(or toContainText)\n"
+    "  - url_changed → signal=urlChanged + matcher=toContainURL (path)\n"
+    "  - modal_opened → signal=elementVisible + matcher=toBeVisible\n"
+    "  - tab_content_changed → signal=domChanged + matcher=toContainText\n"
+    "Diversity (10개 시나리오를 다양한 archetype 으로): smoke (waitFor+expect), regression (h1+nav+login 가시),\n"
+    "  e2e (form_fill+click+url 변경), authSensitive (login click+url 변경), contentDiscovery (capture text),\n"
+    "  data_variable (fill+toHaveValue), select (dropdown 변경), press (Enter 키 제출),\n"
+    "  capture_variable (text capture+다른요소 toContainText), tab_switch (tab click+domChanged) 등을 섞을 것.\n"
+    "  단순한 \"클릭→urlChanged\" 패턴만 반복 금지.\n"
+    "avoid_auto_generation 패턴: [SITE-SUMMARY].functionalPatterns 에서 이미 제거되어 있으므로 그 패턴으로 시나리오 생성 금지."
+)
+
+_POLICY_BLOCK = (
+    "출력 규칙:\n"
+    "  1. JSON 객체 1개만 출력. 마크다운/설명/코드펜스/<think>블록 모두 금지.\n"
+    "  2. 출력 keys: suiteId, title, description, analysisContext, environment, defaults, scenarios[]\n"
+    "     - analysisContext = {analysisJobId: brief.jobId, finalUrl: brief.page.url, pageTitle: brief.page.title}\n"
+    "     - environment = {baseURL: brief.page.url의 origin, locale: \"ko-KR\", viewport:{width:1920,height:1080}}\n"
+    "     - suiteId = \"DOMAIN-PURPOSE-NNN\"\n"
+    "     - defaults.executionPolicy = {stopOnFailure:false, maxStepRetries:1, timeoutMs:15000, expectTimeoutMs:5000, captureOnFailure:true, captureOnSuccess:false}\n"
+    "     - defaults.safety = {allowExternalNavigation:false, allowFileUpload:false, allowDestructiveAction:false, allowSensitiveAuthAction:false}\n"
+    "  3. scenario shape: {scenarioId, title, priority(\"P0\"|\"P1\"|\"P2\"|\"P3\"), tags[], data{}, preconditions[goto], steps[]}\n"
+    "  4. **시나리오 정확히 10개 생성**. P0 smoke 1개 이상 + P0 regression 1개 이상 포함.\n"
+    "     [CONTRACT] 의 Diversity 가이드대로 10개를 서로 다른 archetype 으로 다양화할 것.\n"
+    "     반복적인 패턴 금지 — 같은 nodeId 클릭만 반복하거나 같은 matcher 만 사용 금지.\n"
+    "  5. 절대 [CONTRACT] 의 whitelist 밖 step.type / matcher / signal 사용 금지."
+)
+
+_INSTRUCTION_BLOCK = (
+    "위 [SITE-SUMMARY] 와 [ANALYSIS-SUMMARY] 를 종합해 QA Execution Contract v2 를 만족하는 "
+    "QA 시나리오 스위트 JSON 1개를 생성하라. 출력은 JSON 본문 한 개로 끝나야 한다."
+)
+
+
+def _build_user_message(combined_text: str) -> str:
+    """학습 입력 포맷과 동일: [CONTRACT] / [POLICY] / [SITE-SUMMARY] / [ANALYSIS-SUMMARY] / [INSTRUCTION]."""
+    try:
+        combined = json.loads(combined_text)
+        site_json = json.dumps(combined.get("siteSummary") or {}, ensure_ascii=False)
+        brief_json = json.dumps(combined.get("scenarioBrief") or {}, ensure_ascii=False)
+    except Exception:
+        site_json = "{}"
+        brief_json = combined_text
     return (
-        "다음은 웹사이트 분석 결과 두 가지를 결합한 JSON이다.\n"
-        "  · siteSummary - 서비스 전체 요약 (functionalPatterns 는 시나리오 생성 가능한 패턴만 포함됨)\n"
-        "  · scenarioBrief - 단일 페이지 (page+actionCandidates...) 또는 멀티 페이지 (pages[] 배열)\n"
-        "    멀티 페이지인 경우: 각 시나리오는 pages[] 중 하나를 선택해서 그 페이지 후보로만 만든다.\n"
-        "이 두 입력을 종합해 QA Execution Contract 규칙에 맞는 QA 시나리오 스위트 JSON을 생성하라.\n"
-        "JSON 외 다른 텍스트(설명, 마크다운, 코드블록)는 절대 출력하지 마라.\n\n"
-        f"{combined_text}\n\n"
-        "━━━ 절대 규칙 (위반 시 검증 실패) ━━━\n"
-        "1. 모든 step의 첫 필드는 \"type\" 이다. \"step\" 절대 사용 금지.\n"
-        "2. expectedSignals 는 항상 객체 배열: [{\"type\":\"...\", \"required\":true|false}]. 문자열 단일값 금지.\n"
-        "3. matcher 는 위 13종 화이트리스트만. urlChanged / domChanged / elementVisible 등은 SIGNAL이지 matcher 아니다.\n"
-        "4. expect step 의 matcher 는 반드시 \"assertion\":{\"matcher\":\"...\", \"value\":...} 객체 안에 들어간다. 평탄하게 두지 마라.\n"
-        "5. fill step 의 텍스트는 \"input\":{\"valueTemplate\":\"...\"} 안에 넣는다. 평탄한 \"value\":\"...\" 금지.\n"
-        "6. select step 의 값은 \"input\":{\"value\":\"...\"} 안에.\n"
-        "7. goto step 은 targetRef 사용 금지. 반드시 \"url\":\"/\" (또는 brief.page.url 의 path) 를 적는다.\n"
-        "8. nodeId 사용 규칙 (절대 위반 금지):\n"
-        "   - targetRef.nodeId 와 assertion.targetRef.nodeId 는 반드시 위 scenarioBrief.actionCandidates[].nodeId\n"
-        "     또는 scenarioBrief.assertionTargets[].nodeId 또는 scenarioBrief.elements[].nodeId 중 하나를\n"
-        "     **그대로 복사**할 것 (예: \"node-381\", \"node-31\", \"node-32\").\n"
-        "   - 의미를 추측해 만든 ID 절대 금지: \"node-search-input\", \"node-primary-cta\",\n"
-        "     \"node-global-nav-link\", \"node-tab-toggle\", \"node-external-link\" 같은 발명된 이름은 모두 잘못.\n"
-        "   - 적합한 후보가 brief에 없으면 그 시나리오 자체를 만들지 말고 다른 후보로 시나리오를 짜라.\n"
-        "   ✓ 올바름:  \"targetRef\": {\"nodeId\": \"node-31\"}   (brief.actionCandidates 에 존재)\n"
-        "   ✗ 잘못됨:  \"targetRef\": {\"nodeId\": \"node-search-input\"}   (brief에 없음, 검증 실패)\n"
-        "9. 페이지 일관성 (멀티 페이지 brief 인 경우 절대 위반 금지):\n"
-        "   - 각 scenario 의 첫 preconditions[0].goto.url 은 반드시 그 시나리오가 사용하는 page 의 url/normalizedPath 와 일치.\n"
-        "   - targetRef.nodeId 는 그 page 의 actionCandidates/elements/assertionTargets 안의 nodeId 만 허용.\n"
-        "   - 다른 page 의 nodeId 를 같은 시나리오에서 섞어 쓰지 마라 (검증 실패로 시나리오 통째 drop 됨).\n"
-        "   - pages[] 의 nodeId 는 'p001_..._:node-31' 같은 qualified 형태이며 그대로 복사해서 써야 한다.\n"
-        "10. 새 탭 / 팝업 검증:\n"
-        "   - 후보의 targetUrl 이 다른 호스트(외부 링크)이거나 target=_blank 의도이면 새 탭으로 열린다.\n"
-        "   - 새 탭은 현재 page URL 이 바뀌지 않으므로 urlChanged / toContainURL 절대 사용 금지.\n"
-        "   - 대신 expectedSignals 에 {\"type\":\"popupUrlContains\",\"urlContains\":\"...\",\"required\":true} 사용.\n"
-        "   - 새 탭 검증 뒤에는 현재 page 에 대한 toContainURL expect 를 추가하지 마라.\n"
-        "11. avoid_auto_generation 패턴: siteSummary.functionalPatterns 에서 이미 제거되어 있으니 그 패턴 후보로 시나리오 만들지 마라.\n\n"
-        "━━━ assertionHints → matcher/signal 매핑 ━━━\n"
-        "후보의 assertionHints 가 \"visible_content_changed\" 면 → signal=\"domChanged\" + matcher=\"toBeVisible\"\n"
-        "후보의 assertionHints 가 \"url_changed\" 면 → signal=\"urlChanged\" + matcher=\"toContainURL\"\n"
-        "후보의 assertionHints 가 \"modal_opened\" 면 → signal=\"elementVisible\" + matcher=\"toBeVisible\"\n"
-        "후보의 assertionHints 가 \"tab_content_changed\" 면 → signal=\"domChanged\" + matcher=\"toContainText\"\n\n"
-        "━━━ 시나리오 1~5개. 화이트리스트 ━━━\n"
-        "step type(12): goto|click|fill|press|select|check|uncheck|waitFor|scrollToElement|scroll|expect|capture\n"
-        "matcher(13): toBeVisible|toBeHidden|toHaveText|toContainText|toHaveURL|toContainURL|toHaveValue|toHaveAttribute|toHaveCountGreaterThan|toSatisfyAny|textOrAriaStateChanged|toChangeFromStored|toHaveScrollYLessThanOrEqual\n"
-        "capture.kind(10): text|innerText|textContent|value|attribute|aria|screenshot|visible|url|scrollY\n"
-        "expectedSignals[].type(8): urlChanged|urlChangedOptional|domChanged|domChangedOptional|scrollChanged|networkRequest|elementVisible|popupUrlContains\n"
+        "[CONTRACT]\n" + _CONTRACT_BLOCK + "\n\n"
+        "[POLICY]\n" + _POLICY_BLOCK + "\n\n"
+        "[SITE-SUMMARY]\n" + site_json + "\n\n"
+        "[ANALYSIS-SUMMARY]\n" + brief_json + "\n\n"
+        "[INSTRUCTION]\n" + _INSTRUCTION_BLOCK
     )
+
+
+def _strip_think_blocks(text: str) -> str:
+    """학습 데이터 50% 가 thinking 포함 → 모델이 가끔 <think>...</think> 출력. 제거."""
+    if "<think>" not in text and "</think>" not in text:
+        return text
+    text = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE)
+    if "<think>" in text:
+        text = text.split("<think>", 1)[0]
+    if "</think>" in text:
+        text = text.split("</think>", 1)[1]
+    return text.strip()
 
 
 # ── 정규화 (inference/worker.py 와 동일) ─────────────────────────────────
@@ -526,8 +619,50 @@ def _normalize_step(step: dict) -> None:
                     step["assertion"]["matcher"] = "toBeVisible"
     if t == "waitFor" and "waitFor" not in step:
         step["waitFor"] = {"kind": "visible"}
-    if t == "capture" and "capture" not in step:
-        step["capture"] = {"kind": "url", "saveAs": step.get("stepId", "captured_value")}
+
+    # capture step 정규화 (inference/worker.py 와 동일)
+    if t == "capture":
+        cap = step.get("capture") if isinstance(step.get("capture"), dict) else {}
+        # 평탄 captureKind / tag / saveAs → capture 객체 안으로 흡수
+        if "captureKind" in step:
+            ck = step.pop("captureKind")
+            if "kind" not in cap or cap.get("kind") in (None, "url"):
+                cap["kind"] = ck
+        if "tag" in step and "saveAs" not in cap:
+            cap["saveAs"] = step.pop("tag")
+        elif "tag" in step:
+            step.pop("tag")
+        if "saveAs" in step and "saveAs" not in cap:
+            cap["saveAs"] = step.pop("saveAs")
+        if "kind" not in cap:
+            cap["kind"] = "url"
+        if "saveAs" not in cap:
+            cap["saveAs"] = step.get("stepId", "captured_value")
+        step["capture"] = cap
+
+    # press step 정규화: validator.js 는 step.key 평탄 위치를 요구.
+    # input.key / press.key 가 있으면 평탄 step.key 로 끌어올림.
+    if t == "press":
+        # input.key → step.key
+        inp = step.get("input")
+        if isinstance(inp, dict) and "key" in inp:
+            if "key" not in step:
+                step["key"] = inp.pop("key")
+            else:
+                inp.pop("key")
+            if not inp:
+                step.pop("input")
+            else:
+                step["input"] = inp
+        # press.key → step.key
+        nested = step.get("press")
+        if isinstance(nested, dict) and "key" in nested:
+            if "key" not in step:
+                step["key"] = nested.get("key")
+            step.pop("press", None)
+        if "key" not in step:
+            step["key"] = "Enter"
+
     if "targetRef" in step and "resolution" not in step:
         step["resolution"] = {"preferred": "analysisRef", "strict": False}
     if "timeoutMs" not in step and t in ("click", "fill", "press", "select", "check", "uncheck",
@@ -683,6 +818,22 @@ def _repair_node_refs(scenario: dict, valid_nids: set[str], purpose_idx: dict[st
         scenario[steps_key] = kept
 
 
+def _ensure_capture_targets(scenario: dict, nodeid_pool) -> None:
+    """validator 가 capture step 에 targetRef 를 강제하므로, 누락 시 anchor nodeId 자동 부여."""
+    pool = list(nodeid_pool) if nodeid_pool else []
+    if not pool:
+        return
+    anchor = pool[0]
+    for steps_key in ("preconditions", "steps"):
+        for step in (scenario.get(steps_key) or []):
+            if step.get("type") != "capture":
+                continue
+            tref = step.get("targetRef")
+            if not (isinstance(tref, dict) and isinstance(tref.get("nodeId"), str) and tref.get("nodeId")):
+                step["targetRef"] = {"nodeId": anchor}
+                step.setdefault("resolution", {"preferred": "analysisRef", "strict": False})
+
+
 def _qualify_node_refs(scenario: dict, short_to_qualified: dict[str, str]) -> None:
     """모든 step의 targetRef.nodeId / assertion.targetRef.nodeId 를
     short form('node-31') 이면 qualified form('p001_..._:node-31') 으로 복원.
@@ -721,6 +872,86 @@ def _populate_data_for_templates(scenario: dict) -> None:
             data[ref] = _DATA_DEFAULTS.get(ref.lower(), f"테스트_{ref}")
 
 
+def _convert_url_change_pattern(scenario: dict) -> None:
+    """학습 모델이 자주 만드는 잘못된 URL 변경 검증 패턴을 validator-호환 패턴으로 자동 변환.
+
+    잘못된 패턴 (모델 출력):
+        capture(kind=url, saveAs=K) → click → expect(matcher=toChangeFromStored, storedKey=K)
+    올바른 패턴 (변환 후):
+        click(expectedSignals=[urlChanged]) → expect(matcher=toContainURL, value="/")
+        (capture step 은 redundant 해서 제거)
+
+    이유:
+      - toChangeFromStored 는 element textContent 변화 검증 전용. URL 비교 용도 아님.
+      - capture step 자체가 validator 에러(targetRef 누락) / 시맨틱 오해 유발.
+      - urlChanged signal 을 click 에 붙이면 framework 가 navigation 을 예상해서 retry 안 함.
+
+    text/innerText/textContent capture + toChangeFromStored 조합은 보존 (정상 사용).
+    """
+    steps = scenario.get("steps") or []
+    if not steps:
+        return
+
+    url_captures: dict[str, int] = {}
+    for i, step in enumerate(steps):
+        if step.get("type") != "capture":
+            continue
+        cap = step.get("capture") if isinstance(step.get("capture"), dict) else {}
+        if cap.get("kind") == "url":
+            save_as = cap.get("saveAs")
+            if isinstance(save_as, str) and save_as:
+                url_captures[save_as] = i
+
+    if not url_captures:
+        return
+
+    drop_indices: set[int] = set()
+    for i, step in enumerate(steps):
+        if step.get("type") != "expect":
+            continue
+        a = step.get("assertion") if isinstance(step.get("assertion"), dict) else {}
+        if a.get("matcher") != "toChangeFromStored":
+            continue
+        stored_key = a.get("storedKey")
+        if stored_key not in url_captures:
+            continue  # text 등 다른 kind capture 와 매칭 — 정상 사용, 보존
+        capture_idx = url_captures[stored_key]
+        if capture_idx >= i:
+            continue  # capture 가 expect 뒤 — 비정상 순서, 패스
+
+        # capture 와 expect 사이의 click 찾기
+        click_step = None
+        for j in range(capture_idx + 1, i):
+            if steps[j].get("type") == "click":
+                click_step = steps[j]
+                break
+        if click_step is None:
+            continue
+
+        # 1. click 에 urlChanged signal 추가 (이미 있으면 중복 안 함)
+        sigs = click_step.get("expectedSignals") or []
+        if not any(
+            isinstance(s, dict) and s.get("type") in ("urlChanged", "urlChangedOptional")
+            for s in sigs
+        ):
+            sigs.append({"type": "urlChanged", "required": True})
+        click_step["expectedSignals"] = sigs
+
+        # 2. expect 를 toContainURL 로 변환 (page-level 검증)
+        a["matcher"] = "toContainURL"
+        a["value"] = "/"
+        a.pop("storedKey", None)
+        a.pop("targetRef", None)
+        a.pop("resolution", None)
+        step["assertion"] = a
+
+        # 3. redundant 한 url-capture step 드롭
+        drop_indices.add(capture_idx)
+
+    if drop_indices:
+        scenario["steps"] = [s for i, s in enumerate(steps) if i not in drop_indices]
+
+
 # ── 페이지별 검증 ─────────────────────────────────────────────────────────
 
 def _path_of(url_or_path: str | None) -> str:
@@ -744,9 +975,7 @@ def _path_of(url_or_path: str | None) -> str:
 
 
 def _build_pages_lookup(slim_brief_multi: dict | None) -> list[dict]:
-    """멀티 페이지 slim brief 의 각 페이지에 대해 검증용 메타 계산.
-    Returns: [{ pageIndex, path, valid_nids:set, purpose_idx:dict, popup_nids:set }, ...]
-    popup_nids: targetUrl 이 cross-host 라 popup 검증 대상인 후보 nodeId."""
+    """멀티 페이지 slim brief 의 각 페이지에 대해 검증용 메타 계산."""
     out = []
     if not isinstance(slim_brief_multi, dict):
         return out
@@ -843,25 +1072,43 @@ def _filter_scenarios_for_page_binding(result: dict, pages_lookup: list[dict]) -
         return
     scenarios = result.get("scenarios") or []
     kept: list[dict] = []
+    drops_no_page = 0
+    drops_no_action = 0
+    drops_no_valid_target = 0
     for sc in scenarios:
         if not isinstance(sc, dict):
             continue
         page = _pick_page_for_scenario(sc, pages_lookup)
         if page is None:
+            drops_no_page += 1
+            logger.warning("scenario 드롭 (페이지 매칭 실패): id=%s",
+                           sc.get("scenarioId", "?"))
             continue
         _repair_node_refs(sc, page["valid_nids"], page["purpose_idx"])
+        _ensure_capture_targets(sc, page["valid_nids"])
         steps = sc.get("steps") or []
         action_steps = [s for s in steps if s.get("type") not in ("goto",)]
         if not action_steps:
+            drops_no_action += 1
+            logger.warning("scenario 드롭 (action step 없음): id=%s",
+                           sc.get("scenarioId", "?"))
             continue
         valid_action_steps = [
             s for s in action_steps
             if isinstance(s.get("targetRef"), dict) and s["targetRef"].get("nodeId") in page["valid_nids"]
         ]
         if not valid_action_steps:
+            drops_no_valid_target += 1
+            logger.warning("scenario 드롭 (모든 nodeId invalid): id=%s",
+                           sc.get("scenarioId", "?"))
             continue
         _fix_popup_signals(sc, page["popup_nids"])
         kept.append(sc)
+    if drops_no_page or drops_no_action or drops_no_valid_target:
+        logger.info("멀티페이지 page-binding 결과: kept=%d, dropped=%d (no_page=%d, no_action=%d, no_valid_target=%d)",
+                    len(kept),
+                    drops_no_page + drops_no_action + drops_no_valid_target,
+                    drops_no_page, drops_no_action, drops_no_valid_target)
     result["scenarios"] = kept
 
 
@@ -873,16 +1120,12 @@ def _normalize_qa_output(result: dict, brief: dict | None = None) -> dict:
       - 모든 nodeId 를 qualified 형태(p001_..._:node-31)로 복원 — QA executor 가 strict match"""
     if not isinstance(result, dict):
         return result
-    # 입력 brief 가 qualified 형태인지, 멀티 페이지인지 판별.
     is_qualified = _brief_has_qualified_ids(brief)
     slim_brief = _slim_brief(brief) if is_qualified else brief
     is_multi_page = isinstance(slim_brief, dict) and isinstance(slim_brief.get("pages"), list)
 
-    # 단일 페이지: 기존 strip/repair/qualify 라운드트립.
-    # 멀티 페이지: qualified id 보존 — 페이지별 검증으로 page binding 강제.
     if is_multi_page:
         pages_lookup = _build_pages_lookup(slim_brief)
-        # brief_lookup 은 모든 페이지 element 텍스트를 합쳐서 (assertion value 채우기 용)
         brief_lookup: dict[str, str] = {}
         for pl_page in slim_brief.get("pages") or []:
             for src in ("actionCandidates", "assertionTargets", "elements"):
@@ -898,7 +1141,7 @@ def _normalize_qa_output(result: dict, brief: dict | None = None) -> dict:
             valid_nids |= pl["valid_nids"]
             for k, v in pl["purpose_idx"].items():
                 purpose_idx.setdefault(k, []).extend(v)
-        short_to_qualified: dict[str, str] = {}  # 멀티 페이지는 이미 qualified
+        short_to_qualified: dict[str, str] = {}
     else:
         pages_lookup = []
         short_to_qualified = _build_short_to_qualified_map(brief if is_qualified else None)
@@ -939,15 +1182,19 @@ def _normalize_qa_output(result: dict, brief: dict | None = None) -> dict:
             if step.get("stepId") == "s-auto":
                 step["stepId"] = f"s{step_idx + 1}"
         _populate_data_for_templates(sc)
-        # 단일 페이지: 합산 valid_nids 로 invalid nodeId 복구 (멀티는 아래 page-binding 단계에서 페이지별 처리)
+        # 학습 모델이 자주 만드는 잘못된 URL 변경 패턴 자동 변환:
+        # capture(url)+toChangeFromStored → click(urlChanged)+toContainURL.
+        # 단일/멀티 페이지 공통 — qualify/page-binding 전에 변환해야 step 인덱스가 안정.
+        _convert_url_change_pattern(sc)
+        # 단일 페이지: 합산 valid_nids 로 invalid nodeId 복구 + capture anchor 부여
         if not is_multi_page and valid_nids:
             _repair_node_refs(sc, valid_nids, purpose_idx)
+            _ensure_capture_targets(sc, valid_nids)
         # 단일 페이지: short → qualified 복원
         if short_to_qualified:
             _qualify_node_refs(sc, short_to_qualified)
 
     # 멀티 페이지: scenario 별로 goto.url 매칭 페이지 찾고, 그 페이지 후보로만 검증/복구.
-    # popup 후보(cross-host)는 popupUrlContains 변환. 매칭 실패 / 모든 nodeId invalid 인 scenario 는 drop.
     if is_multi_page:
         _filter_scenarios_for_page_binding(result, pages_lookup)
     return result
@@ -974,6 +1221,7 @@ def generate_scenarios(
         RuntimeError: 모델 미적재 / 추론 실패
     """
     if _engine is None or _tokenizer is None:
+        logger.error("generate_scenarios 호출됐으나 모델 미적재")
         raise RuntimeError("model not loaded")
 
     from vllm import SamplingParams
@@ -982,11 +1230,26 @@ def generate_scenarios(
     max_new_tokens  = int(opts.get("max_new_tokens") or MAX_NEW_TOKENS)
     max_input_chars = int(opts.get("max_input_chars") or MAX_INPUT_CHARS)
 
+    logger.info("generate_scenarios 시작 (max_new_tokens=%d, max_input_chars=%d, model=%s)",
+                max_new_tokens, max_input_chars, _model_label)
+
+    t_pre = time.time()
     combined = _preprocess(summary, brief, max_chars=max_input_chars)
+    logger.info("전처리 완료: combined_input=%d chars (%.2fs)",
+                len(combined), time.time() - t_pre)
+
+    messages = [
+        {"role": "system", "content": QWEN_SYSTEM_PROMPT},
+        {"role": "user", "content": _build_user_message(combined)},
+    ]
+    # Qwen3 chat_template 의 enable_thinking=False 분기는 add_generation_prompt 시
+    # '<|im_start|>assistant\n<think>\n\n</think>\n\n' 를 미리 채워 thinking 모드 차단.
     prompt = _tokenizer.apply_chat_template(
-        [{"role": "user", "content": _build_prompt(combined)}],
-        tokenize=False, add_generation_prompt=True,
+        messages, tokenize=False, add_generation_prompt=True, enable_thinking=False,
     )
+    prompt_tokens = len(_tokenizer.encode(prompt))
+    logger.info("프롬프트 빌드 완료: prompt_chars=%d prompt_tokens=%d",
+                len(prompt), prompt_tokens)
 
     sampling = SamplingParams(
         max_tokens=max_new_tokens,
@@ -994,6 +1257,7 @@ def generate_scenarios(
         skip_special_tokens=True,
     )
 
+    logger.info("vLLM generate 호출 시작 (lora=%s)", "on" if _lora_request else "off")
     t0 = time.time()
     results = _engine.generate(
         [prompt], sampling,
@@ -1003,21 +1267,40 @@ def generate_scenarios(
     output = results[0].outputs[0]
     raw = (output.text or "").strip()
     tokens_generated = len(output.token_ids)
+    logger.info("vLLM generate 완료: %.2fs, tokens=%d, raw_chars=%d (finish=%s)",
+                elapsed, tokens_generated, len(raw), output.finish_reason)
 
+    # Qwen3: <think>...</think> 가 출력에 섞여 들어올 수 있어 제거 후 JSON 파싱
+    pre_strip_len = len(raw)
+    raw = _strip_think_blocks(raw)
+    if pre_strip_len != len(raw):
+        logger.info("<think> 블록 제거: %d → %d chars", pre_strip_len, len(raw))
     if "```" in raw:
+        logger.info("코드 펜스 감지 — JSON 본문 추출")
         m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
         if m:
             raw = m.group(1).strip()
 
     try:
         parsed = json.loads(raw)
+        scenarios_raw = len(parsed.get("scenarios") or [])
+        logger.info("JSON 파싱 성공: scenarios=%d (정규화 전)", scenarios_raw)
     except json.JSONDecodeError as e:
-        logger.warning("모델 출력 JSON 파싱 실패 line=%s col=%s", e.lineno, e.colno)
+        logger.warning("모델 출력 JSON 파싱 실패 line=%s col=%s — preview=%r",
+                       e.lineno, e.colno, raw[:200])
         raise RuntimeError(f"model output not valid JSON: {e}") from e
 
+    t_norm = time.time()
     normalized = _normalize_qa_output(parsed, brief=brief)
+    scenarios_after = len(normalized.get("scenarios") or [])
+    logger.info("정규화 완료: scenarios %d → %d (%.2fs)",
+                scenarios_raw, scenarios_after, time.time() - t_norm)
+
     stats = {
         "inference_seconds": round(elapsed, 2),
         "tokens_generated": tokens_generated,
+        "prompt_tokens": prompt_tokens,
+        "scenarios_raw": scenarios_raw,
+        "scenarios_normalized": scenarios_after,
     }
     return normalized, _model_label, stats

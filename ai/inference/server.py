@@ -39,7 +39,8 @@ logger = logging.getLogger(__name__)
 THIS_DIR        = Path(__file__).parent
 MODEL_DIR       = Path(os.getenv("MODEL_DIR", str(THIS_DIR / "model")))
 GCS_MODEL_URI   = os.getenv("GCS_MODEL_URI", "")  # 비어있으면 스킵
-MAX_NEW_TOKENS  = int(os.getenv("MAX_NEW_TOKENS", "4096"))
+# Qwen3-8B: 학습 시 max_new_tokens=6144 사용
+MAX_NEW_TOKENS  = int(os.getenv("MAX_NEW_TOKENS", "6144"))
 MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "20000"))
 
 _tokenizer = None
@@ -89,13 +90,18 @@ def _load_model() -> None:
 
     logger.info("[1/2] 토크나이저 로드 중...")
     _tokenizer = AutoTokenizer.from_pretrained(str(MODEL_DIR))
+    # Qwen3 필수: padding_side='left' (학습/inference 일관성)
+    _tokenizer.padding_side = "left"
+    if _tokenizer.pad_token_id is None:
+        _tokenizer.pad_token = _tokenizer.eos_token
 
     use_gpu = torch.cuda.is_available()
     if use_gpu:
         gpu_name = torch.cuda.get_device_name(0)
         vram_gb = torch.cuda.get_device_properties(0).total_memory / 1024 ** 3
         logger.info("[2/2] GPU=%s VRAM=%.1fGB", gpu_name, vram_gb)
-        # L4 24GB라면 bf16 풀 로드 가능. VRAM < 18GB면 4-bit 양자화로 fallback.
+        # Qwen3-8B bf16 ≈ 16GB. L4/RTX 4090 24GB / L40S 48GB 면 bf16 풀 로드 가능.
+        # VRAM < 20GB → 4-bit NF4 fallback.
         if vram_gb >= 20:
             logger.info("[2/2] bf16 풀 로드 (양자화 없음, 최고 품질)")
             load_kwargs = {
@@ -224,31 +230,112 @@ def preprocess(site_summary: dict[str, Any], scenario_brief: dict[str, Any]) -> 
     return json.dumps(combined, ensure_ascii=False)
 
 
-# ── 프롬프트 ────────────────────────────────────────────────────────────
+# ── 프롬프트 (Qwen3 학습 포맷: 시스템 + [CONTRACT]/[POLICY]/[SITE-SUMMARY]/[ANALYSIS-SUMMARY]/[INSTRUCTION]) ──
 
-def _build_qa_prompt(combined_text: str) -> str:
+QWEN_SYSTEM_PROMPT = (
+    "You are AutoQA, a senior QA engineer that produces a strict JSON test suite "
+    "(QA Execution Contract v2) from a website analysis. "
+    "Follow the [CONTRACT] and [POLICY] sections exactly. "
+    "Output JSON only — no markdown, no explanations, no <think> blocks."
+)
+
+_CONTRACT_BLOCK = (
+    "step.type whitelist (12): goto|click|fill|press|select|check|uncheck|waitFor|scrollToElement|scroll|expect|capture\n"
+    "matcher whitelist (13): toBeVisible|toBeHidden|toHaveText|toContainText|toHaveURL|toContainURL|toHaveValue|toHaveAttribute|toHaveCountGreaterThan|toSatisfyAny|textOrAriaStateChanged|toChangeFromStored|toHaveScrollYLessThanOrEqual\n"
+    "capture.kind whitelist (10): text|innerText|textContent|value|attribute|aria|screenshot|visible|url|scrollY\n"
+    "expectedSignals[].type whitelist (8): urlChanged|urlChangedOptional|domChanged|domChangedOptional|scrollChanged|networkRequest|elementVisible|popupUrlContains\n"
+    "Step shape rules:\n"
+    "  - 모든 step 첫 필드는 \"type\" (\"step\" 사용 금지).\n"
+    "  - expectedSignals 항상 객체 배열: [{\"type\":\"...\", \"required\":true|false}].\n"
+    "  - expect step matcher는 \"assertion\":{\"matcher\":\"...\", \"value\":...} 안.\n"
+    "  - fill step 텍스트는 \"input\":{\"valueTemplate\":\"...\"} 안.\n"
+    "  - select step 값은 \"input\":{\"value\":\"...\"} 안.\n"
+    "  - goto step은 targetRef 금지, \"url\":\"/\" (또는 page url path) 사용.\n"
+    "  - capture step: 반드시 \"targetRef\":{\"nodeId\":\"...\"} 포함 (kind=url/scrollY 도 anchor 요소 nodeId 필수).\n"
+    "    \"capture\":{\"kind\":\"text|innerText|textContent|value|attribute|aria|screenshot|visible|url|scrollY\", \"saveAs\":\"key\", \"attributeName\":\"...(kind=attribute일 때만)\"} 형태로 묶을 것.\n"
+    "    captureKind / tag 같은 평탄 필드 절대 만들지 마라. capture 객체 안에만.\n"
+    "  - press step: 평탄 \"key\":\"Enter|Tab|Escape|...\" 형태. \"input\":{\"key\":...} 또는 \"press\":{\"key\":...} 금지 (validator 는 step.key 평탄 위치 요구).\n"
+    "  - waitFor step: \"waitFor\":{\"kind\":\"visible|hidden|attached|detached\"} 형태.\n"
+    "nodeId rules:\n"
+    "  - targetRef.nodeId / assertion.targetRef.nodeId는 [ANALYSIS-SUMMARY] 의 actionCandidates / assertionTargets / elements 의 nodeId 만 허용.\n"
+    "  - 의미 추측한 가짜 ID 금지 (\"node-search-input\", \"node-primary-cta\" 등).\n"
+    "URL 변경 검증 (반드시 이 패턴만 사용 — capture+toChangeFromStored 패턴 절대 금지):\n"
+    "  ✓ 올바름: click step 에 \"expectedSignals\":[{\"type\":\"urlChanged\",\"required\":true}] +\n"
+    "    이어지는 expect step \"assertion\":{\"matcher\":\"toContainURL\",\"value\":\"/path\"}.\n"
+    "  ✗ 잘못됨: capture(kind=url, saveAs=u0) → click → expect(matcher=toChangeFromStored, storedKey=u0)\n"
+    "    이유: toChangeFromStored 는 element textContent 변화 검증 전용. URL 비교 용도 아님.\n"
+    "  - toChangeFromStored 사용 가능 케이스: capture(kind=text|innerText|textContent, saveAs=K) 한 요소의\n"
+    "    텍스트가 같은 페이지 내 다른 액션 후 변경됐는지 검증할 때만.\n"
+    "Clickable target 선택 (no-op 클릭 방지):\n"
+    "  - <form> 요소 직접 클릭 금지 — 아무 동작도 일으키지 않아 click step 이 timeout 됨.\n"
+    "  - 검색/제출 의도면 actionCandidates 중 purpose=\"search_submit\" 인 button/svg 후보 선택.\n"
+    "  - <form> 안의 <button type=\"submit\"> 또는 click 가능한 명시적 submit 후보를 골라야 함.\n"
+    "Popup / new tab:\n"
+    "  - 후보의 targetUrl 호스트가 다르거나 _blank 의도면 새 탭.\n"
+    "  - 새 탭은 urlChanged / toContainURL 금지. expectedSignals 에 popupUrlContains 사용.\n"
+    "assertionHints → matcher/signal mapping:\n"
+    "  - visible_content_changed → signal=domChanged + matcher=toBeVisible(or toContainText)\n"
+    "  - url_changed → signal=urlChanged + matcher=toContainURL (path)\n"
+    "  - modal_opened → signal=elementVisible + matcher=toBeVisible\n"
+    "  - tab_content_changed → signal=domChanged + matcher=toContainText\n"
+    "Diversity (10개 시나리오를 다양한 archetype 으로): smoke (waitFor+expect), regression (h1+nav+login 가시),\n"
+    "  e2e (form_fill+click+url 변경), authSensitive (login click+url 변경), contentDiscovery (capture text),\n"
+    "  data_variable (fill+toHaveValue), select (dropdown 변경), press (Enter 키 제출),\n"
+    "  capture_variable (text capture+다른요소 toContainText), tab_switch (tab click+domChanged) 등을 섞을 것.\n"
+    "  단순한 \"클릭→urlChanged\" 패턴만 반복 금지.\n"
+    "avoid_auto_generation 패턴: [SITE-SUMMARY].functionalPatterns 에서 이미 제거되어 있으므로 그 패턴으로 시나리오 생성 금지."
+)
+
+_POLICY_BLOCK = (
+    "출력 규칙:\n"
+    "  1. JSON 객체 1개만 출력. 마크다운/설명/코드펜스/<think>블록 모두 금지.\n"
+    "  2. 출력 keys: suiteId, title, description, analysisContext, environment, defaults, scenarios[]\n"
+    "     - analysisContext = {analysisJobId: brief.jobId, finalUrl: brief.page.url, pageTitle: brief.page.title}\n"
+    "     - environment = {baseURL: brief.page.url의 origin, locale: \"ko-KR\", viewport:{width:1920,height:1080}}\n"
+    "     - suiteId = \"DOMAIN-PURPOSE-NNN\"\n"
+    "     - defaults.executionPolicy = {stopOnFailure:false, maxStepRetries:1, timeoutMs:15000, expectTimeoutMs:5000, captureOnFailure:true, captureOnSuccess:false}\n"
+    "     - defaults.safety = {allowExternalNavigation:false, allowFileUpload:false, allowDestructiveAction:false, allowSensitiveAuthAction:false}\n"
+    "  3. scenario shape: {scenarioId, title, priority(\"P0\"|\"P1\"|\"P2\"|\"P3\"), tags[], data{}, preconditions[goto], steps[]}\n"
+    "  4. **시나리오 정확히 10개 생성**. P0 smoke 1개 이상 + P0 regression 1개 이상 포함.\n"
+    "     [CONTRACT] 의 Diversity 가이드대로 10개를 서로 다른 archetype 으로 다양화할 것.\n"
+    "     반복적인 패턴 금지 — 같은 nodeId 클릭만 반복하거나 같은 matcher 만 사용 금지.\n"
+    "  5. 절대 [CONTRACT] 의 whitelist 밖 step.type / matcher / signal 사용 금지."
+)
+
+_INSTRUCTION_BLOCK = (
+    "위 [SITE-SUMMARY] 와 [ANALYSIS-SUMMARY] 를 종합해 QA Execution Contract v2 를 만족하는 "
+    "QA 시나리오 스위트 JSON 1개를 생성하라. 출력은 JSON 본문 한 개로 끝나야 한다."
+)
+
+
+def _build_user_message(combined_text: str) -> str:
+    """학습 입력 포맷과 동일: [CONTRACT] / [POLICY] / [SITE-SUMMARY] / [ANALYSIS-SUMMARY] / [INSTRUCTION]."""
+    try:
+        combined = json.loads(combined_text)
+        site_json = json.dumps(combined.get("siteSummary") or {}, ensure_ascii=False)
+        brief_json = json.dumps(combined.get("scenarioBrief") or {}, ensure_ascii=False)
+    except Exception:
+        site_json = "{}"
+        brief_json = combined_text
     return (
-        "다음은 웹사이트 분석 결과 두 가지를 결합한 JSON이다.\n"
-        "  · siteSummary   - 서비스 전체 요약\n"
-        "  · scenarioBrief - 이번 시나리오를 생성할 단일 페이지 (actionCandidates, assertionTargets, elements)\n"
-        "이 두 입력을 종합하여 QA Execution Contract 규칙에 맞는 QA 시나리오 스위트 JSON을 생성하라.\n"
-        "JSON 외 다른 텍스트(설명, 마크다운, 코드블록)는 절대 출력하지 마라.\n\n"
-        f"{combined_text}\n\n"
-        "출력은 다음 키만 포함:\n"
-        "{ suiteId, title, description, analysisContext, environment, defaults, scenarios[] }\n"
-        "- analysisContext = { analysisJobId: scenarioBrief.jobId, finalUrl: scenarioBrief.page.url, pageTitle: scenarioBrief.page.title }\n"
-        "- environment = { baseURL: scenarioBrief.page.url 의 origin, locale: \"ko-KR\", viewport: {width:1920,height:1080} }\n"
-        "- suiteId = \"DOMAIN-PURPOSE-NNN\"\n"
-        "- defaults.executionPolicy = { stopOnFailure:false, maxStepRetries:1, timeoutMs:15000, expectTimeoutMs:5000, captureOnFailure:true, captureOnSuccess:false }\n"
-        "- defaults.safety = { allowExternalNavigation:false, allowFileUpload:false, allowDestructiveAction:false, allowSensitiveAuthAction:false }\n"
-        "- 각 scenario: { scenarioId, title, priority:\"P0|P1|P2|P3\", tags:[], data:{}, preconditions:[goto], steps:[] }\n"
-        "- step type 12종: goto|click|fill|press|select|check|uncheck|waitFor|scrollToElement|scroll|expect|capture\n"
-        "- matcher 13종: toBeVisible|toBeHidden|toHaveText|toContainText|toHaveURL|toContainURL|toHaveValue|toHaveAttribute|toHaveCountGreaterThan|toSatisfyAny|textOrAriaStateChanged|toChangeFromStored|toHaveScrollYLessThanOrEqual\n"
-        "- capture.kind 10종: text|innerText|textContent|value|attribute|aria|screenshot|visible|url|scrollY\n"
-        "- expectedSignal 7종: urlChanged|urlChangedOptional|domChanged|domChangedOptional|scrollChanged|networkRequest|elementVisible\n"
-        "- targetRef = { \"nodeId\": \"node-XX\" } 객체로. nodeId는 scenarioBrief 안에서만 선택. 절대 새로 만들지 마라.\n"
-        "- 시나리오 1~5개. P0 smoke 1개 필수. 다양한 사용자 의도(검색·로그인·내비·CTA·모달 등)를 다룸.\n"
+        "[CONTRACT]\n" + _CONTRACT_BLOCK + "\n\n"
+        "[POLICY]\n" + _POLICY_BLOCK + "\n\n"
+        "[SITE-SUMMARY]\n" + site_json + "\n\n"
+        "[ANALYSIS-SUMMARY]\n" + brief_json + "\n\n"
+        "[INSTRUCTION]\n" + _INSTRUCTION_BLOCK
     )
+
+
+def _strip_think_blocks(text: str) -> str:
+    """학습 데이터 50% 가 thinking 포함 → 모델이 가끔 <think>...</think> 출력. 제거."""
+    if "<think>" not in text and "</think>" not in text:
+        return text
+    text = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE)
+    if "<think>" in text:
+        text = text.split("<think>", 1)[0]
+    if "</think>" in text:
+        text = text.split("</think>", 1)[1]
+    return text.strip()
 
 
 # ── 추론 ────────────────────────────────────────────────────────────────
@@ -258,9 +345,14 @@ def _run_inference(site_summary, scenario_brief, progress_cb=None):
     from transformers import TextIteratorStreamer
 
     combined_text = preprocess(site_summary, scenario_brief)
-    user_content = _build_qa_prompt(combined_text)
-    messages = [{"role": "user", "content": user_content}]
-    prompt = _tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    messages = [
+        {"role": "system", "content": QWEN_SYSTEM_PROMPT},
+        {"role": "user", "content": _build_user_message(combined_text)},
+    ]
+    # Qwen3 chat_template: enable_thinking=False 시 assistant 첫 부분에 빈 <think>...</think> 미리 채워서 thinking 모드 차단.
+    prompt = _tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True, enable_thinking=False,
+    )
     inputs = _tokenizer(prompt, return_tensors="pt").to(_model.device)
 
     streamer = TextIteratorStreamer(_tokenizer, skip_special_tokens=True, skip_prompt=True)
@@ -268,7 +360,8 @@ def _run_inference(site_summary, scenario_brief, progress_cb=None):
         **inputs,
         max_new_tokens=MAX_NEW_TOKENS,
         do_sample=False,
-        pad_token_id=_tokenizer.eos_token_id,
+        eos_token_id=_tokenizer.eos_token_id,
+        pad_token_id=_tokenizer.pad_token_id or _tokenizer.eos_token_id,
         streamer=streamer,
     )
     t0 = time.time()
@@ -295,7 +388,8 @@ def _run_inference(site_summary, scenario_brief, progress_cb=None):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    raw = raw.strip()
+    # Qwen3: <think>...</think> 가 출력에 섞여 들어올 수 있어 제거 후 JSON 파싱
+    raw = _strip_think_blocks(raw.strip())
     if "```" in raw:
         m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
         if m:

@@ -2,6 +2,10 @@
 
 # 16GB 병합 모델 — 이미지에 들어가지 않지만 build context로 전송되면 빌드가 매우 느림
 gemma4-stage3-v1/
+qwen3-stage-a-v1/
+
+# 주의: qwen3-stage-a-v1-adapter/ 는 LoRA 어댑터로 이미지에 포함되어야 하므로
+#       .dockerignore 에 넣지 않는다. (Dockerfile 의 COPY qwen3-stage-a-v1-adapter ./lora)
 
 # Vertex/GCP 전용 워커 — AWS 이미지에 불필요
 inference/

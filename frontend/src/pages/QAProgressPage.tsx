@@ -222,6 +222,7 @@ export default function QAProgressPage() {
 
   const [executeError, setExecuteError] = useState<string | null>(null)
   const [executeSummary, setExecuteSummary] = useState<QaExecuteDoneData | null>(null)
+  const [expandedPages, setExpandedPages] = useState<Set<number>>(() => new Set([0]))
   const reportId = jobId ?? null
   const driveByWsRef = useRef<boolean>(!!reportId)
   driveByWsRef.current = !!reportId
@@ -509,25 +510,81 @@ export default function QAProgressPage() {
             </div>
 
             <div className="qalive-page-list">
-              {pages.map((p, i) => (
-                <button
-                  type="button"
-                  key={p.id}
-                  className={['qa-page-item', selectedPageIdx === i ? 'active' : '']
-                    .filter(Boolean)
-                    .join(' ')}
-                  onClick={() => onSelectPage(i)}
-                >
-                  <span className={`qa-page-status ${p.status}`} />
-                  <div className="qa-page-info">
-                    <div className="qa-page-name">{p.name}</div>
-                    <div className="qa-page-url">{p.url}</div>
+              {pages.map((p, i) => {
+                const isExpanded = expandedPages.has(i)
+                const isActive = selectedPageIdx === i
+                const onTogglePage = () => {
+                  setExpandedPages((prev) => {
+                    const next = new Set(prev)
+                    if (next.has(i)) next.delete(i)
+                    else next.add(i)
+                    return next
+                  })
+                  onSelectPage(i)
+                }
+                const pageSteps = QA_PAGES[i]?.steps ?? []
+                return (
+                  <div
+                    key={p.id}
+                    className={[
+                      'qa-page-group',
+                      isExpanded ? 'expanded' : '',
+                      isActive ? 'active' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                  >
+                    <button
+                      type="button"
+                      className="qa-page-item"
+                      onClick={onTogglePage}
+                      aria-expanded={isExpanded}
+                    >
+                      <span className={`qa-page-status ${p.status}`} />
+                      <div className="qa-page-info">
+                        <div className="qa-page-name">{p.name}</div>
+                        <div className="qa-page-url">{p.url}</div>
+                      </div>
+                      <div className="qa-page-num">
+                        {p.completedSteps}/{p.totalSteps}
+                      </div>
+                      <span className="qa-page-chev" aria-hidden>
+                        ⌄
+                      </span>
+                    </button>
+                    <div className="qa-step-list-wrap">
+                      <div className="qa-step-list">
+                        {pageSteps.map((s, si) => {
+                          let stepStatus: PageStatus = 'pending'
+                          if (si < p.completedSteps) stepStatus = 'pass'
+                          else if (si === p.completedSteps && p.status === 'running')
+                            stepStatus = 'running'
+                          if (
+                            p.status === 'err' &&
+                            si === pageSteps.length - 1
+                          )
+                            stepStatus = 'err'
+                          else if (
+                            p.status === 'warn' &&
+                            si === pageSteps.length - 1
+                          )
+                            stepStatus = 'warn'
+                          return (
+                            <div key={si} className="qa-step-row">
+                              <span className={`qa-step-status ${stepStatus}`} />
+                              <div className="qa-step-num">{pad2(si + 1)}</div>
+                              <div className="qa-step-info">
+                                <div className="qa-step-action">{s.action}</div>
+                                <div className="qa-step-desc">{s.desc}</div>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
                   </div>
-                  <div className="qa-page-num">
-                    {p.completedSteps}/{p.totalSteps}
-                  </div>
-                </button>
-              ))}
+                )
+              })}
             </div>
           </Card>
 

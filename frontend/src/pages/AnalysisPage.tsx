@@ -1,9 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import * as THREE from 'three'
-import Badge from '@/components/common/Badge'
 import Button from '@/components/common/Button'
-import Card from '@/components/common/Card'
 import {
   qaApi,
   type QaPage,
@@ -12,14 +10,6 @@ import {
   type QaReportDetail,
 } from '@/api/qaApi'
 import { connectQaSocket, REPORT_ID_KEY, type QaWsEvent } from '@/api/qaWs'
-
-const depthLegend = [
-  { label: '루트', className: 'analysis-depth-root' },
-  { label: '1단계', className: 'analysis-depth-1' },
-  { label: '2단계', className: 'analysis-depth-2' },
-  { label: '3단계', className: 'analysis-depth-3' },
-  { label: '4단계+', className: 'analysis-depth-4' },
-]
 
 interface PageType {
   name: string
@@ -1118,92 +1108,102 @@ export default function AnalysisPage() {
     if (el) el.scrollTop = el.scrollHeight
   }, [logs])
 
+  const okCount = useMemo(
+    () => graphNodes.filter((n) => n.parent && !n.isError).length,
+    [graphNodes],
+  )
+  const errCount = useMemo(
+    () => graphNodes.filter((n) => n.parent && n.isError).length,
+    [graphNodes],
+  )
+
   return (
     <div className="page-container max-w-[1620px] !pt-4 !pb-8">
-      <div className="analysis-grid">
-        <section
-          className="analysis-stage"
-          aria-label="페이지 맵 분석 그래프"
-          ref={containerRef}
-        >
-          <canvas ref={canvasRef} className="analysis-canvas" />
+      <div className="qa3d-wrap">
+        <section className="stage" aria-label="페이지 맵 분석 그래프" ref={containerRef}>
+          <canvas ref={canvasRef} id="gen-three-canvas" />
 
-          <div className="analysis-stage-title">시나리오 합성 · 페이지 매핑 중</div>
+          <div className="stage-overlay">
+            <div className="stage-title">시나리오 합성 · 페이지 매핑 중</div>
 
-          <div className="analysis-depth-legend">
-            {depthLegend.map(({ label, className }) => (
-              <span key={label} className={['analysis-depth-item', className].join(' ')}>
-                <i />
-                {label}
-              </span>
-            ))}
-          </div>
+            <div className="rep-graph-legend">
+              <div className="lg ok">
+                <span className="lg-dot" />
+                성공 <b>{okCount}</b>
+              </div>
+              <div className="lg err">
+                <span className="lg-dot" />
+                실패 <b>{errCount}</b>
+              </div>
+            </div>
 
-          <div className="analysis-hud">
-            <strong>{percent}%</strong>
-            <span>진행률</span>
-            <span>
-              깊이 · <b>{maxDepth}</b> / 4
-            </span>
-            <span>
-              페이지 · <b>{nodeCount}</b>
-            </span>
-          </div>
+            <div className="stage-hud-tr">
+              <div className="big">{percent}%</div>
+              <div>진행률</div>
+              <div>
+                페이지 · <span style={{ color: '#fff' }}>{nodeCount}</span>
+              </div>
+              <div>
+                깊이 · <span style={{ color: '#fff' }}>{maxDepth}</span> / 4
+              </div>
+            </div>
 
-          <div className="analysis-zoom" aria-label="그래프 확대 축소">
-            <button type="button" data-zoom="in" aria-label="확대">
-              +
-            </button>
-            <button type="button" data-zoom="reset" aria-label="초기화">
-              ⊙
-            </button>
-            <button type="button" data-zoom="out" aria-label="축소">
-              −
-            </button>
-          </div>
+            <div className="stage-coords">
+              [ 탐색 중 · 드래그로 회전 · 휠로 확대/축소 ]
+            </div>
 
-          <div className="analysis-stage-caption">
-            [ 탐색 중 · 드래그로 회전 · 휠로 확대/축소 ]
+            <div className="rep-zoom-ctrl" aria-label="그래프 확대 축소">
+              <button type="button" className="rep-zoom-btn" data-zoom="in" aria-label="확대">
+                +
+              </button>
+              <button
+                type="button"
+                className="rep-zoom-btn"
+                data-zoom="reset"
+                aria-label="초기화"
+              >
+                ⊙
+              </button>
+              <button type="button" className="rep-zoom-btn" data-zoom="out" aria-label="축소">
+                −
+              </button>
+            </div>
           </div>
         </section>
 
-        <Card padding="none" className="analysis-feed">
-          <div className="analysis-feed-head">
-            <h1>분석 진행 상황</h1>
-            <Badge variant={scenarioReady ? 'success' : 'running'} size="md">
-              {eta}
-            </Badge>
+        <div className="glass feed-panel">
+          <div className="section-head">
+            <div className="section-title">분석 진행 상황</div>
+            <div className="section-meta">{eta}</div>
           </div>
 
-          <div className="analysis-steps">
+          <div className="log-steps">
             {steps.map((step, index) => (
-              <div key={step.label} className={['analysis-step', step.status].join(' ')}>
-                <span className="analysis-step-index">
+              <div key={step.label} className={['step', step.status].join(' ')}>
+                <div className="idx">
                   {step.status === 'done' ? '✓' : step.status === 'active' ? '◉' : index + 1}
-                </span>
-                <span className="analysis-step-name">{step.label}</span>
-                <span className="analysis-step-time">{step.time}</span>
+                </div>
+                <div className="step-name">{step.label}</div>
+                <div className="step-time">{step.time}</div>
               </div>
             ))}
           </div>
 
-          <div className="analysis-log" aria-label="분석 로그" ref={logScrollRef}>
+          <div className="log-stream" ref={logScrollRef} aria-label="분석 로그">
             {logs.map((log, i) => (
-              <div
-                key={`${log.time}-${i}`}
-                className={['analysis-log-line', log.tone].join(' ')}
-              >
-                <span>[{log.time}]</span>
+              <div key={`${log.time}-${i}`} className={['l', log.tone].join(' ')}>
+                <span className="t">[{log.time}]</span>
                 {log.text}
               </div>
             ))}
           </div>
 
-          <div className="analysis-actions">
+          <div className="feed-ctrl">
             <Button
               type="button"
               fullWidth
               disabled={!scenarioReady}
+              className={['btn', 'primary', scenarioReady ? 'ready' : ''].join(' ')}
               onClick={() =>
                 navigate('/qa/scenario', {
                   state: { reportId, url: state.url },
@@ -1213,7 +1213,7 @@ export default function AnalysisPage() {
               시나리오 보기 →
             </Button>
           </div>
-        </Card>
+        </div>
       </div>
 
       {selectedNode && (
@@ -1241,20 +1241,20 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
 
   return (
     <div
-      className="node-modal-bg"
+      className="modal-bg show"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="glass node-modal" role="dialog" aria-modal>
-        <div className="node-modal-head">
-          <div>
-            <div className="node-modal-url">{data.url}</div>
-            <div className="node-modal-title">{data.name}</div>
+      <div className="glass modal" role="dialog" aria-modal>
+        <div className="modal-head">
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="modal-url">{data.url}</div>
+            <div className="modal-title">{data.name}</div>
           </div>
           <button
             type="button"
-            className="node-modal-close"
+            className="modal-close"
             onClick={onClose}
             aria-label="닫기"
           >
@@ -1262,17 +1262,15 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
           </button>
         </div>
 
-        <div className="node-modal-tags">
-          <span className="node-tag type">페이지 · {data.type}</span>
-          <span className="node-tag">상태 · {data.status}</span>
-          <span className="node-tag">깊이 · {depth}</span>
+        <div className="modal-tags">
+          <span className="tag type">페이지 · {data.type}</span>
+          <span className="tag">상태 · {data.status}</span>
+          <span className="tag">깊이 · {depth}</span>
         </div>
 
-        <div className="node-modal-grid">
-          <div className="node-modal-panel">
-            <div className="node-mp-title">페이지 상세</div>
-            <div className="node-err-empty">분석 완료 후 표시됩니다</div>
-          </div>
+        <div className="modal-panel" style={{ marginTop: 14 }}>
+          <div className="mp-title">페이지 상세</div>
+          <div className="m-summary">분석 완료 후 표시됩니다</div>
         </div>
       </div>
     </div>

@@ -34,6 +34,9 @@ public class SecurityConfig {
         "/swagger-ui/**",
         "/api-docs",
         "/api-docs/**",
+        "/api/swagger-ui/**",
+        "/api/api-docs",
+        "/api/api-docs/**",
         "/api/auth/**",
     };
     private final CorsConfigProperties corsConfigProperties;

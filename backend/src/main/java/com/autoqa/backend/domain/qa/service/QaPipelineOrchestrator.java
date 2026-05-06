@@ -4,6 +4,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import com.autoqa.backend.domain.qa.dto.message.ExecuteResultMessage;
+import com.autoqa.backend.infrastructure.aws.CredentialVaultService;
 import com.autoqa.backend.infrastructure.aws.S3JsonClient;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
@@ -40,6 +41,7 @@ public class QaPipelineOrchestrator {
     private final QaAnalyzeService analyzeService;
     private final QaResultPersistenceService resultPersistenceService;
     private final S3JsonClient s3JsonClient;
+    private final CredentialVaultService credentialVaultService;
 
     @Async("qaTaskExecutor")
     public void onPageAnalysisDone(String reportId,
@@ -104,9 +106,17 @@ public class QaPipelineOrchestrator {
         if (!success && msg.getErrorMessage() != null) {
             state.setFailureReason(msg.getErrorMessage());
         }
+        cleanupCredentialSecret(state);
         redisStateService.save(state);
 
         log.info("QA execution saved to DB: reportId={}, status={}", reportId, state.getStatus());
+    }
+
+    private void cleanupCredentialSecret(QaPipelineState state) {
+        String ref = state.getCredentialSecretRef();
+        if (ref == null) return;
+        credentialVaultService.delete(ref);
+        state.setCredentialSecretRef(null);
     }
 
     private JsonNode downloadSuiteReportSafely(String reportId, String resultS3Url) {
@@ -125,6 +135,9 @@ public class QaPipelineOrchestrator {
         if (STATUS_FAILED.equals(state.getStatus())) return;
 
         log.warn("Orchestrator: pipeline failed at {}, reportId={}, reason={}", stage, reportId, reason);
+        cleanupCredentialSecret(state);
+        // cleanup 으로 ref=null 된 상태 먼저 저장 → markFailed 가 fetch 시 ref 없는 상태 유지
+        redisStateService.save(state);
         redisStateService.markFailed(reportId, stage + ": " + reason);
     }
 

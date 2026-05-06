@@ -20,6 +20,8 @@ public class PageAnalysisMessage {
     private String jobId;
     private String pageUrl;
     private CrawlOptions crawlOptions;
+    // 사이트 로그인 인증정보 시크릿 이름 (Secrets Manager). 평문 아님.
+    private String credentialSecretRef;
     private String requestedAt;
     private String traceId;
 

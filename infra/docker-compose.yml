@@ -47,7 +47,7 @@ services:
     ports:
       - "4566:4566"
     environment:
-      SERVICES:              sqs,sns
+      SERVICES:              sqs,sns,secretsmanager,s3
       DEFAULT_REGION:        ${AWS_REGION:-ap-northeast-2}
       LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
     volumes:

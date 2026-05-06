@@ -50,6 +50,7 @@ import {
   uploadPageAnalysisArtifacts,
 } from '../infra/s3Artifacts.js';
 import { publishResultEvent } from './resultPublisher.js';
+import { fetchCredentialSecret } from '../infra/secretsClient.js';
 import {
   buildAnalysisArtifactsReadyEvent,
   buildExecutionArtifactsReadyEvent,
@@ -83,12 +84,25 @@ export async function runJob(job, context = {}) {
     scenarioSuiteS3Url = null,
     executionOptions = null,
     credentials    = null,
+    credentialSecretRef = null,
     authHints      = null,
     crawlOptions   = null,
   } = job ?? {};
 
   const analysisS3Url = rawAnalysisS3Url ?? analysisReportS3Url ?? finalReportS3Url;
   const suiteS3Url = rawSuiteS3Url ?? qaSuiteS3Url ?? scenarioSuiteS3Url;
+
+  // Backend 가 평문 credentials 대신 SM 의 secretRef 만 메시지에 첨부.
+  // 평문이 들어있는 레거시 경로 (직접 credentials 필드) 와 양립.
+  let effectiveCredentials = credentials;
+  if (!effectiveCredentials && credentialSecretRef) {
+    effectiveCredentials = await fetchCredentialSecret(credentialSecretRef);
+    if (effectiveCredentials) {
+      console.log(`[JOB] credentials hydrated from Secrets Manager (ref=${credentialSecretRef})`);
+    } else {
+      console.warn(`[JOB] credentialSecretRef present but secret not retrievable; proceeding without auth`);
+    }
+  }
 
   const effectiveJobId = String(jobId ?? legacyReportId ?? generateJobId());
   const effectiveJobType = normalizeJobType(jobType, testType);
@@ -139,15 +153,15 @@ export async function runJob(job, context = {}) {
     let outcome;
     switch (effectiveTestType) {
       case 'page-analysis':
-        outcome = await handlePageAnalysis({ jobId: effectiveJobId, baseUrl: targetUrl, credentials, authHints, crawlOptions, log, emitRealtime });
+        outcome = await handlePageAnalysis({ jobId: effectiveJobId, baseUrl: targetUrl, credentials: effectiveCredentials, authHints, crawlOptions, log, emitRealtime });
         break;
 
       case 'crawl':
-        outcome = await handleCrawl({ jobId: effectiveJobId, baseUrl: targetUrl, credentials, authHints, crawlOptions, log, emitRealtime });
+        outcome = await handleCrawl({ jobId: effectiveJobId, baseUrl: targetUrl, credentials: effectiveCredentials, authHints, crawlOptions, log, emitRealtime });
         break;
 
       case 'scenario':
-        outcome = await handleScenario({ jobId: effectiveJobId, suite, analysisReport, analysisS3Url, suiteS3Url, credentials, executionOptions, log, emitRealtime });
+        outcome = await handleScenario({ jobId: effectiveJobId, suite, analysisReport, analysisS3Url, suiteS3Url, credentials: effectiveCredentials, executionOptions, log, emitRealtime });
         break;
 
       case 'scenario-generate':

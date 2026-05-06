@@ -52,7 +52,7 @@ AI Worker는 ECS on EC2 구조로 실행됩니다. 모델 파일은 ECR 이미�
 | Capacity provider | `autoqa-g6e-capacity-provider` |
 | ASG | `autoqa-ai-gpu-asg` |
 | Instance type | `g6e.xlarge` |
-| Baked AMI | `ami-087f719f8181fc6d1` |
+| Baked AMI | `ami-06629b46a47d70fd6` |
 | ECR image | `592931548131.dkr.ecr.ap-northeast-2.amazonaws.com/autoqa/ai:latest` |
 | Worker command | `python -m app.worker` |
 | Host model cache | `/mnt/nvme/models` |
@@ -65,17 +65,23 @@ AI Worker는 ECS on EC2 구조로 실행됩니다. 모델 파일은 ECR 이미�
 /models/lora
 /models/no-lora
 /models/qwen3-8b-fp8
+/models/qwen3-8b-bf16
 ```
 
-현재 Terraform 변수는 Gemma 기준입니다.
+Qwen3-8B-BF16을 기본 모델로 사용할 때 Terraform 변수는 아래 기준입니다.
 
 ```hcl
 ai_instance_type   = "g6e.xlarge"
-ai_base_model_id   = "google/gemma-4-E4B-it"
-ai_base_model_path = "/models/gemma-base"
-ai_lora_path       = "/models/lora"
-ai_gpu_ami_id      = "ami-087f719f8181fc6d1"
+ai_base_model_id   = "Qwen/Qwen3-8B"
+ai_base_model_path = "/models/qwen3-8b-bf16"
+ai_lora_path       = "/models/no-lora"
+ai_use_vllm_lora   = false
+ai_gpu_ami_id      = "ami-06629b46a47d70fd6"
+ai_gpu_root_volume_initialization_rate = 300
+ai_gpu_root_volume_throughput          = 300
 ```
+
+Qwen BF16 cold-start에서는 AMI에 모델 파일이 있어도 새 EC2 root EBS가 snapshot-backed volume으로 생성되며 첫 read가 느릴 수 있습니다. 상시 과금되는 Fast Snapshot Restore 대신 기본 운영값은 EBS Provisioned Rate for Volume Initialization 300 MiB/s입니다. 서울 리전 기준 현재 120GB snapshot 전체를 보수적으로 잡아도 새 EC2 1대당 약 `$0.49` 수준이고, 비용이 싫으면 `ai_gpu_root_volume_initialization_rate = null`로 끈 뒤 `ai_prewarm_model_on_boot = true`를 fallback으로 사용할 수 있습니다.
 
 ---
 
@@ -164,7 +170,7 @@ ValueError: rope_scaling should have a 'rope_type' key
 - Gemma4 기준으로 계속 갈 경우 vLLM/transformers를 Gemma4 config와 호환되는 버전으로 명확히 pin해야 합니다.
 - 임시로 config를 변환하는 방식보다, 먼저 vLLM 공식 지원 버전으로 올리는 쪽을 권장합니다.
 
-Qwen3-8B-FP8 테스트에서 확인한 실패:
+Qwen3 계열 테스트에서 확인한 실패:
 
 ```text
 Qwen2Tokenizer has no attribute all_special_tokens_extended
@@ -176,15 +182,15 @@ ValueError: The checkpoint you are trying to load has model type `qwen3` but Tra
 
 의미:
 
-- `vllm 0.7.3`과 현재 transformers 조합이 Qwen3 FP8과 맞지 않습니다.
+- `vllm 0.7.3`과 현재 transformers 조합이 Qwen3 계열과 맞지 않습니다.
 - transformers를 낮추면 tokenizer 문제는 바뀌지만 `qwen3` architecture를 모르는 문제가 발생했습니다.
 - tokenizer monkey patch 후에는 GPU 메모리 할당까지 진행됐지만 safetensors shard 로딩에서 장시간 정체됐습니다.
 
 AI팀 권장 작업:
 
-1. 우선 MVP 목표 모델을 하나로 고정합니다. 현재 인프라 기준은 Gemma4입니다.
-2. Gemma4를 지원하는 vLLM/transformers/CUDA 조합을 새 Docker image에서 명시적으로 pin합니다.
-3. 컨테이너 내부에서 `/models/gemma-base`, `/models/lora`를 mount한 상태로 `model_service.load_model()` 단독 smoke test를 먼저 통과시킵니다.
+1. 우선 MVP 목표 모델을 하나로 고정합니다. 현재 인프라 적용 기준은 Qwen3-8B-BF16입니다.
+2. Qwen3-8B-BF16을 지원하는 vLLM/transformers/CUDA 조합을 새 Docker image에서 명시적으로 pin합니다.
+3. 컨테이너 내부에서 `/models/qwen3-8b-bf16`, `/models/no-lora`를 mount한 상태로 `model_service.load_model()` 단독 smoke test를 먼저 통과시킵니다.
 4. 그 다음 `python -m app.worker`로 SQS 없이 로컬 fixture를 처리하는 테스트를 추가합니다.
 5. 마지막으로 실제 `autoqa-ai-queue`에 direct message를 넣어 `scenarios.json` 생성, result queue 발행, work message 삭제 순서를 검증합니다.
 

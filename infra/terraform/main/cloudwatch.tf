@@ -352,16 +352,17 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
         width  = 8
         height = 6
         properties = {
-          title   = "ECS Worker Task Count"
+          title   = "ECS Worker Scale Trigger (SQS)"
           region  = var.aws_region
           view    = "timeSeries"
           stacked = false
           period  = 60
-          stat    = "Average"
+          stat    = "Sum"
           metrics = [
-            ["ECS/ContainerInsights", "RunningTaskCount", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.worker.name, { label = "running tasks" }],
-            ["ECS/ContainerInsights", "DesiredTaskCount", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.worker.name, { label = "desired tasks" }],
-            ["ECS/ContainerInsights", "PendingTaskCount", "ClusterName", aws_ecs_cluster.main.name, "ServiceName", aws_ecs_service.worker.name, { label = "pending tasks" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze in-flight" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute in-flight" }],
           ]
         }
       },
@@ -413,16 +414,16 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
         width  = 8
         height = 6
         properties = {
-          title   = "AI GPU ECS Task Count"
+          title   = "AI GPU ASG Instance Count"
           region  = var.aws_region
           view    = "timeSeries"
           stacked = false
           period  = 60
           stat    = "Average"
           metrics = [
-            ["ECS/ContainerInsights", "RunningTaskCount", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "running tasks" }],
-            ["ECS/ContainerInsights", "DesiredTaskCount", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "desired tasks" }],
-            ["ECS/ContainerInsights", "PendingTaskCount", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "pending tasks" }],
+            ["AWS/AutoScaling", "GroupDesiredCapacity", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "desired instances" }],
+            ["AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "in-service instances" }],
+            ["AWS/AutoScaling", "GroupPendingInstances", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "pending instances" }],
           ]
         }
       },
@@ -543,7 +544,7 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
         type   = "log"
         x      = 0
         y      = 33
-        width  = 8
+        width  = 12
         height = 6
         properties = {
           title  = "Nginx 4xx / 5xx"
@@ -553,30 +554,10 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
         }
       },
       {
-        type   = "metric"
-        x      = 8
-        y      = 33
-        width  = 8
-        height = 6
-        properties = {
-          title   = "AI GPU ASG Capacity"
-          region  = var.aws_region
-          view    = "timeSeries"
-          stacked = false
-          period  = 60
-          stat    = "Average"
-          metrics = [
-            ["AWS/AutoScaling", "GroupDesiredCapacity", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "desired instances" }],
-            ["AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "in-service instances" }],
-            ["AWS/AutoScaling", "GroupPendingInstances", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "pending instances" }],
-          ]
-        }
-      },
-      {
         type   = "log"
-        x      = 16
+        x      = 12
         y      = 33
-        width  = 8
+        width  = 12
         height = 6
         properties = {
           title  = "External EC2 System Errors"
@@ -609,6 +590,125 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
           region = var.aws_region
           view   = "table"
           query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| filter @message like /ERROR|Error|error|FAILED|failed|Exception|OOM|MODEL_LOAD_FAILED|S3_FETCH_FAILED|S3_UPLOAD_FAILED/\n| sort @timestamp desc\n| limit 80"
+        }
+      },
+      # ── AI ECS 컨테이너 로그 + GPU 사용량 ───────────────────────────────
+      {
+        type   = "log"
+        x      = 0
+        y      = 45
+        width  = 12
+        height = 6
+        properties = {
+          title  = "AI Cold Start Timeline"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| filter @message like /configuring ECS|model cache|AutoQA AI Worker|모델 로드|vLLM 모델 로드 완료|Loading safetensors|SQS receive|job_id|S3 GET|S3 업로드|Redis publish|ERROR|WARNING/\n| sort @timestamp desc\n| limit 120"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 45
+        width  = 12
+        height = 6
+        properties = {
+          title   = "AI GPU Utilization %"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Maximum"
+          metrics = [
+            ["AutoQA/AIGpu", "nvidia_smi_utilization_gpu", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "GPU core max %", yAxis = "left" }],
+            ["AutoQA/AIGpu", "nvidia_smi_utilization_memory", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "GPU memory controller max %", yAxis = "left" }],
+          ]
+          yAxis = {
+            left = { min = 0, max = 100, label = "%" }
+          }
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 51
+        width  = 12
+        height = 6
+        properties = {
+          title   = "AI GPU Memory"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Average"
+          metrics = [
+            ["AutoQA/AIGpu", "nvidia_smi_memory_used", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { id = "mem_used", label = "memory used MiB", visible = false }],
+            ["AutoQA/AIGpu", "nvidia_smi_memory_total", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { id = "mem_total", label = "memory total MiB", visible = false }],
+            [{ expression = "mem_used/1024", id = "mem_used_gib", label = "memory used GiB", yAxis = "left" }],
+            [{ expression = "mem_total/1024", id = "mem_total_gib", label = "memory total GiB", yAxis = "left" }],
+            [{ expression = "100*mem_used/mem_total", id = "mem_used_pct", label = "memory used %", yAxis = "right" }],
+          ]
+          yAxis = {
+            left  = { min = 0, label = "GiB" }
+            right = { min = 0, max = 100, label = "%" }
+          }
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 51
+        width  = 12
+        height = 6
+        properties = {
+          title     = "AI GPU Current Snapshot"
+          region    = var.aws_region
+          view      = "singleValue"
+          sparkline = true
+          period    = 60
+          stat      = "Maximum"
+          metrics = [
+            ["AutoQA/AIGpu", "nvidia_smi_utilization_gpu", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { id = "gpu_util", label = "GPU core %" }],
+            ["AutoQA/AIGpu", "nvidia_smi_temperature_gpu", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { id = "gpu_temp", label = "temperature C" }],
+            ["AutoQA/AIGpu", "nvidia_smi_memory_used", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { id = "mem_used_now", visible = false }],
+            ["AutoQA/AIGpu", "nvidia_smi_memory_total", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { id = "mem_total_now", visible = false }],
+            [{ expression = "mem_used_now/1024", id = "mem_used_now_gib", label = "memory used GiB" }],
+            [{ expression = "100*mem_used_now/mem_total_now", id = "mem_used_now_pct", label = "memory used %" }],
+          ]
+        }
+      },
+      {
+        type   = "log"
+        x      = 0
+        y      = 57
+        width  = 24
+        height = 6
+        properties = {
+          title  = "AI ECS Container Logs (All)"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| sort @timestamp desc\n| limit 120"
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 63
+        width  = 24
+        height = 6
+        properties = {
+          title   = "AI GPU Temperature"
+          region  = var.aws_region
+          view    = "timeSeries"
+          stacked = false
+          period  = 60
+          stat    = "Maximum"
+          metrics = [
+            ["AutoQA/AIGpu", "nvidia_smi_temperature_gpu", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "temperature C" }],
+          ]
+          yAxis = {
+            left = { min = 0, label = "C" }
+          }
         }
       },
     ]

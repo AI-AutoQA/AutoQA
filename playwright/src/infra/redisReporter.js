@@ -20,6 +20,7 @@ import redis from './redisClient.js';
 const STATUS_TTL_SEC      = parseInt(process.env.REDIS_STATUS_TTL_SEC      || '3600', 10); // 1h
 const PROGRESS_LOG_MAX    = parseInt(process.env.REDIS_PROGRESS_LOG_MAX    || '500',  10);
 const PROGRESS_LOG_TTL_SEC= parseInt(process.env.REDIS_PROGRESS_LOG_TTL_SEC|| '3600', 10);
+const REALTIME_EVENT_VERSION = '2.0';
 
 const channel = (jobId)    => `autoqa:progress:${jobId}`;
 const statusKey = (jobId)  => `autoqa:status:${jobId}`;
@@ -28,28 +29,34 @@ const logKey = (jobId)     => `autoqa:progress:log:${jobId}`;
 /** Publish a single progress entry (also persisted to a capped list). */
 export async function publishProgress(jobId, entry) {
   if (!jobId) return;
+  const ts = new Date().toISOString();
   const payload = JSON.stringify({
-    ts:    new Date().toISOString(),
+    ts,
+    timestamp: ts,
     level: 'info',
     kind:  'log',
     ...entry,
   });
 
-  try {
-    await redis.publish(channel(jobId), payload);
-  } catch (e) {
-    console.error('[Redis] publish error:', e.message);
-  }
+  await publishAndPersist(jobId, payload);
+}
 
-  try {
-    await redis.multi()
-      .lpush(logKey(jobId), payload)
-      .ltrim(logKey(jobId), 0, PROGRESS_LOG_MAX - 1)
-      .expire(logKey(jobId), PROGRESS_LOG_TTL_SEC)
-      .exec();
-  } catch (e) {
-    console.error('[Redis] progress log write error:', e.message);
-  }
+/** Publish a structured realtime event for dashboard/websocket consumers. */
+export async function publishRealtimeEvent(jobId, event) {
+  if (!jobId) return;
+  const ts = new Date().toISOString();
+  const payload = JSON.stringify({
+    eventVersion: REALTIME_EVENT_VERSION,
+    producer: 'playwright-worker',
+    ts,
+    timestamp: ts,
+    level: 'info',
+    kind: 'realtime-event',
+    ...event,
+    jobId: String(jobId),
+  });
+
+  await publishAndPersist(jobId, payload);
 }
 
 /**
@@ -78,11 +85,30 @@ export async function publishStatus(jobId, statusBody) {
       channel(jobId),
       JSON.stringify({
         ts:   snapshot.updatedAt,
+        timestamp: snapshot.updatedAt,
         kind: 'status',
         ...snapshot,
       })
     );
   } catch (e) {
     console.error('[Redis] status publish error:', e.message);
+  }
+}
+
+async function publishAndPersist(jobId, payload) {
+  try {
+    await redis.publish(channel(jobId), payload);
+  } catch (e) {
+    console.error('[Redis] publish error:', e.message);
+  }
+
+  try {
+    await redis.multi()
+      .lpush(logKey(jobId), payload)
+      .ltrim(logKey(jobId), 0, PROGRESS_LOG_MAX - 1)
+      .expire(logKey(jobId), PROGRESS_LOG_TTL_SEC)
+      .exec();
+  } catch (e) {
+    console.error('[Redis] progress log write error:', e.message);
   }
 }

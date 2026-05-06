@@ -156,7 +156,7 @@ function withPageQualifiedId(item, pageSlug) {
  *   finalReport:  object,
  * }>}
  */
-export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOptions = {}, credentials = null, authHints = null }) {
+export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOptions = {}, credentials = null, authHints = null, onEvent = null }) {
   const opts       = { ...CRAWL_DEFAULTS, ...crawlOptions };
   const crawlOutDir = jobOutputDir(jobId);
   const pagesDir   = path.join(crawlOutDir, 'pages');
@@ -216,6 +216,23 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   let robotsDisallowedCount = 0;
   let pageIndex            = 0;  // monotonic counter used for directory naming
   let stopReason           = 'queue_exhausted';
+
+  const emit = async (event) => {
+    if (typeof onEvent !== 'function') return;
+    await onEvent(event).catch(() => {});
+  };
+
+  function buildAnalysisProgress() {
+    const current = pageCountAnalyzed + pageCountSkipped + pageCountFailed + pageCountOutOfScope + pageCountManualVerification;
+    const total = Math.max(current, Math.min(opts.maxPages, Math.max(totalQueueEnqueued, current)));
+    return {
+      scope: 'analysis',
+      unit: 'page',
+      current,
+      total,
+      percent: total > 0 ? Math.round((current / total) * 100) : 0,
+    };
+  }
 
   const robotsPolicy = await createRobotsTxtPolicy(originalUrl, {
     enabled:   opts.respectRobotsTxt,
@@ -426,7 +443,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           console.error(`[crawl] page ${url} FAILED: ${error.message}`);
           console.error(`[crawl]   stack: ${error.stack ?? '(no stack)'}`);
           pageCountFailed++;
-          pageResults.push({
+          const pageUpdate = {
             pageIndex:       bIdx,
             url,
             depth,
@@ -439,6 +456,12 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             artifactDir:     toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
             error:           error.message,
             startedAt, finishedAt, durationMs, workerSlot,
+          };
+          pageResults.push(pageUpdate);
+          await emitAnalysisPageUpdated(emit, {
+            page: pageUpdate,
+            progress: buildAnalysisProgress(),
+            graph,
           });
           continue;
         }
@@ -458,7 +481,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             break;
           case 'skipped_existing_page':
             pageCountSkipped++;
-            pageResults.push({
+            const skippedUpdate = {
               pageIndex: bIdx, url, depth,
               status:     'skipped_prior_run',
               dedupKey:   identity.dedupKey,
@@ -466,13 +489,19 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               artifactSafeName: pageSlug,
               artifactDir: toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
               startedAt, finishedAt, durationMs, workerSlot,
+            };
+            pageResults.push(skippedUpdate);
+            await emitAnalysisPageUpdated(emit, {
+              page: skippedUpdate,
+              progress: buildAnalysisProgress(),
+              graph,
             });
             console.log(`[crawl] page ${bIdx} already analyzed in a prior run — skipping`);
             continue;
           case 'stopped_out_of_scope':
           case 'stopped_redirect_out_of_scope':
             pageCountOutOfScope++;
-            pageResults.push({
+            const outOfScopeUpdate = {
               pageIndex: bIdx, url, depth,
               status:     result.currentPageStatus,
               dedupKey:   identity.dedupKey,
@@ -481,11 +510,17 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               reason:     result.reason ?? null,
               artifactDir: toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
               startedAt, finishedAt, durationMs, workerSlot,
+            };
+            pageResults.push(outOfScopeUpdate);
+            await emitAnalysisPageUpdated(emit, {
+              page: outOfScopeUpdate,
+              progress: buildAnalysisProgress(),
+              graph,
             });
             continue;
           case 'manual_verification_required':
             pageCountManualVerification++;
-            pageResults.push({
+            const manualUpdate = {
               pageIndex: bIdx, url, depth,
               status:     result.currentPageStatus,
               dedupKey:   identity.dedupKey,
@@ -494,6 +529,12 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               reason:     result.reason ?? 'automation challenge detected; manual verification required',
               artifactDir: toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
               startedAt, finishedAt, durationMs, workerSlot,
+            };
+            pageResults.push(manualUpdate);
+            await emitAnalysisPageUpdated(emit, {
+              page: manualUpdate,
+              progress: buildAnalysisProgress(),
+              graph,
             });
             continue;
           default:
@@ -592,7 +633,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           }
         }
 
-        pageResults.push({
+        const analyzedUpdate = {
           pageIndex:       bIdx,
           url,
           depth,
@@ -609,6 +650,15 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           queueReadyCount: p3.queueReadyCount ?? 0,
           holdCount:       p3.holdCount       ?? 0,
           startedAt, finishedAt, durationMs, workerSlot,
+        };
+        pageResults.push(analyzedUpdate);
+        await emitAnalysisPageUpdated(emit, {
+          page: analyzedUpdate,
+          pageReport,
+          pageNodes,
+          pageElements,
+          progress: buildAnalysisProgress(),
+          graph,
         });
 
         console.log(`[crawl] page ${bIdx} analyzed — next frontier: +${enqueuedThis}  total: ${nextFrontier.length}`);
@@ -817,4 +867,78 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     outputPath:  crawlOutDir,
     finalReport,
   };
+}
+
+async function emitAnalysisPageUpdated(emit, { page, pageReport = null, pageNodes = [], pageElements = [], progress, graph }) {
+  const pageSummary = buildRealtimePageSummary({ page, pageReport, pageNodes, pageElements });
+  const log = buildAnalysisPageLog(pageSummary);
+
+  await emit({
+    eventType: 'ANALYSIS_PAGE_COMPLETED',
+    stage: 'analysis',
+    status: 'RUNNING',
+    log,
+    message: log,
+    progress,
+    analysis: {
+      graph: {
+        nodeCount: Object.keys(graph?.nodes ?? {}).length,
+        edgeCount: Object.keys(graph?.edges ?? {}).length,
+      },
+      page: pageSummary,
+    },
+  });
+}
+
+function buildRealtimePageSummary({ page, pageReport, pageNodes, pageElements }) {
+  const status = page?.status ?? null;
+  return {
+    pageIndex: page?.pageIndex ?? null,
+    url: pageReport?.page?.finalUrl ?? pageReport?.url ?? page?.url ?? null,
+    title: pageReport?.page?.title ?? pageReport?.title ?? null,
+    depth: page?.depth ?? null,
+    status,
+    statusLabel: analysisStatusLabel(status),
+    failureReason: page?.error ?? page?.reason ?? null,
+    artifactSafeName: page?.artifactSafeName ?? null,
+    elements: {
+      nodeCount: pageReport?.nodeCount ?? pageNodes.length ?? 0,
+      elementCount: pageReport?.elementCount ?? pageElements.length ?? 0,
+      triggerCandidateCount: page?.phase1Summary?.triggerCandidateCount ?? 0,
+      triggerExecutedCount: page?.phase1Summary?.triggerExecutedCount ?? 0,
+      queueReadyCount: page?.queueReadyCount ?? 0,
+    },
+  };
+}
+
+function buildAnalysisPageLog(page) {
+  const title = page.title ? ` (${page.title})` : '';
+  const reason = page.failureReason ? ` 이유: ${page.failureReason}` : '';
+  return `페이지 ${page.pageIndex ?? '-'} 분석 ${page.statusLabel}: ${page.url ?? '-'}${title}. 요소 ${page.elements.elementCount}개, 후보 ${page.elements.triggerCandidateCount}개.${reason}`;
+}
+
+function analysisStatusLabel(status) {
+  switch (String(status ?? '').toLowerCase()) {
+    case 'analyzed_new_page':
+    case 'analyzed_successfully':
+      return '완료';
+    case 'analyzed_partially':
+    case 'screenshot_only_no_dom':
+    case 'context_destroyed_mid_analysis':
+    case 'post_auth_unstable':
+    case 'auth_succeeded_but_post_auth_unstable':
+      return '부분 완료';
+    case 'failed':
+      return '실패';
+    case 'skipped_prior_run':
+    case 'skipped_existing_page':
+      return '건너뜀';
+    case 'manual_verification_required':
+      return '확인 필요';
+    case 'stopped_out_of_scope':
+    case 'stopped_redirect_out_of_scope':
+      return '범위 밖';
+    default:
+      return status ? String(status) : '완료';
+  }
 }

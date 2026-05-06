@@ -92,7 +92,11 @@ export async function uploadPageAnalysisArtifacts({ jobId, outputPath, finalRepo
     finalReport: effectiveFinalReport,
     prefix,
   });
-  const reportForS3 = attachPageImageArtifacts(effectiveFinalReport, pageImageArtifacts);
+  const graphArtifacts = await uploadCrawlGraphArtifacts({ jobId, outputPath, prefix, finalReport: effectiveFinalReport });
+  const reportForS3 = attachGraphArtifacts(
+    attachPageImageArtifacts(effectiveFinalReport, pageImageArtifacts),
+    graphArtifacts,
+  );
 
   const [analysisSummaryS3Url, summaryS3Url, analysisS3Url] = await Promise.all([
     uploadFileArtifact({ jobId, stage: 'analysis', fileName: 'analysis-summary.json', filePath: analysisSummaryPath }),
@@ -106,6 +110,7 @@ export async function uploadPageAnalysisArtifacts({ jobId, outputPath, finalRepo
     summaryS3Url,
     analysisS3Url,
     pageImageArtifacts,
+    graphArtifacts,
     artifactPrefix: buildS3Url(bucket, prefix),
   };
 }
@@ -294,6 +299,42 @@ async function uploadPageAnnotatedScreenshots({ jobId, outputPath, finalReport, 
   return uploaded;
 }
 
+async function uploadCrawlGraphArtifacts({ jobId, outputPath, prefix, finalReport }) {
+  const candidates = [
+    { key: 'graphJsonS3Url', type: 'graph-json', fileName: 'crawl-graph.json', pathField: 'graphJsonPath', contentType: 'application/json; charset=utf-8' },
+    { key: 'graphMermaidS3Url', type: 'graph-mermaid', fileName: 'crawl-graph.mmd', pathField: 'graphMermaidPath', contentType: 'text/plain; charset=utf-8' },
+    { key: 'graphHtmlS3Url', type: 'graph-html', fileName: 'crawl-graph.html', pathField: 'graphHtmlPath', contentType: 'text/html; charset=utf-8' },
+  ];
+
+  const uploaded = {
+    graphStats: finalReport?.graphVisualization?.graphStats ?? finalReport?.graphStats ?? null,
+  };
+  const files = [];
+
+  for (const candidate of candidates) {
+    const localPath = resolveGraphLocalPath(outputPath, finalReport?.graphVisualization?.[candidate.pathField], candidate.fileName);
+    try {
+      await stat(localPath);
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+
+    const s3Url = await uploadFileArtifact({
+      jobId,
+      stage: 'analysis',
+      fileName: candidate.fileName,
+      filePath: localPath,
+      key: `${prefix}/graph/${candidate.fileName}`,
+      contentType: candidate.contentType,
+    });
+    uploaded[candidate.key] = s3Url;
+    files.push({ type: candidate.type, fileName: candidate.fileName, s3Url, contentType: candidate.contentType });
+  }
+
+  return files.length ? { ...uploaded, files } : null;
+}
+
 function collectPageArtifacts(finalReport) {
   const byName = new Map();
   for (const page of finalReport?.pageReports ?? []) {
@@ -333,6 +374,29 @@ function attachPageImageArtifacts(finalReport, pageImageArtifacts) {
       baselineAnnotatedS3Url: imageByName.get(page.artifactSafeName)?.s3Url ?? page.baselineAnnotatedS3Url ?? null,
     })),
   };
+}
+
+function attachGraphArtifacts(finalReport, graphArtifacts) {
+  if (!graphArtifacts) return finalReport;
+  return {
+    ...finalReport,
+    graphVisualization: {
+      ...(finalReport?.graphVisualization ?? {}),
+      graphJsonS3Url: graphArtifacts.graphJsonS3Url ?? null,
+      graphMermaidS3Url: graphArtifacts.graphMermaidS3Url ?? null,
+      graphHtmlS3Url: graphArtifacts.graphHtmlS3Url ?? null,
+    },
+  };
+}
+
+function resolveGraphLocalPath(outputPath, graphPath, fileName) {
+  if (graphPath) {
+    const normalized = String(graphPath).replaceAll('\\', '/');
+    if (path.isAbsolute(normalized) || /^[a-zA-Z]:[\\/]/.test(graphPath)) return graphPath;
+    const outputsIndex = normalized.lastIndexOf('outputs/');
+    if (outputsIndex >= 0) return path.resolve(normalized.slice(outputsIndex));
+  }
+  return path.join(outputPath, fileName);
 }
 
 function resolveBucket(required = true) {

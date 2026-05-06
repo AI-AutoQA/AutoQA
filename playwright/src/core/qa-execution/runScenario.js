@@ -15,11 +15,14 @@ function log(msg) { console.log(`[qa] ${msg}`); }
  * @param {object} params
  * @param {string} [params.outputDir]  – per-scenario output directory for screenshots
  */
-export async function runScenario({ suite, scenario, analysisReport, defaults, credentials, page, validationWarnings = [], outputDir }) {
+export async function runScenario({ suite, scenario, analysisReport, defaults, credentials, page, validationWarnings = [], outputDir, telemetry = null, onEvent = null, scenarioIndex = null, scenarioTotal = null }) {
   const startedAt    = new Date().toISOString();
   const elementMap   = buildAnalysisElementMap(analysisReport);
   const state        = new RuntimeState({ data: scenario.data ?? {}, credentials: credentials ?? {} });
   const policy       = defaults;
+  const preconditions = scenario.preconditions ?? [];
+  const steps = scenario.steps ?? [];
+  const totalSteps = preconditions.length + steps.length;
 
   log(`\n┏━━ Scenario: [${scenario.scenarioId}] ${scenario.title ?? scenario.name ?? ''}`);
   if (Object.keys(scenario.data ?? {}).length) {
@@ -38,8 +41,24 @@ export async function runScenario({ suite, scenario, analysisReport, defaults, c
 
   let preconditionResults, stepResults;
   try {
-    preconditionResults = await runSteps(page, scenario.preconditions ?? [], state, elementMap, policy, defaults, 'pre', outputDir);
-    stepResults         = await runSteps(page, scenario.steps ?? [],         state, elementMap, policy, defaults, 'step', outputDir);
+    preconditionResults = await runSteps(page, preconditions, state, elementMap, policy, defaults, 'pre', outputDir, {
+      onEvent,
+      telemetry,
+      scenario,
+      scenarioIndex,
+      scenarioTotal,
+      totalSteps,
+      stepOffset: 0,
+    });
+    stepResults = await runSteps(page, steps, state, elementMap, policy, defaults, 'step', outputDir, {
+      onEvent,
+      telemetry,
+      scenario,
+      scenarioIndex,
+      scenarioTotal,
+      totalSteps,
+      stepOffset: preconditions.length,
+    });
   } finally {
     try { uninstallPopupCloser(); } catch { /* ignore */ }
     try { await clearStepFocus(page); } catch { /* ignore */ }
@@ -64,26 +83,42 @@ export async function runScenario({ suite, scenario, analysisReport, defaults, c
 
 // ── Private helpers ───────────────────────────────────────────────────────────
 
-async function runSteps(page, steps, state, elementMap, policy, defaults, phase = 'step', outputDir) {
+async function runSteps(page, steps, state, elementMap, policy, defaults, phase = 'step', outputDir, realtime = {}) {
   const results = [];
   let blocked   = false;
   let ssIndex   = 0;
 
-  for (const step of steps) {
+  for (const [localIndex, step] of steps.entries()) {
+    const absoluteStepIndex = (realtime.stepOffset ?? 0) + localIndex + 1;
     if (blocked) {
     log(`┃  ⏭ [스텝] ${step.stepId ?? step.type}  →  건너떄 (이전 실패로 차단)`);
-      results.push(skippedResult(step));
+      const skipped = skippedResult(step);
+      results.push(skipped);
+      await emitStepRealtime(realtime, {
+        eventType: 'EXECUTION_STEP_FINISHED',
+        phase,
+        step,
+        result: skipped,
+        absoluteStepIndex,
+      });
       continue;
     }
 
     const t0 = Date.now();
     log(`┃  ▶ [${phase === 'pre' ? '사전조건' : '스텝'}] ${step.stepId ?? step.type}  (${step.type})`);
+    await emitStepRealtime(realtime, {
+      eventType: 'EXECUTION_STEP_STARTED',
+      phase,
+      step,
+      absoluteStepIndex,
+    });
 
     // Best-effort: clear any blocking modal that appeared since the previous
     // step (welcome coupon, cookie banner, app-install prompt, …).
     // This is bounded to ~250ms and never throws.
     try { await quickDismissPopups(page, { silent: true }); } catch { /* ignore */ }
 
+    const telemetryMark = realtime.telemetry?.snapshot?.() ?? null;
     let result = await executeStep(page, step, state, elementMap, policy, { outputDir });
 
     // ── Retry logic ──────────────────────────────────────────────────────────
@@ -96,6 +131,15 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     if (result.status === 'failed' && maxRetries > 0) {
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
         log(`┃  🔄 재시도 ${attempt}/${maxRetries} — [${step.stepId ?? step.type}]`);
+        await emitStepRealtime(realtime, {
+          eventType: 'EXECUTION_STEP_RETRY',
+          phase,
+          step,
+          result,
+          retryCount: attempt,
+          maxRetries,
+          absoluteStepIndex,
+        });
         await waitBeforeRetry(page);
         try { await quickDismissPopups(page, { silent: true }); } catch { /* ignore */ }
         const retried = await executeStep(page, step, state, elementMap, policy, { outputDir });
@@ -107,6 +151,12 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     if (stepRetryCount > 0) {
       result = { ...result, retryCount: stepRetryCount };
       if (result.status === 'passed') result.status = 'retried_then_passed';
+    }
+    if (realtime.telemetry && telemetryMark != null) {
+      result = {
+        ...result,
+        ...realtime.telemetry.since(telemetryMark, { limit: 5 }),
+      };
     }
     const ms = Date.now() - t0;
     const icon = result.status === 'passed' ? '✔' : result.status === 'retried_then_passed' ? '↺' : result.status === 'failed' ? '✘' : '⏭';
@@ -252,6 +302,14 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     }
 
     results.push(result);
+    await emitStepRealtime(realtime, {
+      eventType: 'EXECUTION_STEP_FINISHED',
+      phase,
+      step,
+      result,
+      retryCount: stepRetryCount,
+      absoluteStepIndex,
+    });
 
     if (result.status === 'failed' && (result.required ?? true) && defaults.stopOnFailure) {
       log(`┃  ⛔ stopOnFailure 조건 충족 — [${step.stepId ?? step.type}] 실패 후 스키폄마캐요 중단`);
@@ -260,6 +318,156 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
   }
 
   return results;
+}
+
+async function emitStepRealtime(realtime, { eventType, phase, step, result = null, retryCount = 0, maxRetries = null, absoluteStepIndex }) {
+  if (typeof realtime.onEvent !== 'function') return;
+  const totalSteps = realtime.totalSteps ?? null;
+  const current = eventType === 'EXECUTION_STEP_STARTED'
+    ? Math.max(absoluteStepIndex - 1, 0)
+    : absoluteStepIndex;
+  const stepSummary = summarizeStepForRealtime(step, result, {
+    phase,
+    stepIndex: absoluteStepIndex,
+    retryCount: retryCount ?? result?.retryCount ?? 0,
+    maxRetries,
+  });
+  const log = buildStepLog(eventType, realtime.scenario, stepSummary);
+
+  await realtime.onEvent({
+    eventType,
+    stage: 'execute',
+    status: result ? normalizeRealtimeStatus(result.status) : 'RUNNING',
+    log,
+    message: log,
+    progress: {
+      scope: 'scenario',
+      unit: 'step',
+      current,
+      total: totalSteps,
+      percent: percent(current, totalSteps),
+    },
+    scenario: {
+      scenarioId: realtime.scenario?.scenarioId ?? null,
+      scenarioName: realtime.scenario?.name ?? realtime.scenario?.title ?? null,
+      scenarioIndex: realtime.scenarioIndex,
+      scenarioTotal: realtime.scenarioTotal,
+    },
+    step: stepSummary,
+  }).catch(() => {});
+}
+
+function summarizeStepForRealtime(step, result, { phase, stepIndex, retryCount, maxRetries }) {
+  const status = result?.status ?? 'running';
+  const failure = buildFailureForRealtime(step, result);
+  return {
+    phase,
+    stepIndex,
+    stepId: step?.stepId ?? null,
+    name: step?.name ?? step?.type ?? null,
+    type: step?.type ?? null,
+    required: step?.required ?? true,
+    status,
+    statusLabel: stepStatusLabel(status),
+    durationMs: result?.durationMs ?? null,
+    retryCount: result?.retryCount ?? retryCount ?? 0,
+    maxRetries,
+    consoleErrorCount: result?.consoleErrors?.length ?? 0,
+    networkErrorCount: result?.networkErrors?.length ?? 0,
+    failure,
+  };
+}
+
+function buildFailureForRealtime(step, result) {
+  if (!result || !(result.status === 'failed' || result.status === 'blocked')) return null;
+  const screenshot = (result.artifacts ?? []).find((artifact) => artifact?.type === 'screenshot');
+  return {
+    reason: result.error ?? result.assertionResult?.message ?? '스텝 실행에 실패했습니다.',
+    errorCode: result.errorCode ?? null,
+    selector: buildFailedSelectorForRealtime(step, result),
+    screenshotAvailable: Boolean(screenshot),
+    consoleErrors: summarizeErrors(result.consoleErrors),
+    networkErrors: summarizeErrors(result.networkErrors),
+  };
+}
+
+function buildFailedSelectorForRealtime(step, result) {
+  const r = result.resolutionResult ?? {};
+  return {
+    nodeId: r.nodeId ?? step?.targetRef?.nodeId ?? null,
+    method: r.method ?? null,
+    locatorKind: r.locatorKind ?? null,
+    locatorValue: r.locatorValue ?? null,
+    wasFallbackUsed: r.wasFallbackUsed ?? false,
+    resolvedElementCount: r.resolvedElementCount ?? null,
+  };
+}
+
+function buildStepLog(eventType, scenario, step) {
+  const scenarioName = scenario?.name ?? scenario?.title ?? scenario?.scenarioId ?? '시나리오';
+  const stepName = step.name ?? step.stepId ?? step.type ?? '스텝';
+  if (eventType === 'EXECUTION_STEP_STARTED') {
+    return `${scenarioName} - ${step.stepIndex}번 스텝 시작: ${stepName}`;
+  }
+  if (eventType === 'EXECUTION_STEP_RETRY') {
+    return `${scenarioName} - ${step.stepIndex}번 스텝 재시도 ${step.retryCount}/${step.maxRetries ?? '-'}: ${stepName}`;
+  }
+  if (step.failure) {
+    const screenshot = step.failure.screenshotAvailable ? ' 실패 화면을 저장했습니다.' : '';
+    return `${scenarioName} - ${step.stepIndex}번 스텝 실패: ${stepName}. 이유: ${step.failure.reason}.${screenshot}`;
+  }
+  return `${scenarioName} - ${step.stepIndex}번 스텝 ${step.statusLabel}: ${stepName}`;
+}
+
+function stepStatusLabel(status) {
+  switch (String(status ?? '').toLowerCase()) {
+    case 'running':
+      return '진행 중';
+    case 'passed':
+      return '통과';
+    case 'retried_then_passed':
+      return '재시도 후 통과';
+    case 'failed':
+      return '실패';
+    case 'skipped':
+      return '건너뜀';
+    case 'blocked':
+      return '차단됨';
+    default:
+      return status ? String(status) : '알 수 없음';
+  }
+}
+
+function summarizeErrors(errors, limit = 3) {
+  return (errors ?? []).slice(-limit).map((error) => ({
+    type: error.type ?? null,
+    text: error.text ?? error.errorText ?? error.statusText ?? null,
+    url: error.url ?? null,
+    status: error.status ?? null,
+    method: error.method ?? null,
+    ts: error.ts ?? null,
+  }));
+}
+
+function normalizeRealtimeStatus(status) {
+  switch (String(status ?? '').toLowerCase()) {
+    case 'passed':
+    case 'retried_then_passed':
+      return 'PASSED';
+    case 'skipped':
+      return 'SKIPPED';
+    case 'blocked':
+      return 'BLOCKED';
+    case 'failed':
+      return 'FAILED';
+    default:
+      return 'RUNNING';
+  }
+}
+
+function percent(current, total) {
+  if (!total || total <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((current / total) * 100)));
 }
 
 async function waitBeforeRetry(page) {

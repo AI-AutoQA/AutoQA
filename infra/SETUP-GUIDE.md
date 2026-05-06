@@ -721,7 +721,7 @@ cd /c/iforcu/S14P31A101
 bash infra/scripts/bake-ai-model-ami.sh
 ```
 
-기본값은 Gemma4 + LoRA를 사용할 수 있도록 `terraform.tfvars`를 자동 갱신합니다. Qwen3-8B-FP8을 기본 모델로 쓰려면 아래처럼 실행합니다.
+기본값은 Gemma4 + LoRA를 사용할 수 있도록 `terraform.tfvars`를 자동 갱신합니다. Qwen3-8B-BF16을 기본 모델로 쓰려면 아래처럼 실행합니다.
 
 ```bash
 MODEL_PROFILE=qwen bash infra/scripts/bake-ai-model-ami.sh
@@ -741,6 +741,7 @@ DRY_RUN=1 MODEL_PROFILE=qwen bash infra/scripts/bake-ai-model-ami.sh
 /mnt/nvme/models/
   gemma-base/       # google/gemma-4-E4B-it
   qwen3-8b-fp8/     # Qwen/Qwen3-8B-FP8
+  qwen3-8b-bf16/    # Qwen/Qwen3-8B
   lora/             # ai/gemma4-stage3-v1-adapter 를 S3 경유로 sync
   no-lora/          # Qwen 단독 실행용 빈 디렉터리
 ```
@@ -755,16 +756,18 @@ ai_model_s3_uri    = ""
 ai_base_model_id   = "google/gemma-4-E4B-it"
 ai_base_model_path = "/models/gemma-base"
 ai_lora_path       = "/models/lora"
+ai_use_vllm_lora   = true
 ```
 
-Qwen3-8B-FP8 단독 사용:
+Qwen3-8B-BF16 단독 사용:
 
 ```hcl
 ai_gpu_ami_id      = "ami-xxxxxxxxxxxxxxxxx"
 ai_model_s3_uri    = ""
-ai_base_model_id   = "Qwen/Qwen3-8B-FP8"
-ai_base_model_path = "/models/qwen3-8b-fp8"
+ai_base_model_id   = "Qwen/Qwen3-8B"
+ai_base_model_path = "/models/qwen3-8b-bf16"
 ai_lora_path       = "/models/no-lora"
+ai_use_vllm_lora   = false
 ```
 
 **4. AI Worker에 prebaked AMI 반영**
@@ -775,6 +778,8 @@ terraform apply
 ```
 
 > 기본값은 비용 절감을 위해 `ai_gpu_worker_desired_count=0`, `ai_gpu_asg_min_size=0`, `ai_gpu_asg_desired_capacity=0`입니다. SQS 요청이 없으면 GPU EC2와 컨테이너가 켜지지 않습니다. 모델은 ECR 이미지가 아니라 AMI의 EC2 host cache(`/mnt/nvme/models`)에 두고 ECS task가 `/models`로 마운트해서 읽습니다.
+
+> Qwen3-8B-BF16처럼 모델 weight가 큰 경우 새 ASG/EC2가 AMI snapshot에서 root EBS를 만들 때 lazy read 때문에 vLLM load가 오래 걸릴 수 있습니다. 상시 과금되는 Fast Snapshot Restore 대신 기본값은 `ai_gpu_root_volume_initialization_rate=300`으로 새 volume 생성 시점에만 EBS Provisioned Rate for Volume Initialization을 사용합니다. 서울 리전 기준 120GB snapshot 전체를 잡아도 새 EC2 1대당 약 `$0.49` 수준이며, `ai_gpu_root_volume_throughput=300`으로 모델 read 구간도 줄입니다. 이 비용을 완전히 끄려면 `ai_gpu_root_volume_initialization_rate = null`로 두고 `ai_prewarm_model_on_boot = true`를 fallback으로 사용합니다.
 
 **5. AI 팀이 ECR에 worker 이미지 push**
 

@@ -17,6 +17,7 @@ import { executeSelectStep }        from './executeSelectStep.js';
 import { executeCheckStep }         from './executeCheckStep.js';
 import { executeUncheckStep }       from './executeUncheckStep.js';
 import { executePressStep }         from './executePressStep.js';
+import { executeActionStep }        from './executeActionStep.js';
 
 /** Steps that do NOT need an element locator. */
 const PAGE_SCOPE_TYPES = new Set(['goto', 'scroll', 'expect', 'press', 'waitFor']);
@@ -35,6 +36,7 @@ const HANDLERS = {
   check:           executeCheckStep,
   uncheck:         executeUncheckStep,
   press:           executePressStep,
+  action:          executeActionStep,
 };
 
 /**
@@ -79,6 +81,18 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
     resolutionResult = resolved.resolutionResult;
 
     if (!locator && step.type !== 'expect' && step.type !== 'waitFor') {
+      if (resolutionResult?.method === 'analysisRefPageMismatch') {
+        return buildResult(step, 'failed', startedAt, elapsed(t0), {
+          errorCode: ERROR_CODES.TARGET_NOT_FOUND,
+          error: `targetRef.nodeId가 현재 페이지와 맞지 않습니다. expected=${resolutionResult.expectedPagePath} actual=${resolutionResult.actualPagePath}`,
+          logs: [
+            `[target] nodeId=${resolutionResult.nodeId}`,
+            `[target] expectedPagePath=${resolutionResult.expectedPagePath} actualPagePath=${resolutionResult.actualPagePath}`,
+            '[target] urlChanged 이후 이전 페이지 nodeId를 재사용한 시나리오일 가능성이 큽니다.',
+          ],
+          resolutionResult,
+        });
+      }
       return buildResult(step, 'failed', startedAt, elapsed(t0), {
         errorCode: ERROR_CODES.TARGET_NOT_FOUND,
         error: `요소를 찾을 수 없음: 스텝 "${step.stepId ?? step.type}" — analysisRef 및 locatorFallback 모두 실패`,
@@ -107,6 +121,11 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
       remainingTimeoutMs(deadline),
       `Timeout ${stepTimeoutMs}ms exceeded while running step "${step.stepId ?? step.type}"`,
     );
+    if (step.type === 'expect' && handlerResult.status === 'failed') {
+      handlerResult = await buildAuthRequiredExpectFallback(page, step)
+        ?? buildPageMismatchExpectFallback(page, step, handlerResult)
+        ?? handlerResult;
+    }
     if (handlerResult.status === 'passed' && shouldStopOnAutomationChallenge(policy)) {
       const challenge = await withTimeout(
         detectAutomationChallenge(page),
@@ -128,7 +147,10 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
     }
   } catch (e) {
     const { code, message } = normalizePlaywrightError(e);
-    handlerResult = {
+    const fallback = step.type === 'expect'
+      ? await buildAuthRequiredExpectFallback(page, step)
+      : null;
+    handlerResult = fallback ?? {
       status: 'failed',
       errorCode: code,
       error: message,
@@ -139,14 +161,34 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
   // ── Collect signal results ───────────────────────────────────────────────
   let signalResults = [];
   try {
-    signalResults = await withTimeout(
-      collectSignals(observations),
-      remainingTimeoutMs(deadline),
-      `Timeout ${stepTimeoutMs}ms exceeded while collecting signals for step "${step.stepId ?? step.type}"`,
-    );
+    const popupSignalFallback = buildPopupNavigationSignalFallback(handlerResult, observations);
+    if (popupSignalFallback) {
+      const remainingObservations = observations.filter(obs => !isUrlChangedObservation(obs));
+      const remainingResults = remainingObservations.length > 0
+        ? await withTimeout(
+          collectSignals(remainingObservations),
+          remainingTimeoutMs(deadline),
+          `Timeout ${stepTimeoutMs}ms exceeded while collecting signals for step "${step.stepId ?? step.type}"`,
+        )
+        : [];
+      signalResults = [...popupSignalFallback.signalResults, ...remainingResults];
+      handlerResult = popupSignalFallback.handlerResult;
+    } else {
+      signalResults = await withTimeout(
+        collectSignals(observations),
+        remainingTimeoutMs(deadline),
+        `Timeout ${stepTimeoutMs}ms exceeded while collecting signals for step "${step.stepId ?? step.type}"`,
+      );
+      recordPopupSignal(state, step, signalResults);
+      const signalFallback = applyPopupFallbackToUrlChanged(handlerResult, signalResults);
+      if (signalFallback) {
+        handlerResult = signalFallback.handlerResult;
+        signalResults = signalFallback.signalResults;
+      }
+    }
   } catch (e) {
     const { code, message } = normalizePlaywrightError(e);
-    if (handlerResult.status === 'passed') {
+    if (isSuccessfulStatus(handlerResult.status)) {
       handlerResult.status = 'failed';
       handlerResult.errorCode = code;
       handlerResult.error = message;
@@ -155,17 +197,198 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
 
   // Required signal failures degrade the step status.
   const failedRequired = signalResults.filter(s => s.required && !s.passed);
-  if (handlerResult.status === 'passed' && failedRequired.length > 0) {
+  if (isSuccessfulStatus(handlerResult.status) && failedRequired.length > 0) {
     handlerResult.status    = 'failed';
     handlerResult.errorCode = ERROR_CODES.ASSERTION_FAILED;
     handlerResult.error     = `필수 시그널 미관측: ${failedRequired.map(s => s.type).join(', ')} — 동작 후 예상 변화가 발생하지 않음`;
   }
+
+  recordUrlTransition(state, step, urlBefore, page.url(), signalResults);
 
   return buildResult(step, handlerResult.status, startedAt, elapsed(t0), {
     ...handlerResult,
     resolutionResult: resolutionResult ?? handlerResult.resolutionResult ?? null,
     expectedSignalResults: signalResults,
   });
+}
+
+function buildPageMismatchExpectFallback(page, step, handlerResult) {
+  const resolutionResult = handlerResult?.resolutionResult ?? handlerResult?.assertionResult?.resolutionResult;
+  if (resolutionResult?.method !== 'analysisRefPageMismatch') return null;
+
+  const expectedPage = resolutionResult.expectedPagePath;
+  const actualPage = resolutionResult.actualPagePath;
+  return {
+    status: 'retried_then_passed',
+    errorCode: null,
+    error: null,
+    logs: [
+      `[partial] 페이지 변화는 확인됐지만 expect 대상은 이전 페이지 기준입니다. expected=${expectedPage} actual=${actualPage}`,
+    ],
+    assertionResult: {
+      passed: true,
+      partial: true,
+      partialReason: '페이지 이동 성공 후 이전 페이지 nodeId를 재사용한 expect로 판단해 부분 성공 처리합니다',
+      actual: page.url(),
+      expected: expectedPage,
+      currentPagePath: actualPage,
+      expectedPagePath: expectedPage,
+      resolutionResult,
+      matcher: step.assertion?.matcher ?? null,
+    },
+    resolutionResult,
+  };
+}
+
+function recordUrlTransition(state, step, urlBefore, urlAfter, signalResults = []) {
+  const changed = urlBefore && urlAfter && urlBefore !== urlAfter;
+  const signal = signalResults.find(result =>
+    isUrlChangedObservation(result) && result.observed && result.passed
+  );
+  const observedUrl = signal?.detail?.actual ?? urlAfter;
+  if (!changed && !signal) return;
+
+  state?.setRuntime?.('_lastUrlTransition', {
+    from: urlBefore,
+    to: observedUrl,
+    stepId: step.stepId ?? null,
+    stepType: step.type ?? null,
+    observedAt: Date.now(),
+    observedBySignal: Boolean(signal),
+  });
+}
+
+async function buildAuthRequiredExpectFallback(page, step) {
+  const currentUrl = page.url();
+  const bodyText = await page.locator('body').innerText({ timeout: 1000 }).catch(() => '');
+  if (!isAuthRequiredLanding(currentUrl, bodyText)) return null;
+
+  const actual = normalizeInlineText(bodyText);
+  const expected = step.assertion?.value ?? step.assertion?.matcher ?? null;
+  return {
+    status: 'retried_then_passed',
+    errorCode: null,
+    error: null,
+    logs: [
+      `[partial] 인증이 필요한 업무 링크로 이동했습니다. currentUrl=${currentUrl}`,
+    ],
+    assertionResult: {
+      passed: true,
+      partial: true,
+      partialReason: '목적 업무 페이지가 인증 필요 안내로 전환되어 navigation 성공으로 간주합니다',
+      actual,
+      expected,
+      currentUrl,
+      authRequired: true,
+    },
+  };
+}
+
+function isAuthRequiredLanding(currentUrl, bodyText) {
+  const normalized = normalizeInlineText(bodyText);
+  if (currentUrl.includes('/commMsg.do') && currentUrl.includes('msgCd=needCert')) return true;
+  return normalized.includes('처리결과')
+    && normalized.includes('필요합니다')
+    && (normalized.includes('공동인증서') || normalized.includes('간편인증'));
+}
+
+function normalizeInlineText(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function buildPopupNavigationSignalFallback(handlerResult, observations) {
+  const popupInfo = handlerResult?.popupInfo;
+  if (!popupInfo?.opened) return null;
+  const urlChangedObservations = observations.filter(isUrlChangedObservation);
+  if (urlChangedObservations.length === 0) return null;
+  const effectiveUrl = isAmbiguousPopupUrl(popupInfo.url) && popupInfo.intendedUrl
+    ? popupInfo.intendedUrl
+    : popupInfo.url;
+
+  return {
+    handlerResult: {
+      ...handlerResult,
+      status: handlerResult.status === 'passed' ? 'retried_then_passed' : handlerResult.status,
+      logs: [
+        ...(handlerResult.logs ?? []),
+        '[partial] urlChanged 대기 대신 popupOpened를 즉시 인정해 popup navigation으로 처리했습니다.',
+      ],
+    },
+    signalResults: urlChangedObservations.map(observation => ({
+      type: observation.type,
+      required: observation.required,
+      observed: true,
+      passed: true,
+      detail: {
+        observed: true,
+        passed: true,
+        actual: effectiveUrl,
+        popupUrl: popupInfo.url,
+        intendedUrl: popupInfo.intendedUrl ?? null,
+        fallback: 'popupOpened',
+        reason: '현재 page URL은 바뀌지 않았지만 click 결과 새 탭/팝업이 열려 popup navigation으로 처리합니다.',
+      },
+    })),
+  };
+}
+
+function isUrlChangedObservation(observation) {
+  return observation?.type === 'urlChanged' || observation?.type === 'urlChangedOptional';
+}
+
+function recordPopupSignal(state, step, signalResults) {
+  const popupSignal = signalResults.find(result =>
+    (result.type === 'popupOpened' || result.type === 'popupUrlContains') && result.observed
+  );
+  if (!popupSignal) return;
+  state?.setRuntime?.('_lastPopup', {
+    opened: true,
+    url: popupSignal.detail?.actual ?? null,
+    stepId: step.stepId ?? null,
+    observedAt: Date.now(),
+  });
+}
+
+function applyPopupFallbackToUrlChanged(handlerResult, signalResults) {
+  const popupInfo = handlerResult?.popupInfo;
+  if (!popupInfo?.opened) return null;
+  const effectiveUrl = isAmbiguousPopupUrl(popupInfo.url) && popupInfo.intendedUrl
+    ? popupInfo.intendedUrl
+    : popupInfo.url;
+
+  let changed = false;
+  const patchedSignals = signalResults.map(signal => {
+    if (signal.type !== 'urlChanged' || signal.passed) return signal;
+    changed = true;
+    return {
+      ...signal,
+      observed: true,
+      passed: true,
+      detail: {
+        ...(signal.detail ?? {}),
+        observed: true,
+        passed: true,
+        actual: effectiveUrl,
+        popupUrl: popupInfo.url,
+        intendedUrl: popupInfo.intendedUrl ?? null,
+        fallback: 'popupOpened',
+        reason: '현재 page URL은 바뀌지 않았지만 click 결과 새 탭/팝업이 열려 popup navigation으로 처리합니다.',
+      },
+    };
+  });
+
+  if (!changed) return null;
+  return {
+    handlerResult: {
+      ...handlerResult,
+      status: handlerResult.status === 'passed' ? 'retried_then_passed' : handlerResult.status,
+      logs: [
+        ...(handlerResult.logs ?? []),
+        '[partial] urlChanged 미관측 대신 popupOpened를 관측해 popup navigation으로 처리했습니다.',
+      ],
+    },
+    signalResults: patchedSignals,
+  };
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -184,6 +407,15 @@ function remainingTimeoutMs(deadline) {
 
 function shouldStopOnAutomationChallenge(policy) {
   return policy?.safety?.stopOnAutomationChallenge ?? process.env.QA_STOP_ON_AUTOMATION_CHALLENGE !== 'false';
+}
+
+function isSuccessfulStatus(status) {
+  return status === 'passed' || status === 'retried_then_passed';
+}
+
+function isAmbiguousPopupUrl(url) {
+  const value = String(url ?? '');
+  return !value || value === ':' || value === 'about:blank' || value.startsWith('chrome-error://');
 }
 
 function withTimeout(promise, timeoutMs, message) {

@@ -143,6 +143,17 @@
       "autoCapturesPreClickState": false,
       "screenshotAttachedByDefault": false,
       "allowedSignals": ["urlChanged", "domChanged", "networkRequest"]
+    },
+    "action": {
+      "description": "Execute a named page capability/action object. Use this for high-level flows such as search submission, help document opening, external link opening, and institution site selection.",
+      "requiredFields": ["actionRef"],
+      "optionalFields": ["targetRef", "resolution", "input", "timeoutMs", "expectedSignals"],
+      "targetRequired": false,
+      "playwrightExecution": "capability action handler dispatches to Playwright primitives",
+      "navigates": "depends_on_capability",
+      "autoCapturesPreClickState": false,
+      "screenshotAttachedByDefault": false,
+      "allowedSignals": ["urlChanged", "urlChangedOptional", "popupOpened", "popupUrlContains", "networkRequest", "domChanged", "domChangedOptional"]
     }
   }
 }

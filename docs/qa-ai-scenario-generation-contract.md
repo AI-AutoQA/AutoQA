@@ -24,6 +24,8 @@ AI는 click/fill/select/check 같은 action step을 만들 때 아래 조건을 
 - `targetRef.nodeId`가 `final-report.json.elements[].qualifiedId` 또는 같은 page brief의 후보 `nodeId`와 일치
 - click navigation 검증은 `a`, `button`, input류, 또는 role이 `link/button/tab/menuitem`인 leaf element를 우선 사용
 - `div`, `section`, `nav`, `header`, `footer`, `main`, `ul`, `ol` 같은 컨테이너 노드는 action target으로 사용하지 않음
+- `form`은 click target으로 사용하지 않음. 검색/제출 흐름은 입력 필드에서 `press Enter`를 우선 사용하고, 명시적인 submit button 후보가 있을 때만 button을 클릭한다.
+- `selectorHint`가 `a`, `button`, `form`처럼 너무 넓은 경우에는 text, href, role, page path를 함께 확인해 더 좁은 후보가 없으면 scenario를 만들지 않는다.
 
 사용 금지 예시:
 
@@ -36,6 +38,132 @@ AI는 click/fill/select/check 같은 action step을 만들 때 아래 조건을 
 ```
 
 위 예시는 `node-39`가 실제 이용약관 링크가 아니라 홈 화면의 `#shortcutArea` navigation container이므로 생성하면 안 된다.
+
+## 4insure 실행 결과 기반 보완 규칙
+
+4대사회보험 정보연계센터 134개 시나리오 실행 결과에서 실패 48개 대부분은 서비스 결함이 아니라 생성 규칙과 Playwright Runner 계약 불일치였다. AI 개발 서버는 아래 규칙을 생성 전/후 정규화 단계에서 순서대로 적용해야 한다.
+
+### 0. 반복 UI 흐름은 capability action으로 표현한다
+
+Playwright 공식 POM 권장사항처럼 대규모 테스트에서는 selector와 반복 동작을 한 곳에 모아야 한다. 이 서비스에서는 테스트 파일 POM 클래스 대신 `actionRef.capability`를 사용한다. AI 모델 재학습이 아니라 생성 계약/후처리 규칙으로 처리한다.
+
+- 외부기관 링크: `common.openExternalLink`
+- 검색 제출: `common.submitSearch`
+- 인증서/보안 프로그램 도움말 문서: `helpDocument.open`
+- 관련기관 select: `institution.selectRelatedSite`
+
+```json
+{
+  "stepId": "s3",
+  "type": "action",
+  "targetRef": { "nodeId": "p004_www_4insure_or_kr_pbiz_mjon_processIdPswdLgnView_do:node-157" },
+  "actionRef": {
+    "capability": "helpDocument.open",
+    "name": "browserCertificate"
+  }
+}
+```
+
+`action` step은 가능하면 `targetRef.nodeId`를 함께 제공한다. 분석 리포트 후보가 없을 때만 `actionRef.selector`를 사용한다. 외부 페이지 본문, 인증 완료, 민원 제출처럼 서비스가 제어하지 않거나 credential 계약이 필요한 결과는 검증하지 않는다.
+
+### 1. 새 탭/팝업은 current page URL로 검증하지 않는다
+
+`target=_blank`, `window.open()`, 외부기관 링크, 인증서 도움말처럼 새 탭이 열리는 액션은 현재 page의 URL이 바뀌지 않는다.
+
+- click step에는 `popupUrlContains` 또는 `popupOpened` signal을 붙인다.
+- popup click 다음 step에 `toContainURL` 또는 `toHaveURL` expect를 추가하지 않는다.
+- Runner가 popup을 자동으로 닫더라도 signal 결과의 popup URL로 검증이 끝나야 한다.
+
+```json
+{
+  "type": "click",
+  "targetRef": { "nodeId": "p001_www_4insure_or_kr_:node-123" },
+  "expectedSignals": [
+    { "type": "popupUrlContains", "urlContains": "eng_site", "required": true }
+  ]
+}
+```
+
+### 2. navigation 이후 이전 페이지 `nodeId`를 재사용하지 않는다
+
+click에 `urlChanged` 또는 `urlChangedOptional`이 붙은 뒤에는 이전 페이지의 `targetRef.nodeId`를 다시 쓰는 `capture`, `waitFor`, `expect.targetRef`를 만들면 안 된다.
+
+- 이동 후 검증은 page-level `toContainURL`, `toHaveURL`, body text 조건으로 제한한다.
+- 이동 후 새 페이지에서 element 검증이 필요하면 해당 도착 페이지의 analysis brief에서 새 `nodeId`를 선택한다.
+- 같은 페이지 텍스트 변화가 아닌데 `capture(text)` 후 `toChangeFromStored`를 쓰지 않는다.
+
+```json
+{
+  "type": "expect",
+  "assertion": {
+    "matcher": "toContainURL",
+    "value": "selectTmpltRcsmList"
+  }
+}
+```
+
+### 3. 입력 필드는 `maxlength`를 기대값에 반영한다
+
+로그인 ID/PW, 검색어 등 입력 필드에 `maxlength`가 있으면 브라우저가 값을 잘라낸다. 이 경우 `toHaveValue`는 원문 전체가 아니라 잘린 값을 기대해야 한다.
+
+- analysis brief에 `maxLength`가 있으면 `expectedValue = inputValue.slice(0, maxLength)`로 계산한다.
+- 긴 입력 안정성 scenario는 실패가 아니라 “maxlength 제한 확인” 목적으로 제목과 기대값을 맞춘다.
+- `공인인증서`처럼 오래된 용어는 현재 사이트 문구인 `공동인증서`를 우선 사용한다.
+
+### 4. select는 실제 option value만 사용한다
+
+`select` step의 `input.value`는 화면 label이 아니라 실제 `option.value`여야 한다.
+
+- analysis brief의 `options[]`가 있으면 반드시 그 안의 `value` 중 하나를 사용한다.
+- label만 알고 value를 모르면 scenario를 만들지 않거나 `reviewNeeded`로 넘긴다.
+- 관련기관/관련사이트 select는 보통 선택만으로 이동하지 않는다. 이동 버튼 후보가 있으면 `select` 뒤에 이동 버튼 `click`과 `popupOpened`/`popupUrlContains`를 추가한다.
+
+### 5. 검색 form은 click하지 않는다
+
+검색 후보가 `tag=form`이거나 `selectorHint="#search"`처럼 form을 가리키면 직접 click하지 않는다.
+
+- 검색 입력 후보를 `fill`한다.
+- 제출은 입력 필드에서 `press Enter`를 우선 사용한다.
+- 명시적인 검색 버튼 후보가 있을 때만 button을 click한다.
+
+### 6. 변화 비교는 같은 페이지의 같은 요소 변화에만 사용한다
+
+`toChangeFromStored`는 같은 페이지 안에서 같은 요소의 text/aria/value가 바뀌는지 확인할 때만 사용한다.
+
+- URL 변경 비교에는 사용하지 않는다.
+- “홈의 사이트맵 링크 텍스트”와 “사이트맵 페이지 제목”처럼 원래 같은 텍스트일 수 있는 값 비교에는 사용하지 않는다.
+- 이동 검증은 `toContainURL`, 렌더링 검증은 도착 페이지 heading/body text로 분리한다.
+
+### 7. 인증 시나리오는 성공 로그인을 검증하지 않는다
+
+공동인증서, 사업장 로그인, 개인 비회원 로그인은 credential/profile 없이 성공 여부를 검증하지 않는다.
+
+- 인증 진입점 노출 확인
+- 인증 필요 안내 페이지 이동 확인
+- 인증서/보안 프로그램 도움말 popup 또는 안내 영역 안정성 확인
+
+위 범위까지만 자동 생성한다. 실제 인증 성공, 권한 분기, 민원 제출은 별도 credential/profile 계약이 있을 때만 생성한다.
+
+### Playwright Runner 방어 동작
+
+Runner는 잘못 생성된 시나리오가 들어와도 아래 범위에서 실행 결과를 보정하거나 명확한 실패로 분류한다. 단, 이는 생성 규칙을 대체하지 않고 실패 원인 판별을 돕는 방어선이다.
+
+- `form` click target은 실행 전에 실패 처리하고, input `press Enter` 또는 submit button 사용을 안내한다.
+- `urlChanged`를 기대했지만 실제로 popup이 열린 click은 popup navigation으로 부분 성공 처리한다.
+- click이 timeout/예외로 끝났더라도 popup이 실제로 열렸다면 popup 발생 효과를 부분 성공 처리한다.
+- click이 timeout/예외로 끝났더라도 PDF/HWP/Office 문서 요청 또는 다운로드가 감지되면 도움말/문서 열림 효과로 보고 부분 성공 처리한다.
+- popup click 직후 current page `toHaveURL`/`toContainURL`이 들어오면 직전 popup URL이 기대값을 포함하는 경우 부분 성공 처리한다.
+- 외부 링크 popup이 `chrome-error://` 또는 `:`처럼 불완전한 URL로 끝나도, 클릭 대상의 실제 `href`/텍스트가 기대 도메인을 포함하면 외부 이동 시도 성공으로 보고 부분 성공 처리한다.
+- popup이 이미 감지된 click은 잘못된 `urlChanged` signal을 끝까지 기다리지 않고 즉시 popup navigation 부분 성공으로 전환한다.
+- bbox fallback이 텍스트 입력칸으로 떨어져 click이 timeout되고 후속 검증이 별도 의미를 갖는 경우, click 자체는 focus 성공을 기준으로 부분 성공 처리해 잘못된 후보 선택이 서비스 실패처럼 보이지 않게 한다.
+- bbox fallback이 `ul`, `section`, `div` 같은 컨테이너를 잡으면 내부에서 가장 가까운 `a/button/input/select` 등 실제 action target을 찾아 클릭한다.
+- `공인인증서`와 `공동인증서`처럼 인증서 명칭만 바뀌었고 핵심 토큰 `인증서`가 일치하면 텍스트 검증을 부분 성공 처리한다.
+- 업무 링크 이동 후 `commMsg.do?msgCd=needCert` 또는 “공동인증서/간편인증 필요” 처리결과 페이지가 나오면 인증 게이트까지 도달한 navigation으로 보고 부분 성공 처리한다.
+- expect 대상 `targetRef.nodeId`가 이전 페이지 기준이라 현재 페이지에서 해석되지 않으면, 페이지 변화는 확인됐지만 원하는 요소 검증은 불가능한 상태로 보고 부분 성공 처리한다.
+- `toChangeFromStored`가 navigation label과 도착 페이지 heading/title을 비교해 동일 텍스트로 실패한 경우, 최근 URL 전환 후 heading/title류 요소가 캡처 라벨과 일치하면 도착 페이지 확인 성공으로 보고 부분 성공 처리한다.
+- `toHaveValue`는 실제 입력값이 `maxlength` 때문에 기대값 prefix로 잘린 경우 부분 성공 처리한다.
+- `select`는 label 문자열이나 `nps`, `nhis` 같은 기관 약어가 들어온 경우 실제 `option.value`를 찾아 부분 성공으로 보정한다.
+- Validator는 popup 이후 current page URL assertion, `urlChanged` 이후 이전 page `nodeId` 재사용, `form` click target을 실행 전 오류로 잡는다.
 
 ## `site-summary` 정책 준수
 
@@ -95,6 +223,7 @@ scenario의 현재 페이지는 `goto` step으로 결정된다.
 
 - 현재 탭 이동: `expectedSignals: [{ "type": "urlChanged", "required": true }]` 사용 후 `expect.toContainURL` 가능
 - 새 탭/팝업 이동: `expectedSignals: [{ "type": "popupUrlContains", "urlContains": "...", "required": true }]` 사용
+- 새 탭 URL 일부를 모르면 `expectedSignals: [{ "type": "popupOpened", "required": true }]` 사용
 - 새 탭 검증 뒤에는 현재 page에 대한 `toContainURL` expect를 추가하지 않음
 
 새 탭 검증 예시:
@@ -121,7 +250,13 @@ AI 서버는 scenario JSON을 반환하기 전에 아래를 자체 검증해야 
 - scenario 첫 `goto.url`과 target node의 원본 page path가 일치하는가?
 - `autoScenarioEligible:false` 후보를 action step으로 사용하지 않았는가?
 - 컨테이너 노드가 click target으로 사용되지 않았는가?
+- `form` 노드가 click target으로 사용되지 않았는가?
 - 새 탭 이동을 현재 page의 `urlChanged`/`toContainURL`로 검증하지 않았는가?
+- `urlChanged` 이후 이전 페이지의 `targetRef.nodeId`를 다시 쓰는 step이 없는가?
+- `fill` 뒤 `toHaveValue` 기대값이 `maxlength`를 반영하는가?
+- `select.input.value`가 실제 `options[].value` 중 하나인가?
+- `toChangeFromStored`가 navigation/URL 비교 용도로 쓰이지 않았는가?
+- 인증 scenario가 실제 로그인 성공/민원 제출까지 요구하지 않는가?
 - `site-summary.functionalPatterns[].nextActionForGenerator`가 `avoid_auto_generation`인 패턴에서 scenario를 생성하지 않았는가?
 - `timeoutMs`가 과도하게 크지 않은가? Playwright 실행기는 step/default timeout을 최대 `120000ms`로 제한한다.
 - 순수 시간 대기(`waitFor.kind=timeout`)가 꼭 필요한가? 필요한 경우에도 `waitFor.ms`는 최대 `60000ms`를 넘기지 않는다.

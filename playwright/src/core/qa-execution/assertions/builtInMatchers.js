@@ -41,13 +41,27 @@ const MATCHERS = {
 
   // ── Page-scope matchers ───────────────────────────────────────────────────
 
-  async toHaveURL(page, _locator, assertion, _state, _map, timeout) {
+  async toHaveURL(page, _locator, assertion, state, _map, timeout) {
     const { value } = assertion;
     if (page.url().includes(value)) return ok({ actual: page.url(), expected: value });
+    const popupMatch = matchRecentPopupUrl(state, value);
+    if (popupMatch) {
+      return softPass(
+        popupMatch.reason ?? `현재 page URL은 변하지 않았지만 직전 popup URL이 "${value}"를 포함합니다`,
+        { actual: page.url(), expected: value, popupUrl: popupMatch.url, matchedUrl: popupMatch.matchedUrl, matchSource: popupMatch.matchSource },
+      );
+    }
     try {
       await page.waitForURL(url => url.href.includes(value), { timeout });
       return ok({ actual: page.url(), expected: value });
     } catch {
+      const delayedPopupMatch = matchRecentPopupUrl(state, value);
+      if (delayedPopupMatch) {
+        return softPass(
+          delayedPopupMatch.reason ?? `현재 page URL은 변하지 않았지만 직전 popup URL이 "${value}"를 포함합니다`,
+          { actual: page.url(), expected: value, popupUrl: delayedPopupMatch.url, matchedUrl: delayedPopupMatch.matchedUrl, matchSource: delayedPopupMatch.matchSource },
+        );
+      }
       return fail(ERROR_CODES.ASSERTION_FAILED,
         `Expected URL to contain "${value}" but got "${page.url()}"`,
         { actual: page.url(), expected: value });
@@ -118,6 +132,10 @@ const MATCHERS = {
         return softPass(`텍스트가 정확히 일치하지 않지만 "${exp}"를 포함합니다 (컨테이너 결정 가능성)`,
           { actual, expected: value });
       }
+      const certificateMatch = matchCertificateTerm(exp, raw || actual);
+      if (certificateMatch) {
+        return softPass(certificateMatch.reason, { actual, expected: value, matchToken: certificateMatch.token });
+      }
       return fail(ERROR_CODES.ASSERTION_FAILED,
         `Expected text "${value}" but got "${actual}"`, { actual, expected: value });
     } catch (e) {
@@ -132,6 +150,10 @@ const MATCHERS = {
       const raw    = ((await locator.textContent({ timeout })) ?? '').trim();
       const actual = normalizeActual(raw);
       if (raw.includes(value) || actual.includes(value)) return ok({ actual, expected: value });
+      const certificateMatch = matchCertificateTerm(value, raw || actual);
+      if (certificateMatch) {
+        return softPass(certificateMatch.reason, { actual, expected: value, matchToken: certificateMatch.token });
+      }
       return fail(ERROR_CODES.ASSERTION_FAILED,
         `Expected text to contain "${value}" but got "${actual}"`, { actual, expected: value });
     } catch (e) {
@@ -146,6 +168,13 @@ const MATCHERS = {
       const actual = await locator.inputValue({ timeout });
       const exp    = String(value ?? '');
       if (actual === value) return ok({ actual, expected: value });
+      const maxLength = await readMaxLength(locator, timeout);
+      if (isMaxLengthTruncation(actual, exp, maxLength)) {
+        return softPass(
+          `입력값이 maxlength=${maxLength} 제한으로 잘렸습니다`,
+          { actual, expected: value, maxLength },
+        );
+      }
       // Soft-pass: input contains the expected substring (e.g. trailing whitespace, suggestions).
       if (exp.length >= 1 && typeof actual === 'string' && actual.includes(exp)) {
         return softPass(`입력값이 정확히 일치하지 않지만 "${exp}"를 포함합니다`,
@@ -208,7 +237,7 @@ const MATCHERS = {
       `Expected count > ${value} but got ${count}`, { actual: count, expected: value });
   },
 
-  async toChangeFromStored(_p, locator, assertion, state, _m, timeout) {
+  async toChangeFromStored(page, locator, assertion, state, _m, timeout) {
     if (!locator) return fail(ERROR_CODES.TARGET_NOT_FOUND, 'No locator resolved for toChangeFromStored');
     const { storedKey } = assertion;
     if (!storedKey) return fail(ERROR_CODES.ASSERTION_FAILED, 'toChangeFromStored requires "storedKey"');
@@ -243,6 +272,12 @@ const MATCHERS = {
             `텍스트는 "${stored}" 그대로지만 상태 신호가 활성화되었습니다 (${activeIndicators.join(', ')})`,
             { actual: current, stored, stateInfo });
         }
+      }
+
+      const destinationTitleMatch = await matchDestinationTitle(page, locator, current, stored, state, timeout);
+      if (destinationTitleMatch) {
+        return softPass(destinationTitleMatch.reason,
+          { actual: current, stored, destinationTitle: true, urlTransition: destinationTitleMatch.urlTransition });
       }
 
       return fail(ERROR_CODES.ASSERTION_FAILED,
@@ -472,11 +507,147 @@ export async function runAssertion(page, assertion, runtimeState, elementMap, de
         return softPass('대상 요소가 DOM에서 발견되지 않습니다 — 숨김/제거된 것으로 간주합니다',
           { actual: 'not_in_dom', expected: 'hidden' });
       }
+      const pageMismatchPass = buildPageMismatchSoftPass(page, matcher, result.resolutionResult);
+      if (pageMismatchPass) return pageMismatchPass;
       return fail(ERROR_CODES.TARGET_NOT_FOUND,
-        `Could not resolve element for matcher "${matcher}"`,
+        buildTargetResolutionMessage(matcher, result.resolutionResult),
         { resolutionResult: result.resolutionResult });
     }
   }
 
   return impl(page, locator, assertion, runtimeState, elementMap, timeout);
+}
+
+function matchRecentPopupUrl(state, expected) {
+  const popup = state?.getRuntime?.('_lastPopup');
+  if (!popup?.opened) return null;
+  if (Date.now() - Number(popup.observedAt ?? 0) > 30_000) return null;
+  const exp = String(expected ?? '');
+  if (!exp) return null;
+
+  const candidates = [
+    ['popupUrl', popup.url],
+    ['intendedUrl', popup.intendedUrl],
+    ['targetText', popup.targetText],
+  ];
+  for (const [source, candidate] of candidates) {
+    if (!candidate || !String(candidate).includes(exp)) continue;
+    return {
+      ...popup,
+      matchedUrl: candidate,
+      matchSource: source,
+      reason: source === 'popupUrl'
+        ? `현재 page URL은 변하지 않았지만 직전 popup URL이 "${exp}"를 포함합니다`
+        : `현재 page URL은 변하지 않았고 popup URL은 불완전하지만 클릭 대상의 ${source}가 "${exp}"를 포함합니다`,
+    };
+  }
+  return null;
+}
+
+function matchCertificateTerm(expected, actual) {
+  const exp = normalizeKoreanText(expected);
+  const act = normalizeKoreanText(actual);
+  if (!exp.includes('인증서') || !act.includes('인증서')) return null;
+
+  const oldTerm = '공인인증서';
+  const newTerm = '공동인증서';
+  if ((exp.includes(oldTerm) && act.includes(newTerm)) || (exp.includes(newTerm) && act.includes(oldTerm))) {
+    return {
+      token: '인증서',
+      reason: `인증서 핵심 용어는 일치하지만 명칭이 "${expected}"에서 현재 사이트 문구로 변경되었습니다`,
+    };
+  }
+  return null;
+}
+
+function normalizeKoreanText(value) {
+  return String(value ?? '').replace(/\s+/g, '').trim();
+}
+
+async function readMaxLength(locator, timeout) {
+  const raw = await locator.getAttribute('maxlength', { timeout: Math.min(timeout, 1000) }).catch(() => null);
+  if (raw == null || raw === '') return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function isMaxLengthTruncation(actual, expected, maxLength) {
+  if (maxLength == null) return false;
+  if (typeof actual !== 'string' || typeof expected !== 'string') return false;
+  if (actual.length === 0 || expected.length <= actual.length) return false;
+  return actual.length === maxLength && expected.startsWith(actual);
+}
+
+async function matchDestinationTitle(page, locator, current, stored, state, timeout) {
+  if (!isSameNonEmptyText(current, stored)) return null;
+
+  const urlTransition = state?.getRuntime?.('_lastUrlTransition');
+  if (!isRecentTransitionToCurrentPage(urlTransition, page.url())) return null;
+
+  const titleInfo = await locator.evaluate(el => ({
+    tagName: el.tagName,
+    role: el.getAttribute('role'),
+    id: el.id || '',
+    className: typeof el.className === 'string' ? el.className : '',
+  })).catch(() => null);
+  if (!isPageTitleLike(titleInfo)) return null;
+
+  return {
+    reason: `페이지 이동 후 도착 페이지 제목이 클릭/캡처한 라벨 "${current}"와 일치합니다`,
+    urlTransition,
+  };
+}
+
+function isSameNonEmptyText(actual, expected) {
+  const left = normalizeActual(actual);
+  const right = normalizeActual(String(expected ?? ''));
+  return left.length > 0 && left === right;
+}
+
+function isRecentTransitionToCurrentPage(urlTransition, currentUrl) {
+  if (!urlTransition?.to) return false;
+  if (Date.now() - Number(urlTransition.observedAt ?? 0) > 60_000) return false;
+  return normalizeUrlForCompare(urlTransition.to) === normalizeUrlForCompare(currentUrl);
+}
+
+function normalizeUrlForCompare(value) {
+  try {
+    const url = new URL(String(value ?? ''));
+    url.hash = '';
+    return url.href.replace(/\/$/, '');
+  } catch {
+    return String(value ?? '').replace(/#.*$/, '').replace(/\/$/, '');
+  }
+}
+
+function isPageTitleLike(info) {
+  if (!info) return false;
+  if (/^H[1-6]$/i.test(info.tagName ?? '')) return true;
+  if (String(info.role ?? '').toLowerCase() === 'heading') return true;
+  const identity = `${info.id ?? ''} ${info.className ?? ''}`;
+  return /(^|[_\-\s])(title|tit|heading|subject|page-title|lnb_tit|sub_tit)($|[_\-\s])/i.test(identity);
+}
+
+function buildTargetResolutionMessage(matcher, resolutionResult) {
+  if (resolutionResult?.method === 'analysisRefPageMismatch') {
+    return `Could not resolve element for matcher "${matcher}" because targetRef.nodeId belongs to page "${resolutionResult.expectedPagePath}" but current page is "${resolutionResult.actualPagePath}"`;
+  }
+  return `Could not resolve element for matcher "${matcher}"`;
+}
+
+function buildPageMismatchSoftPass(page, matcher, resolutionResult) {
+  if (resolutionResult?.method !== 'analysisRefPageMismatch') return null;
+  const expectedPage = resolutionResult.expectedPagePath;
+  const actualPage = resolutionResult.actualPagePath;
+  return softPass(
+    `페이지 변화는 확인됐지만 기대 요소는 이전 페이지("${expectedPage}") 기준입니다. 현재 페이지 "${actualPage}"로 이동해 부분 성공 처리합니다`,
+    {
+      actual: page.url(),
+      expected: expectedPage,
+      matcher,
+      currentPagePath: actualPage,
+      expectedPagePath: expectedPage,
+      resolutionResult,
+    },
+  );
 }

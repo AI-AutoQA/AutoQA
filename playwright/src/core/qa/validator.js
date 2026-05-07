@@ -26,6 +26,7 @@
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import path from 'path';
+import { getCapabilityDefinition, listCapabilities } from '../qa-execution/capabilities/registry.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_DIR = path.join(__dirname, '..', '..', '..', 'config');
 
@@ -48,6 +49,7 @@ const SUPPORTED_SIGNALS      = SIGNAL_REGISTRY  ? Object.keys(SIGNAL_REGISTRY.si
 const SUPPORTED_CAPTURE_KINDS = CAPTURE_KINDS   ? Object.keys(CAPTURE_KINDS.captureKinds) : [];
 const MAX_TIMEOUT_MS = 120_000;
 const MAX_WAIT_FOR_TIMEOUT_MS = 60_000;
+const UNKNOWN_ACTIVE_PATH = '__unknown_after_url_changed__';
 
 // Variable reference pattern: ${anything}
 const VAR_REF_RE = /\$\{[^}]+\}/g;
@@ -109,11 +111,14 @@ export function validateSuite(suite, options = {}) {
     const dataKeys     = Object.keys(scenario.data ?? {});
     const capturedKeys = new Set();
     let activePath     = null;
+    let previousPopupStepCtx = null;
 
     for (const [stpi, step] of allSteps.entries()) {
       const ctx = `${sctx} step[${step.stepId ?? stpi}]`;
       validateStep(step, ctx, dataKeys, capturedKeys, errors, warnings);
+      validatePopupFollowup(step, ctx, previousPopupStepCtx, errors);
       activePath = validateAnalysisTargetContext(step, ctx, activePath, baseURL, analysisElementMap, errors, warnings);
+      previousPopupStepCtx = hasExpectedSignal(step, 'popupOpened', 'popupUrlContains') ? ctx : null;
     }
   }
 
@@ -128,12 +133,17 @@ function validateAnalysisTargetContext(step, ctx, activePath, baseURL, elementMa
   }
 
   const nodeId = step?.targetRef?.nodeId ?? step?.assertion?.targetRef?.nodeId ?? null;
-  if (!nodeId || !elementMap) return nextActivePath(step, activePath);
+  if (!nodeId || !elementMap) return nextActivePath(step, activePath, null);
+
+  if (activePath === UNKNOWN_ACTIVE_PATH) {
+    errors.push(`${ctx} uses targetRef.nodeId "${nodeId}" after a navigation-capable click before a new goto/page context is established. Do not reuse analysis nodeIds from the previous page after navigation.`);
+    return nextActivePath(step, activePath, null);
+  }
 
   const node = elementMap[nodeId];
   if (!node) {
     errors.push(`${ctx} targetRef.nodeId "${nodeId}" does not exist in the loaded analysis report`);
-    return nextActivePath(step, activePath);
+    return nextActivePath(step, activePath, null);
   }
 
   const nodePath = normalizePath(node.pageUrl, baseURL);
@@ -145,10 +155,15 @@ function validateAnalysisTargetContext(step, ctx, activePath, baseURL, elementMa
     validateClickTargetActionability(step, ctx, node, errors, warnings);
   }
 
-  return nextActivePath(step, activePath);
+  return nextActivePath(step, activePath, node);
 }
 
 function validateClickTargetActionability(step, ctx, node, errors, warnings) {
+  if (String(node?.tag ?? '').toLowerCase() === 'form') {
+    errors.push(`${ctx} click target "${node.qualifiedId ?? node.id ?? node.nodeId}" is a form. Submit by pressing Enter in an input or clicking a concrete submit button instead.`);
+    return;
+  }
+
   if (isActionableNode(node)) return;
 
   const descriptor = [node.category, node.tag, node.role].filter(Boolean).join('/') || 'unknown target';
@@ -161,9 +176,37 @@ function validateClickTargetActionability(step, ctx, node, errors, warnings) {
   }
 }
 
-function nextActivePath(step, activePath) {
-  if (step?.type === 'click' && hasExpectedSignal(step, 'urlChanged')) return null;
+function nextActivePath(step, activePath, node) {
+  if (step?.type === 'action') {
+    if (isPopupLikeAction(step)) return activePath;
+    if (isNavigationAction(step) || hasAnyExpectedSignal(step, 'urlChanged', 'urlChangedOptional')) return UNKNOWN_ACTIVE_PATH;
+    return activePath;
+  }
+  if (step?.type !== 'click') return activePath;
+  if (hasAnyExpectedSignal(step, 'popupOpened', 'popupUrlContains')) return activePath;
+  if (hasAnyExpectedSignal(step, 'urlChanged', 'urlChangedOptional')) return UNKNOWN_ACTIVE_PATH;
+  if (isHrefNavigationNode(node)) return UNKNOWN_ACTIVE_PATH;
   return activePath;
+}
+
+function isPopupLikeAction(step) {
+  return ['common.openExternalLink', 'helpDocument.open'].includes(step?.actionRef?.capability);
+}
+
+function isNavigationAction(step) {
+  return step?.actionRef?.capability === 'common.submitSearch';
+}
+
+function validatePopupFollowup(step, ctx, previousPopupStepCtx, errors) {
+  if (!previousPopupStepCtx) return;
+  if (!isCurrentPageUrlAssertion(step)) return;
+  errors.push(`${ctx} asserts current page URL immediately after popup navigation from ${previousPopupStepCtx}. Use popupUrlContains/popupOpened on the click step instead of toHaveURL/toContainURL on the current page.`);
+}
+
+function isCurrentPageUrlAssertion(step) {
+  if (step?.type !== 'expect') return false;
+  const matcher = step.assertion?.matcher;
+  return matcher === 'toHaveURL' || matcher === 'toContainURL';
 }
 
 function expectsNavigationSignal(step) {
@@ -175,11 +218,24 @@ function hasExpectedSignal(step, ...types) {
   return (step?.expectedSignals ?? []).some(signal => wanted.has(signal?.type) && signal.required !== false);
 }
 
+function hasAnyExpectedSignal(step, ...types) {
+  const wanted = new Set(types);
+  return (step?.expectedSignals ?? []).some(signal => wanted.has(signal?.type));
+}
+
+function isHrefNavigationNode(node) {
+  const target = String(node?.href ?? node?.targetUrl ?? '').trim();
+  if (!target || target === '#') return false;
+  if (/^javascript:/i.test(target)) return false;
+  return true;
+}
+
 function isActionableNode(node) {
   const tag = String(node?.tag ?? '').toLowerCase();
   const role = String(node?.role ?? '').toLowerCase();
   const category = String(node?.category ?? '').toLowerCase();
 
+  if (tag === 'form') return false;
   if (node?.href || node?.targetUrl) return true;
   if (['a', 'button', 'input', 'select', 'textarea', 'summary', 'option'].includes(tag)) return true;
   if (['button', 'link', 'menuitem', 'tab', 'checkbox', 'radio', 'switch', 'option'].includes(role)) return true;
@@ -256,6 +312,8 @@ function validateStep(step, ctx, dataKeys, capturedKeys, errors, warnings) {
       errors.push(`${ctx} type="press" requires key`);
     } else if (field === 'assertion' && !step.assertion) {
       errors.push(`${ctx} type="expect" requires assertion`);
+    } else if (field === 'actionRef' && !step.actionRef) {
+      errors.push(`${ctx} type="action" requires actionRef`);
     }
   }
 
@@ -289,6 +347,9 @@ function validateStep(step, ctx, dataKeys, capturedKeys, errors, warnings) {
       if (step.url && !step.url.startsWith('/') && !step.url.startsWith('http')) {
         warnings.push(`${ctx} goto url "${step.url}" is neither relative nor absolute`);
       }
+      break;
+    case 'action':
+      validateActionRef(step, ctx, errors, warnings);
       break;
     default:
       break;
@@ -349,23 +410,55 @@ function validateAssertion(assertion, ctx, capturedKeys, errors, warnings) {
   }
 }
 
-function checkVariableRefs(step, ctx, dataKeys, capturedKeys, warnings) {
-  const template = step.input?.valueTemplate ?? step.input?.value ?? null;
-  if (!template || typeof template !== 'string') return;
+function validateActionRef(step, ctx, errors, warnings) {
+  const actionRef = step.actionRef;
+  if (!actionRef) return;
+  const capability = actionRef.capability;
+  if (!capability) {
+    errors.push(`${ctx} actionRef is missing "capability"`);
+    return;
+  }
+  const definition = getCapabilityDefinition(capability);
+  if (!definition) {
+    errors.push(`${ctx} Unsupported actionRef.capability: "${capability}". Supported: ${listCapabilities().join(', ')}`);
+    return;
+  }
+  for (const field of definition.requiredFields ?? []) {
+    if (actionRef[field] === undefined) {
+      errors.push(`${ctx} capability "${capability}" requires actionRef.${field}`);
+    }
+  }
+  if (definition.targetRecommended && !step.targetRef && !actionRef.selector) {
+    warnings.push(`${ctx} capability "${capability}" should usually include targetRef or actionRef.selector for stable execution`);
+  }
+}
 
-  const refs = template.match(VAR_REF_RE) ?? [];
-  for (const ref of refs) {
-    const inner = ref.slice(2, -1).trim(); // strip ${ and }
-    const hasNamespace = VALID_NAMESPACES.some(ns => inner.startsWith(ns));
-    if (!hasNamespace) {
-      // Bare key: check it exists in data
-      if (!dataKeys.includes(inner)) {
-        warnings.push(`${ctx} Variable "\${${inner}}" is not declared in scenario.data and has no namespace prefix`);
-      }
-    } else if (inner.startsWith('captured.')) {
-      const capturedKey = inner.slice('captured.'.length);
-      if (!capturedKeys.has(capturedKey)) {
-        warnings.push(`${ctx} Variable "\${${inner}}" references captured key "${capturedKey}" which may not exist at this step`);
+function checkVariableRefs(step, ctx, dataKeys, capturedKeys, warnings) {
+  const templates = [
+    step.input?.valueTemplate,
+    step.input?.value,
+    step.actionRef?.query,
+    step.actionRef?.value,
+    step.actionRef?.alias,
+    step.actionRef?.expectedDomain,
+    step.actionRef?.urlContains,
+  ].filter(value => typeof value === 'string');
+
+  for (const template of templates) {
+    const refs = template.match(VAR_REF_RE) ?? [];
+    for (const ref of refs) {
+      const inner = ref.slice(2, -1).trim(); // strip ${ and }
+      const hasNamespace = VALID_NAMESPACES.some(ns => inner.startsWith(ns));
+      if (!hasNamespace) {
+        // Bare key: check it exists in data
+        if (!dataKeys.includes(inner)) {
+          warnings.push(`${ctx} Variable "\${${inner}}" is not declared in scenario.data and has no namespace prefix`);
+        }
+      } else if (inner.startsWith('captured.')) {
+        const capturedKey = inner.slice('captured.'.length);
+        if (!capturedKeys.has(capturedKey)) {
+          warnings.push(`${ctx} Variable "\${${inner}}" references captured key "${capturedKey}" which may not exist at this step`);
+        }
       }
     }
   }

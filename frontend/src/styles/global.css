@@ -3634,12 +3634,74 @@
     font-weight: 600;
     color: rgba(230, 240, 255, 0.85);
   }
-  .pw-form.skip-mode .field .input {
+  .pw-form.skip-mode .field:not(.auth-prompt-field) .input {
     opacity: 0.4;
     pointer-events: none;
   }
-  .pw-form.skip-mode .field label {
+  .pw-form.skip-mode .field:not(.auth-prompt-field) label {
     opacity: 0.4;
+  }
+  .pw-form.skip-mode .auth-prompt-field,
+  .pw-form.skip-mode .auth-prompt-field * {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+
+  /* Auth target-site modal — kill glass overlay so prompt textarea doesn't look boxed-in */
+  .auth-target-modal .hud-corner {
+    display: none;
+  }
+  .auth-target-modal .glass::before,
+  .auth-target-modal .glass::after {
+    display: none !important;
+  }
+  .auth-target-modal .glass.modal {
+    background: rgba(8, 14, 30, 0.92);
+    backdrop-filter: blur(20px) saturate(140%);
+    -webkit-backdrop-filter: blur(20px) saturate(140%);
+  }
+
+  /* Optional prompt textarea (auth modal) */
+  .auth-prompt-field {
+    margin-top: 14px;
+  }
+  .pw-form .auth-prompt-field label {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .auth-prompt-optional {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(180, 220, 255, 0.1);
+    color: rgba(200, 225, 255, 0.65);
+    box-shadow: inset 0 0 0 1px rgba(180, 220, 255, 0.2);
+    text-transform: uppercase;
+    font-weight: 700;
+  }
+  .auth-prompt-counter {
+    margin-left: auto;
+    margin-right: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    color: rgba(200, 220, 245, 0.5);
+    font-weight: 600;
+  }
+  .auth-prompt-counter.near-limit {
+    color: #fcd34d;
+  }
+  .auth-prompt-counter.at-limit {
+    color: #fda4af;
+  }
+  .auth-prompt-input {
+    resize: none;
+    min-height: 80px;
+    line-height: 1.5;
+    font-family: var(--font-body);
   }
 
   /* Glass-style primary button used inside modal */

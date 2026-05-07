@@ -97,6 +97,7 @@ export interface QaScenarioDetail extends QaScenario {
 
 export interface QaStartRequest {
   page_url: string
+  prompt?: string
 }
 
 export interface QaStartResponse {

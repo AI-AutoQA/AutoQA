@@ -79,6 +79,7 @@ export default function MainPage() {
   const [authPw, setAuthPw] = useState('')
   const [authSkip, setAuthSkip] = useState(false)
   const [authMsg, setAuthMsg] = useState<string | null>(null)
+  const [authPrompt, setAuthPrompt] = useState('')
   const [activeReportId, setActiveReportId] = useState<string | null>(() =>
     typeof window !== 'undefined' ? localStorage.getItem(REPORT_ID_KEY) : null,
   )
@@ -176,6 +177,7 @@ export default function MainPage() {
     setAuthPw('')
     setAuthSkip(false)
     setAuthMsg(null)
+    setAuthPrompt('')
     setAuthModalOpen(true)
   }
 
@@ -201,7 +203,11 @@ export default function MainPage() {
     setStartError(null)
     setAuthMsg(null)
     try {
-      const res = await qaApi.start({ page_url: trimmed })
+      const promptTrimmed = authPrompt.trim()
+      const res = await qaApi.start({
+        page_url: trimmed,
+        ...(promptTrimmed ? { prompt: promptTrimmed } : {}),
+      })
       localStorage.setItem(REPORT_ID_KEY, res.report_id)
       setActiveReportId(res.report_id)
       setAuthModalOpen(false)
@@ -639,9 +645,11 @@ export default function MainPage() {
           authPw={authPw}
           authSkip={authSkip}
           authMsg={authMsg}
+          authPrompt={authPrompt}
           submitting={starting}
           onChangeId={setAuthId}
           onChangePw={setAuthPw}
+          onChangePrompt={setAuthPrompt}
           onToggleSkip={() => {
             setAuthSkip((v) => !v)
             setAuthMsg(null)
@@ -659,22 +667,28 @@ interface TargetSiteAuthModalProps {
   authPw: string
   authSkip: boolean
   authMsg: string | null
+  authPrompt: string
   submitting: boolean
   onChangeId: (v: string) => void
   onChangePw: (v: string) => void
+  onChangePrompt: (v: string) => void
   onToggleSkip: () => void
   onClose: () => void
   onSubmit: () => void
 }
+
+const PROMPT_MAX = 100
 
 function TargetSiteAuthModal({
   authId,
   authPw,
   authSkip,
   authMsg,
+  authPrompt,
   submitting,
   onChangeId,
   onChangePw,
+  onChangePrompt,
   onToggleSkip,
   onClose,
   onSubmit,
@@ -689,7 +703,7 @@ function TargetSiteAuthModal({
 
   return (
     <div
-      className="modal-bg show"
+      className="modal-bg show auth-target-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose()
       }}
@@ -759,6 +773,36 @@ function TargetSiteAuthModal({
               아이디 / 비밀번호 입력 없이 이용하시겠습니까?
             </span>
           </label>
+
+          <div className="field auth-prompt-field">
+            <label>
+              추가 프롬프트
+              <span className="auth-prompt-optional">선택</span>
+              <span
+                className={[
+                  'auth-prompt-counter',
+                  authPrompt.length >= PROMPT_MAX
+                    ? 'at-limit'
+                    : authPrompt.length >= 80
+                      ? 'near-limit'
+                      : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              >
+                {authPrompt.length}/{PROMPT_MAX}
+              </span>
+            </label>
+            <textarea
+              className="input auth-prompt-input"
+              rows={3}
+              maxLength={PROMPT_MAX}
+              value={authPrompt}
+              onChange={(e) => onChangePrompt(e.target.value)}
+              placeholder="QA 시 특별히 고려할 점이 있다면 입력하세요. (예: 결제 관련 시나리오는 제외)"
+              disabled={submitting}
+            />
+          </div>
 
           {authMsg && <div className="pw-msg error show">{authMsg}</div>}
 

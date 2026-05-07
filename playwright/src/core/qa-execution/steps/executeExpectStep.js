@@ -38,6 +38,7 @@ export async function executeExpectStep(page, step, state, elementMap, _policy, 
     errorCode:       result.errorCode,
     error:           result.error,
     assertionResult: result,
+    resolutionResult: result.resolutionResult ?? null,
     logs,
   };
 }

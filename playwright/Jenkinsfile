@@ -135,9 +135,66 @@ pipeline {
                     NEW_TASK_DEF=\$(echo \$TASK_DEF | python3 -c "
 import json, sys
 td = json.load(sys.stdin)
+
+# ── 서버 전용 환경변수 (ECS Fargate 4 vCPU / 16 GB 기준) ──────────────────
+# 로컬 개발 환경에서는 이 값들이 적용되지 않습니다.
+SERVER_ENV = {
+    # ── crawlRunner.js: BFS 크롤 기본값 오버라이드 ───────────────────────────
+    # 환경변수 미설정 시 코드 기본값(20/3/8)을 대신 사용할 값.
+    # 서버 스펙(4 vCPU / 16 GB)에 맞게 처리량을 상향 조정합니다.
+
+    # BFS가 분석할 최대 페이지 수 (코드 기본값: 20)
+    'MAX_PAGES':                      '50',
+
+    # BFS 한 frontier 레벨에서 동시에 분석할 최대 페이지 수 (코드 기본값: 3)
+    # Chromium 인스턴스당 ~400 MB 소모 → 4 vCPU 기준 5개가 적절
+    'MAX_PARALLEL_PAGES':             '5',
+
+    # phase3 링크 유효성 검사(preflight)의 최대 동시 HTTP 요청 수 (코드 기본값: 8)
+    # 렌더링 없는 I/O-bound 작업이므로 CPU 코어 대비 여유 있게 상향
+    'MAX_PARALLEL_PREFLIGHT_CHECKS':  '16',
+
+    # ── crawl.js: API 입력 validation 상한 오버라이드 ────────────────────────
+    # 클라이언트가 요청 본문에 전달할 수 있는 crawlOptions 최댓값.
+    # 코드 기본 상한(200/8/16)을 초과한 값을 허용하기 위해 환경변수로 확장합니다.
+
+    # maxPages 허용 상한 — 이 값을 초과하면 400 에러 반환 (코드 기본 상한: 200)
+    'CRAWL_MAX_PAGES_LIMIT':          '500',
+
+    # maxParallelPages 허용 상한 (코드 기본 상한: 8)
+    'CRAWL_MAX_PARALLEL_PAGES_LIMIT': '16',
+
+    # maxParallelPreflightChecks 허용 상한 (코드 기본 상한: 16)
+    'CRAWL_MAX_PREFLIGHT_LIMIT':      '32',
+
+    # robots.txt Disallow 규칙 무시 — 내부/소유 대상 사이트 크롤 시 불필요한 차단 방지
+    # (코드 기본값: true → 서버에서는 false로 오버라이드)
+    'RESPECT_ROBOTS_TXT':             'false',
+
+    # ── defaultsResolver.js: runType 프로파일 병렬 시나리오 수 오버라이드 ─────
+    # suite.runType 이 선언된 경우 적용될 maxParallelScenarios 기본값.
+    # suite.defaults 또는 API 요청의 maxParallelScenarios 가 명시되면 그것이 우선입니다.
+
+    # runType 미지정 시 기본 최대 병렬 시나리오 수 (코드 기본값: 1)
+    'QA_MAX_PARALLEL_SCENARIOS':      '4',
+
+    # smoke — 핵심 흐름만 빠르게, 첫 실패 시 중단 (코드 기본값: 4)
+    'QA_PARALLEL_SMOKE':              '6',
+
+    # regression — 변경 영향 범위 검증, 실패해도 계속 (코드 기본값: 2)
+    'QA_PARALLEL_REGRESSION':         '4',
+
+    # full — 전체 스위트 실행, 2회 재시도 포함 (코드 기본값: 2)
+    'QA_PARALLEL_FULL':               '2',
+    # e2e는 단일 흐름을 순서대로 실행해야 하므로 항상 1 (환경변수 미지원)
+}
+
 for c in td['containerDefinitions']:
     if c['name'] == 'playwright-worker':
         c['image'] = '${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}'
+        env_map = {e['name']: e for e in c.get('environment', [])}
+        env_map.update({k: {'name': k, 'value': v} for k, v in SERVER_ENV.items()})
+        c['environment'] = list(env_map.values())
 for key in ['taskDefinitionArn','revision','status','requiresAttributes',
             'compatibilities','registeredAt','registeredBy']:
     td.pop(key, None)

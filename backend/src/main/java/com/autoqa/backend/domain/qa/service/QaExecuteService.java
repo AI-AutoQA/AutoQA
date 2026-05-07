@@ -29,6 +29,7 @@ public class QaExecuteService {
     private final QaRedisStateService redisStateService;
     private final QaSqsPublisher sqsPublisher;
     private final QaRedisPublisher redisPublisher;
+    private final GmsScenarioBufferService gmsScenarioBufferService;
 
     public ExecuteResponse execute(String reportId, String testBrowser) {
         QaPipelineState state = redisStateService.getOrThrow(reportId);
@@ -41,6 +42,9 @@ public class QaExecuteService {
             throw new IllegalStateException(
                     "Pipeline not ready for execution: analysisS3Url or suiteS3Url missing for reportId=" + reportId);
         }
+
+        // 사용자가 GMS 로 추가해둔 시나리오들을 S3 suite 에 일괄 반영
+        gmsScenarioBufferService.flushToS3(reportId, suiteS3Url);
 
         state.setStatus("EXECUTING");
         redisStateService.save(state);

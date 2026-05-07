@@ -177,7 +177,10 @@ print(json.dumps(td))
         stage('이미지 정리') {
             steps {
                 sh """
+                    # ECR 푸시 완료 후 로컬 이미지 전부 삭제 (빌드 번호 태그 + latest)
                     docker rmi ${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG} || true
+                    docker rmi ${ECR_REGISTRY}/${ECR_REPO}:latest || true
+                    # dangling 이미지(태그 없는 레이어) 추가 정리
                     docker image prune -f
                 """
             }

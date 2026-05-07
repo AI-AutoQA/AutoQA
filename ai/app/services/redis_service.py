@@ -7,11 +7,12 @@ QaRedisSubscriber 가 `qa:*` 패턴을 구독하며, 받은 메시지를 STOMP
 
   - 채널: qa:report:{reportId}:scenario-generate     ← AI 가 publish
           (backend QaRedisPublisher 가 STARTED/DONE/FAILED 발행하는 것과 동일 채널)
-  - 키:   qa:scenarios:{job_id}  : 시나리오 검토용 캐시 (TTL = REDIS_TTL_SECONDS, 기본 24h)
-            backend QaScenarioEditService 가 직접 읽어 편집/조회하므로 키/포맷이
-            QaRedisScenarioData 와 정확히 일치해야 한다 — 어긋나면 백엔드가 NPE 또는
-            EntityNotFoundException 으로 실패.
-            backend `qa:pipeline:{reportId}` 와는 별개의 결과 스냅샷.
+  - 키:   qa:scenarios:{job_id}:meta       : suite 상단 메타 (suiteId/title/description/
+                                              analysisContext/environment/defaults
+                                              + job_id/model_used/fallback/scenario_count)
+          qa:scenarios:{job_id}:scenarios  : scenarios 리스트(JSON 배열) 본문 그대로
+          TTL = REDIS_TTL_SECONDS (기본 24h).
+          backend `qa:pipeline:{reportId}` 와는 별개의 결과 스냅샷.
 """
 
 import datetime
@@ -76,57 +77,27 @@ def ping() -> bool:
         return False
 
 
-def _to_redis_scenario_data(
-    job_id: str,
-    suite: dict[str, Any],
-    model_used: str = "",
-    fallback: bool = False,
-) -> dict[str, Any]:
-    """모델이 출력한 QA suite 를 backend QaRedisScenarioData 포맷으로 변환.
+_META_FIELDS = (
+    "suiteId", "title", "description",
+    "analysisContext", "environment", "defaults",
+)
 
-    backend 스키마 (`QaRedisScenarioData`):
-      { job_id, scenario_count, scenarios:[{page_index,scenario_index,name,steps}], model_used, fallback }
 
-    page_index 는 scenario.preconditions[0].goto.url 을 보고 같은 url 끼리 그룹핑한
-    0-based 순번으로 부여 — 단일 페이지 suite 면 전부 0.
-    """
-    raw_scenarios = suite.get("scenarios") or []
-    page_index_by_url: dict[str, int] = {}
-    items: list[dict[str, Any]] = []
-    for sc_idx, sc in enumerate(raw_scenarios):
-        if not isinstance(sc, dict):
-            continue
-        # 첫 goto step 의 url 로 page_index 결정
-        goto_url = ""
-        for st in (sc.get("preconditions") or []):
-            if isinstance(st, dict) and st.get("type") == "goto" and isinstance(st.get("url"), str):
-                goto_url = st["url"]
-                break
-        if goto_url not in page_index_by_url:
-            page_index_by_url[goto_url] = len(page_index_by_url)
-        page_index = page_index_by_url[goto_url]
+def meta_key(job_id: str) -> str:
+    return f"qa:scenarios:{job_id}:meta"
 
-        # backend ScenarioItem 은 preconditions 와 steps 를 합쳐 하나의 steps[] 로 본다
-        steps_combined: list[dict[str, Any]] = []
-        for src in ("preconditions", "steps"):
-            for st in (sc.get(src) or []):
-                if isinstance(st, dict):
-                    steps_combined.append(st)
 
-        items.append({
-            "page_index": page_index,
-            "scenario_index": sc_idx,
-            "name": sc.get("title") or sc.get("scenarioId") or f"scenario-{sc_idx}",
-            "steps": steps_combined,
-        })
+def scenarios_key(job_id: str) -> str:
+    return f"qa:scenarios:{job_id}:scenarios"
 
-    return {
-        "job_id": job_id,
-        "scenario_count": len(items),
-        "scenarios": items,
-        "model_used": model_used or "",
-        "fallback": bool(fallback),
-    }
+
+def meta_exists(job_id: str) -> bool:
+    """멱등성 체크용 — meta 키가 이미 있으면 처리 완료된 작업."""
+    try:
+        return bool(_get_client().exists(meta_key(job_id)))
+    except Exception as e:
+        logger.warning("Redis EXISTS 실패 (job_id=%s): %s", job_id, e)
+        return False
 
 
 def save_qa_result(
@@ -134,29 +105,47 @@ def save_qa_result(
     suite: dict[str, Any],
     model_used: str = "",
     fallback: bool = False,
-) -> str:
-    """QA suite 를 backend 가 읽는 포맷으로 변환해 `qa:scenarios:{job_id}` 에 저장.
+) -> tuple[str, str]:
+    """QA suite 를 meta / scenarios 두 키로 분리해 저장.
 
-    backend `QaScenarioEditService` 가 동일 키/포맷으로 읽으므로 호환 필수.
+    - `qa:scenarios:{job_id}:meta`      : suite 상단 메타 + job_id/model_used/fallback/scenario_count
+    - `qa:scenarios:{job_id}:scenarios` : suite["scenarios"] 리스트 본문 그대로 (JSON 배열)
+
+    Returns:
+        (meta_key, scenarios_key)
     """
     ttl = int(os.getenv("REDIS_TTL_SECONDS", "86400"))
-    key = f"qa:scenarios:{job_id}"
+    scenarios = suite.get("scenarios") or []
 
-    payload = _to_redis_scenario_data(job_id, suite, model_used=model_used, fallback=fallback)
+    meta: dict[str, Any] = {k: suite[k] for k in _META_FIELDS if k in suite}
+    meta["job_id"] = job_id
+    meta["model_used"] = model_used or ""
+    meta["fallback"] = bool(fallback)
+    meta["scenario_count"] = len(scenarios)
+
+    mkey = meta_key(job_id)
+    skey = scenarios_key(job_id)
     client = _get_client()
-    client.setex(key, ttl, json.dumps(payload, ensure_ascii=False))
-    logger.info("Redis 저장 완료: key=%s scenario_count=%d ttl=%ds",
-                key, payload["scenario_count"], ttl)
-    return key
+    pipe = client.pipeline()
+    pipe.setex(mkey, ttl, json.dumps(meta, ensure_ascii=False))
+    pipe.setex(skey, ttl, json.dumps(scenarios, ensure_ascii=False))
+    pipe.execute()
+    logger.info("Redis 저장 완료: meta=%s scenarios=%s scenario_count=%d ttl=%ds",
+                mkey, skey, len(scenarios), ttl)
+    return mkey, skey
 
 
 def get_qa_result(job_id: str) -> Optional[dict[str, Any]]:
-    """Redis 에서 QaRedisScenarioData 포맷의 시나리오 데이터를 조회한다."""
-    key = f"qa:scenarios:{job_id}"
-    value = _get_client().get(key)
-    if value is None:
+    """meta + scenarios 두 키를 합쳐 한 dict 로 반환. 둘 중 하나라도 없으면 None."""
+    client = _get_client()
+    mkey = meta_key(job_id)
+    skey = scenarios_key(job_id)
+    meta_raw, sc_raw = client.mget(mkey, skey)
+    if meta_raw is None or sc_raw is None:
         return None
-    return json.loads(value)
+    meta = json.loads(meta_raw)
+    meta["scenarios"] = json.loads(sc_raw)
+    return meta
 
 
 def publish_progress(

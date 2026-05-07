@@ -16,7 +16,6 @@ logging.basicConfig(
 logger = logging.getLogger("ai.app")
 
 from app import model_service
-from app.routers import qa as qa_router
 from app.schemas import HealthResponse
 from app.services import redis_service
 
@@ -57,8 +56,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-app.include_router(qa_router.router, prefix="/api")
 
 
 @app.get("/health", response_model=HealthResponse, tags=["health"])

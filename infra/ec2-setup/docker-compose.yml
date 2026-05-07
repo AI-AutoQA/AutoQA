@@ -214,12 +214,12 @@ services:
       - ${HOST_HOME}/ec2-setup/jenkins-home:/var/jenkins_home
       - /var/run/docker.sock:/var/run/docker.sock
       - ${HOST_HOME}/.aws:/root/.aws:ro
-      - ./casc.yaml:/etc/jenkins/casc.yaml:ro   # CasC 설정 (/var/jenkins_home 외부에 마운트)
-      - ./docker-compose.yml:/opt/autoqa/docker-compose.yml:ro   # Jenkinsfile에서 docker compose 명령에 사용
-      - ./.env:/opt/autoqa/.env:ro   # Jenkins가 docker compose 실행 시 사용할 운영 환경변수
+      # Jenkins CI/CD가 사용하는 운영 설정 디렉터리입니다.
+      # 파일 단위 bind mount는 scp/교체 배포 시 오래된 inode를 계속 볼 수 있어 디렉터리 전체를 마운트합니다.
+      - ${HOST_HOME}/ec2-setup:/opt/autoqa:ro
     environment:
       JAVA_OPTS: "-Djenkins.install.runSetupWizard=false"
-      CASC_JENKINS_CONFIG: "/etc/jenkins/casc.yaml"
+      CASC_JENKINS_CONFIG: "/opt/autoqa/casc.yaml"
       JENKINS_ADMIN_ID: ${JENKINS_ADMIN_ID}
       JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD}
     healthcheck:

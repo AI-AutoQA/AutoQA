@@ -49,7 +49,7 @@ pipeline {
 
                             # origin/release-X.Y 패턴을 버전 순서로 정렬
                             ALL_RELEASES=$(git branch -r \
-                                | grep -E 'origin/release-[0-9]+\.[0-9]+$' \
+                                | grep -E 'origin/release-[0-9]+\\.[0-9]+$' \
                                 | sed 's|.*origin/||' \
                                 | sort -t. -k1,1n -k2,2n)
 

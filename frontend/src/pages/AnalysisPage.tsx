@@ -10,12 +10,12 @@ import {
   type QaReportDetail,
 } from '@/api/qaApi'
 import {
-  connectQaSocket,
   REPORT_ID_KEY,
   type QaLogEntry,
   type PipelineDetailStageData,
   type QaWsEvent,
 } from '@/api/qaWs'
+import { qaSocketManager, type QaWsChannel } from '@/api/qaSocketManager'
 
 interface PageType {
   name: string
@@ -82,6 +82,23 @@ const DETAIL_STAGE_TO_STEP: Record<string, number> = {
   SCENARIO_GENERATING: 4,
   VALIDATING_AND_PREPARING: 5,
 }
+
+// 신규 스펙에서 detailStage가 eventType으로 직접 들어오는 경우 식별용 (PIPELINE_DETAIL_STAGE_CHANGED 외)
+const DETAIL_STAGE_EVENT_TYPES = new Set<string>([
+  'PAGE_ANALYSIS_REQUESTED',
+  'ANALYSIS_SERVER_STARTING',
+  'SITE_ANALYZING',
+  'ANALYSIS_RESULT_CHECKING',
+  'AI_SERVER_REQUESTED',
+  'AI_SERVER_STARTING',
+  'AI_SERVER_LOADING',
+  'SCENARIO_GENERATING',
+  'VALIDATING_AND_PREPARING',
+  'EXECUTE_REQUESTED',
+  'EXECUTE_SERVER_STARTING',
+  'EXECUTING',
+  'FAILED',
+])
 
 interface LogLine {
   time: string
@@ -573,31 +590,43 @@ export default function AnalysisPage() {
     }
 
     // 13단계 디테일 진행률 + 콜드스타트 메시지 처리 (모든 토픽 공통)
+    // 스펙: displayMessage = event.data?.detailMessage ?? event.message
     const handleDetailStage = (event: QaWsEvent) => {
-      const detail = event.data as PipelineDetailStageData | null
-      if (!detail || typeof detail.detailMessage !== 'string') return
+      const detail = (event.data ?? null) as PipelineDetailStageData | null
+      const message = detail?.detailMessage ?? event.message
+      if (!message) return
 
-      const ts = new Date(detail.detailUpdatedAt).getTime()
+      const updatedAt = detail?.detailUpdatedAt ?? event.timestamp
+      const ts = updatedAt ? new Date(updatedAt).getTime() : NaN
       setDetailStartMs(Number.isFinite(ts) ? ts : Date.now())
 
-      if (detail.detailOrder !== 900) {
-        setPercent(detail.detailOrder)
+      const order = detail?.detailOrder
+      if (typeof order === 'number' && order !== 900) {
+        setPercent(order)
       }
 
-      if (detail.detailStage === 'FAILED' || detail.detailOrder === 900) {
+      const stage = detail?.detailStage ?? event.eventType
+      if (stage === 'FAILED' || order === 900) {
         setEta('실패')
       } else {
-        setEta(detail.detailMessage)
+        setEta(message)
       }
 
-      const stepIdx = DETAIL_STAGE_TO_STEP[detail.detailStage]
-      if (typeof stepIdx === 'number') setStage(stepIdx)
+      if (typeof stage === 'string') {
+        const stepIdx = DETAIL_STAGE_TO_STEP[stage]
+        if (typeof stepIdx === 'number') setStage(stepIdx)
+      }
 
-      pushLog('info', `▸ ${detail.detailMessage}`)
+      pushLog('info', `▸ ${message}`)
     }
 
     const handlePageDiscover = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
+      // 신규 스펙: detailStage가 eventType으로 직접 발행됨
+      if (DETAIL_STAGE_EVENT_TYPES.has(event.eventType)) {
+        handleDetailStage(event)
+        return
+      }
       switch (event.eventType) {
         case 'PIPELINE_DETAIL_STAGE_CHANGED':
           handleDetailStage(event)
@@ -631,6 +660,11 @@ export default function AnalysisPage() {
 
     const handleScenarioGenerate = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
+      // 신규 스펙: detailStage가 eventType으로 직접 발행됨
+      if (DETAIL_STAGE_EVENT_TYPES.has(event.eventType)) {
+        handleDetailStage(event)
+        return
+      }
       switch (event.eventType) {
         case 'PIPELINE_DETAIL_STAGE_CHANGED':
           handleDetailStage(event)
@@ -657,7 +691,10 @@ export default function AnalysisPage() {
 
     const handleExecute = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
-      if (event.eventType === 'PIPELINE_DETAIL_STAGE_CHANGED') {
+      if (
+        DETAIL_STAGE_EVENT_TYPES.has(event.eventType) ||
+        event.eventType === 'PIPELINE_DETAIL_STAGE_CHANGED'
+      ) {
         handleDetailStage(event)
       }
     }
@@ -666,23 +703,52 @@ export default function AnalysisPage() {
       pushLog('normal', `[${entry.source}] ${entry.message}`)
     }
 
-    const client = connectQaSocket(reportId, {
-      onConnect: () => {
-        setStage(1)
-        setEta('분석 요청됨')
-        pushLog('info', `▸ WebSocket 연결됨 · report ${reportId.slice(0, 8)}…`)
-      },
-      onSubscribe: (destination) => {
-        pushLog('info', `SUBSCRIBE ${destination}`)
-      },
-      onPageDiscover: handlePageDiscover,
-      onScenarioGenerate: handleScenarioGenerate,
-      onExecute: handleExecute,
-      onLog: handleLog,
-      onError: (e) => {
-        pushLog('warn', `⚠ WebSocket 오류 · ${e instanceof Error ? e.message : '알 수 없음'}`)
-      },
+    // 매니저가 이미 다른 reportId(또는 미연결) 상태면 이 페이지의 reportId로 (재)연결.
+    // 같은 reportId로 이미 연결돼 있으면 no-op.
+    qaSocketManager.ensureConnection(reportId)
+    setStage(1)
+    setEta('분석 요청됨')
+    pushLog('info', `▸ WebSocket 구독 · report ${reportId.slice(0, 8)}…`)
+
+    // 페이지가 늦게 마운트되어 이전 이벤트를 놓친 경우 스냅샷으로 즉시 rehydrate
+    const snapshot = qaSocketManager.getSnapshot()
+    if (snapshot.detailMessage) {
+      setEta(snapshot.failed ? '실패' : snapshot.detailMessage)
+    }
+    if (typeof snapshot.detailOrder === 'number' && snapshot.detailOrder !== 900) {
+      setPercent(snapshot.detailOrder)
+    }
+    if (snapshot.detailUpdatedAt) {
+      const ts = new Date(snapshot.detailUpdatedAt).getTime()
+      if (Number.isFinite(ts)) setDetailStartMs(ts)
+    }
+    if (typeof snapshot.detailStage === 'string') {
+      const stepIdx = DETAIL_STAGE_TO_STEP[snapshot.detailStage]
+      if (typeof stepIdx === 'number') setStage(stepIdx)
+    }
+    if (snapshot.pageAnalysisDone) pageAnalysisDoneRef.current = true
+    if (snapshot.scenarioReady) {
+      setScenarioReady(true)
+      setStage(6)
+      setPercent(100)
+      setEta('완료')
+    }
+
+    // 채널별 핸들러로 디스패치하는 단일 listener
+    const unsubEvent = qaSocketManager.onEvent((event: QaWsEvent, channel: QaWsChannel) => {
+      switch (channel) {
+        case 'page-discover':
+          handlePageDiscover(event)
+          break
+        case 'scenario-generate':
+          handleScenarioGenerate(event)
+          break
+        case 'execute':
+          handleExecute(event)
+          break
+      }
     })
+    const unsubLog = qaSocketManager.onLog(handleLog)
 
     const pollId = window.setInterval(() => {
       if (!pageAnalysisDoneRef.current) return
@@ -691,7 +757,9 @@ export default function AnalysisPage() {
 
     return () => {
       window.clearInterval(pollId)
-      client.deactivate()
+      // 페이지를 벗어나도 WS 연결은 매니저에서 유지. listener만 해제.
+      unsubEvent()
+      unsubLog()
     }
   }, [reportId, state.url])
 
@@ -1282,9 +1350,9 @@ export default function AnalysisPage() {
               disabled={!scenarioReady}
               className={['btn', 'primary', scenarioReady ? 'ready' : ''].join(' ')}
               onClick={() => {
-                if (typeof window !== 'undefined') {
-                  localStorage.removeItem(REPORT_ID_KEY)
-                }
+                // 분석 단계 종료 → 홈의 "진행 중" 카드를 숨기고 매니저 연결도 정리.
+                // (실행 단계는 시나리오 페이지에서 새로 ensureConnection)
+                qaSocketManager.endPipeline()
                 navigate('/qa/scenario', {
                   state: { reportId, url: state.url },
                 })

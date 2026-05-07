@@ -4,6 +4,7 @@ import Card from '@/components/common/Card'
 import Button from '@/components/common/Button'
 import { qaApi, type QaReport } from '@/api/qaApi'
 import { REPORT_ID_KEY } from '@/api/qaWs'
+import { qaSocketManager } from '@/api/qaSocketManager'
 
 interface HistoryEntry {
   id: string
@@ -204,11 +205,17 @@ export default function MainPage() {
     setAuthMsg(null)
     try {
       const promptTrimmed = authPrompt.trim()
+      const idTrimmed = authId.trim()
       const res = await qaApi.start({
         page_url: trimmed,
-        ...(promptTrimmed ? { prompt: promptTrimmed } : {}),
+        ...(promptTrimmed ? { user_prompt: promptTrimmed } : {}),
+        ...(!authSkip && idTrimmed && authPw
+          ? { credentials: { username: idTrimmed, password: authPw } }
+          : {}),
       })
       localStorage.setItem(REPORT_ID_KEY, res.report_id)
+      // 페이지 이동과 무관하게 WS가 살아있도록 매니저에 연결을 위임
+      qaSocketManager.ensureConnection(res.report_id)
       setActiveReportId(res.report_id)
       setAuthModalOpen(false)
       navigate('/analysis', {

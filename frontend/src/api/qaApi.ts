@@ -95,9 +95,16 @@ export interface QaScenarioDetail extends QaScenario {
   pageId: number
 }
 
+export interface QaCredentials {
+  username: string
+  password: string
+  loginUrl?: string
+}
+
 export interface QaStartRequest {
   page_url: string
-  prompt?: string
+  user_prompt?: string
+  credentials?: QaCredentials
 }
 
 export interface QaStartResponse {

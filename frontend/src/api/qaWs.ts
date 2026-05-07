@@ -19,7 +19,21 @@ export type ExecuteEventType =
   | 'QA_EXECUTE_DONE'
   | 'QA_EXECUTE_FAILED'
 
-export type PipelineDetailEventType = 'PIPELINE_DETAIL_STAGE_CHANGED'
+// 신규 스펙: detailStage가 eventType으로 직접 전달됨. 구버전 PIPELINE_DETAIL_STAGE_CHANGED도 호환 유지.
+export type PipelineDetailEventType =
+  | 'PIPELINE_DETAIL_STAGE_CHANGED'
+  | 'PAGE_ANALYSIS_REQUESTED'
+  | 'ANALYSIS_SERVER_STARTING'
+  | 'SITE_ANALYZING'
+  | 'ANALYSIS_RESULT_CHECKING'
+  | 'AI_SERVER_REQUESTED'
+  | 'AI_SERVER_STARTING'
+  | 'AI_SERVER_LOADING'
+  | 'SCENARIO_GENERATING'
+  | 'VALIDATING_AND_PREPARING'
+  | 'EXECUTE_REQUESTED'
+  | 'EXECUTE_SERVER_STARTING'
+  | 'EXECUTING'
 
 export type PipelineDetailSource =
   | 'backend'
@@ -210,7 +224,8 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
         handlers.onSubscribe?.(destination)
       }
       if (handlers.onLog) {
-        const destination = `/topic/qa/report/${reportId}/logs`
+        // Spec: Playwright worker 상세 로그는 /topic/jobs/{report_id}/logs 채널로 발행됨
+        const destination = `/topic/jobs/${reportId}/logs`
         client.subscribe(
           destination,
           (msg: IMessage) => {

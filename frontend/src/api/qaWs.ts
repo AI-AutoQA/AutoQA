@@ -19,16 +19,58 @@ export type ExecuteEventType =
   | 'QA_EXECUTE_DONE'
   | 'QA_EXECUTE_FAILED'
 
+export type PipelineDetailEventType = 'PIPELINE_DETAIL_STAGE_CHANGED'
+
+export type PipelineDetailSource =
+  | 'backend'
+  | 'backend-execute'
+  | 'ai'
+  | 'playwright'
+
+export type PipelineDetailStage =
+  | 'PAGE_ANALYSIS_REQUESTED'
+  | 'ANALYSIS_SERVER_STARTING'
+  | 'SITE_ANALYZING'
+  | 'ANALYSIS_RESULT_CHECKING'
+  | 'AI_SERVER_REQUESTED'
+  | 'AI_SERVER_STARTING'
+  | 'AI_SERVER_LOADING'
+  | 'SCENARIO_GENERATING'
+  | 'VALIDATING_AND_PREPARING'
+  | 'EXECUTE_REQUESTED'
+  | 'EXECUTE_SERVER_STARTING'
+  | 'EXECUTING'
+  | 'FAILED'
+
+export interface PipelineDetailStageData {
+  status: string
+  detailStage: PipelineDetailStage | string
+  detailMessage: string
+  detailSource: PipelineDetailSource
+  detailOrder: number
+  detailUpdatedAt: string
+}
+
 export interface QaWsEvent<T = unknown> {
   eventType:
     | PageDiscoverEventType
     | ScenarioGenerateEventType
     | ExecuteEventType
+    | PipelineDetailEventType
     | string
   reportId: string
   timestamp: string
   message: string
   data: T
+}
+
+export interface QaLogEntry {
+  ts: string
+  source: PipelineDetailSource
+  stage: string
+  eventType: string
+  message: string
+  raw: string
 }
 
 export interface PageAnalysisDoneData {
@@ -65,6 +107,7 @@ export interface QaWsHandlers {
   onPageDiscover?: (event: QaWsEvent) => void
   onScenarioGenerate?: (event: QaWsEvent) => void
   onExecute?: (event: QaWsEvent) => void
+  onLog?: (entry: QaLogEntry) => void
   onConnect?: () => void
   onSubscribe?: (destination: string) => void
   onError?: (error: unknown) => void
@@ -163,6 +206,23 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
             }
           },
           buildSubscribeHeaders(`qa-execute-${reportId}`),
+        )
+        handlers.onSubscribe?.(destination)
+      }
+      if (handlers.onLog) {
+        const destination = `/topic/qa/report/${reportId}/logs`
+        client.subscribe(
+          destination,
+          (msg: IMessage) => {
+            logIncoming('logs', reportId, msg)
+            try {
+              const entry = JSON.parse(msg.body) as QaLogEntry
+              handlers.onLog?.(entry)
+            } catch (e) {
+              handlers.onError?.(e)
+            }
+          },
+          buildSubscribeHeaders(`qa-logs-${reportId}`),
         )
         handlers.onSubscribe?.(destination)
       }

@@ -67,24 +67,33 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
 //   regression — 변경 영향 범위만: 병렬 2, 실패해도 계속, 1회 재시도
 //   full       — 전체 실행: 병렬 2, 실패해도 계속, 2회 재시도
 //   e2e        — 한 흐름 끊지 않고 이어서: 직렬 1, 첫 실패 즉시 중단, 긴 timeout
+//
+// maxParallelScenarios 는 배포 환경 스펙에 따라 환경변수로 조정합니다.
+//   QA_PARALLEL_SMOKE       (기본 4)
+//   QA_PARALLEL_REGRESSION  (기본 2)
+//   QA_PARALLEL_FULL        (기본 2)
+const _QA_PARALLEL_SMOKE      = parseInt(process.env.QA_PARALLEL_SMOKE      || '4', 10);
+const _QA_PARALLEL_REGRESSION = parseInt(process.env.QA_PARALLEL_REGRESSION  || '2', 10);
+const _QA_PARALLEL_FULL       = parseInt(process.env.QA_PARALLEL_FULL        || '2', 10);
+
 const RUN_TYPE_PROFILES = {
   smoke: {
     timeoutMs:            8_000,
     retryCount:           0,
     stopOnFailure:        true,
-    maxParallelScenarios: 4,
+    maxParallelScenarios: _QA_PARALLEL_SMOKE,
   },
   regression: {
     timeoutMs:            10_000,
     retryCount:           1,
     stopOnFailure:        false,
-    maxParallelScenarios: 2,
+    maxParallelScenarios: _QA_PARALLEL_REGRESSION,
   },
   full: {
     timeoutMs:            12_000,
     retryCount:           2,
     stopOnFailure:        false,
-    maxParallelScenarios: 2,
+    maxParallelScenarios: _QA_PARALLEL_FULL,
   },
   e2e: {
     timeoutMs:            20_000,

@@ -9,6 +9,7 @@ import com.autoqa.backend.domain.qa.dto.event.QaEvent;
 import com.autoqa.backend.domain.qa.dto.message.QaExecuteMessage;
 import com.autoqa.backend.domain.qa.dto.response.ExecuteResponse;
 import com.autoqa.backend.infrastructure.aws.QaSqsPublisher;
+import com.autoqa.backend.infrastructure.redis.QaPipelineDetailStage;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
 import com.autoqa.backend.infrastructure.redis.QaRedisPublisher;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
@@ -43,7 +44,12 @@ public class QaExecuteService {
         }
 
         state.setStatus("EXECUTING");
-        redisStateService.save(state);
+        boolean detailChanged = redisStateService.applyDetailStage(
+                state,
+                QaPipelineDetailStage.EXECUTE_REQUESTED,
+                null,
+                "backend");
+        redisStateService.saveAndPublishDetailStage(state, detailChanged);
 
         publishProgress(reportId, "EXECUTE_STARTED", "QA 실행 시작",
                 Map.of("testBrowser", testBrowser));

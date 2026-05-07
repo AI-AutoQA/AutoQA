@@ -13,6 +13,7 @@ import com.autoqa.backend.domain.qa.dto.message.PageAnalysisMessage;
 import com.autoqa.backend.domain.qa.dto.response.PageDiscoverResponse;
 import com.autoqa.backend.infrastructure.aws.CredentialVaultService;
 import com.autoqa.backend.infrastructure.aws.QaSqsPublisher;
+import com.autoqa.backend.infrastructure.redis.QaPipelineDetailStage;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
 import com.autoqa.backend.infrastructure.redis.QaRedisPublisher;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
@@ -55,7 +56,12 @@ public class QaPageAnalysisService {
                 .status("PAGE_ANALYZING")
                 .createdAt(now)
                 .build();
-        redisStateService.save(state);
+        boolean detailChanged = redisStateService.applyDetailStage(
+                state,
+                QaPipelineDetailStage.PAGE_ANALYSIS_REQUESTED,
+                null,
+                "backend");
+        redisStateService.saveAndPublishDetailStage(state, detailChanged);
 
         publishProgress(reportId, "PAGE_ANALYSIS_STARTED", "페이지 분석 요청 시작",
                 Map.of("pageUrl", pageUrl));

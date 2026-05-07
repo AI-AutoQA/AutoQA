@@ -10,7 +10,9 @@ import com.autoqa.backend.domain.qa.dto.event.QaEvent;
 import com.autoqa.backend.domain.qa.dto.message.AnalyzeMessage;
 import com.autoqa.backend.domain.qa.dto.response.AnalyzeResponse;
 import com.autoqa.backend.infrastructure.aws.QaSqsPublisher;
+import com.autoqa.backend.infrastructure.redis.QaPipelineDetailStage;
 import com.autoqa.backend.infrastructure.redis.QaRedisPublisher;
+import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,11 +33,17 @@ public class QaAnalyzeService {
 
     private final QaSqsPublisher sqsPublisher;
     private final QaRedisPublisher redisPublisher;
+    private final QaRedisStateService redisStateService;
 
     @Value("${aws.s3.artifacts-bucket:autoqa-artifacts-prod}")
     private String artifactsBucket;
 
     public AnalyzeResponse analyze(String reportId, String briefS3Url, String summaryS3Url) {
+        redisStateService.updateDetailStage(
+                reportId,
+                QaPipelineDetailStage.AI_SERVER_REQUESTED,
+                null,
+                "backend");
         publishProgress(reportId, "SCENARIO_GENERATE_STARTED", "시나리오 생성 요청 시작",
                 Map.of("briefS3Url", briefS3Url, "summaryS3Url", summaryS3Url));
 

@@ -35,10 +35,10 @@ pipeline {
 
                             base_commit=""
                             for candidate in \
-                                "${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}" \
-                                "${GIT_PREVIOUS_COMMIT:-}" \
                                 "${gitlabBefore:-}" \
-                                "${GITLAB_BEFORE:-}"
+                                "${GITLAB_BEFORE:-}" \
+                                "${GIT_PREVIOUS_COMMIT:-}" \
+                                "${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}"
                             do
                                 if [ -n "$candidate" ] \
                                     && ! echo "$candidate" | grep -Eq '^0+$' \
@@ -52,12 +52,27 @@ pipeline {
                             if [ -n "$base_commit" ]; then
                                 echo "변경 감지 기준 커밋: $base_commit" >&2
                                 git diff --name-only "$base_commit" HEAD
-                            elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-                                echo "변경 감지 기준 커밋: HEAD~1" >&2
-                                git diff --name-only HEAD~1 HEAD
                             else
-                                echo "변경 감지 기준 커밋 없음 — 안전하게 Frontend 빌드 실행" >&2
-                                echo "frontend/"
+                                # 신규 브랜치 푸시 등 기준 커밋 없음 — develop 분기점 기준으로 전체 변경 파악
+                                merge_base=""
+                                for base_branch in origin/develop origin/main origin/master; do
+                                    if git rev-parse --verify "$base_branch" >/dev/null 2>&1; then
+                                        merge_base=$(git merge-base "$base_branch" HEAD 2>/dev/null || true)
+                                        if [ -n "$merge_base" ]; then
+                                            echo "변경 감지 기준: $base_branch 분기점 ($merge_base)" >&2
+                                            break
+                                        fi
+                                    fi
+                                done
+                                if [ -n "$merge_base" ]; then
+                                    git diff --name-only "$merge_base" HEAD
+                                elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+                                    echo "변경 감지 기준 커밋: HEAD~1" >&2
+                                    git diff --name-only HEAD~1 HEAD
+                                else
+                                    echo "변경 감지 기준 커밋 없음 — 안전하게 Frontend 빌드 실행" >&2
+                                    echo "frontend/"
+                                fi
                             fi
                         ''',
                         returnStdout: true

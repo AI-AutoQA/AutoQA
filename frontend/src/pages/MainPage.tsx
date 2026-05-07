@@ -13,6 +13,7 @@ interface HistoryEntry {
   duration: string
   issues: number
   total: number
+  createdAtMs: number
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
@@ -37,6 +38,7 @@ function formatDuration(seconds: number): string {
 }
 
 function reportToEntry(r: QaReport): HistoryEntry {
+  const ts = new Date(r.created_at).getTime()
   return {
     id: r.report_id,
     date: formatCreatedAt(r.created_at),
@@ -45,7 +47,16 @@ function reportToEntry(r: QaReport): HistoryEntry {
     duration: formatDuration(r.duration),
     issues: r.fail_count,
     total: r.total_scenarios,
+    createdAtMs: Number.isFinite(ts) ? ts : Date.now(),
   }
+}
+
+function formatElapsed(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '00:00'
+  const s = Math.floor(ms / 1000)
+  const m = Math.floor(s / 60)
+  const sec = s % 60
+  return `${pad2(m)}:${pad2(sec)}`
 }
 
 const URL_PATTERN = /^https?:\/\/.+/i
@@ -68,6 +79,10 @@ export default function MainPage() {
   const [authPw, setAuthPw] = useState('')
   const [authSkip, setAuthSkip] = useState(false)
   const [authMsg, setAuthMsg] = useState<string | null>(null)
+  const [activeReportId, setActiveReportId] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? localStorage.getItem(REPORT_ID_KEY) : null,
+  )
+  const [now, setNow] = useState(() => Date.now())
   const datePickerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -89,6 +104,30 @@ export default function MainPage() {
       })
     return () => {
       cancelled = true
+    }
+  }, [])
+
+  // Tick every second to refresh "elapsed" display while a QA is running
+  const activeEntry = useMemo(() => {
+    if (!activeReportId) return null
+    return entries.find((e) => e.id === activeReportId) ?? null
+  }, [entries, activeReportId])
+  const isRunning = !!activeReportId && (!activeEntry || activeEntry.total === 0)
+
+  useEffect(() => {
+    if (!isRunning) return
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [isRunning])
+
+  // Resync from localStorage when window regains focus (covers AnalysisPage clearing the key)
+  useEffect(() => {
+    const sync = () => setActiveReportId(localStorage.getItem(REPORT_ID_KEY))
+    window.addEventListener('focus', sync)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      window.removeEventListener('focus', sync)
+      document.removeEventListener('visibilitychange', sync)
     }
   }, [])
 
@@ -164,6 +203,7 @@ export default function MainPage() {
     try {
       const res = await qaApi.start({ page_url: trimmed })
       localStorage.setItem(REPORT_ID_KEY, res.report_id)
+      setActiveReportId(res.report_id)
       setAuthModalOpen(false)
       navigate('/analysis', {
         state: { url: trimmed, reportId: res.report_id },
@@ -207,67 +247,139 @@ export default function MainPage() {
 
   return (
     <div className="page-container max-w-[1620px] !pt-4 !pb-8 flex flex-col h-[calc(100vh-128px)] overflow-hidden">
-      {/* HERO — URL 입력 + 분석 시작 */}
-      <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8 flex-shrink-0">
-        <h1 className="mb-4 text-4xl font-bold leading-snug tracking-[-0.02em] text-white max-md:text-2xl">
-          URL을 지정하면 <span className="text-accent">AutoQA</span>가 나머지를 맡습니다
-        </h1>
-        <p className="mb-8 text-lg font-medium leading-relaxed tracking-[0.01em] text-ink-soft max-md:text-base">
-          대상 주소를 입력하세요. 자율 시나리오가 생성되고, QA가 실행되며, 보고서가 반환됩니다.
-        </p>
+      {/* HERO — 진행 중일 땐 진행 카드, 아니면 URL 입력 */}
+      {isRunning ? (
+        <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8 flex-shrink-0">
+          <h1 className="mb-4 text-4xl font-bold leading-snug tracking-[-0.02em] text-white max-md:text-2xl">
+            <span className="text-accent">QA 진행 중</span>입니다
+          </h1>
+          <p className="mb-8 text-lg font-medium leading-relaxed tracking-[0.01em] text-ink-soft max-md:text-base">
+            대상 사이트를 분석하고 있습니다. 진행 상황은 실행 페이지에서 확인하세요.
+          </p>
 
-        <div
-          className={[
-            'flex items-stretch gap-2 rounded-2xl p-1.5 backdrop-blur-glass',
-            'shadow-[inset_0_0_0_1px_rgba(255,255,255,0.18),inset_0_2px_1px_-1px_rgba(255,255,255,0.55),inset_16px_0_30px_-16px_rgba(255,255,255,0.22),inset_-16px_0_30px_-16px_rgba(255,255,255,0.22),inset_0_-2px_1px_-1px_rgba(180,220,255,0.3)]',
-          ].join(' ')}
-        >
-          <div className="flex items-center gap-2 px-5 text-lg font-semibold tracking-[0.08em] text-accent max-md:text-base">
-            <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" aria-hidden>
-              <path
-                d="M9.5 14.5C10.5 15.5 12.5 15.5 13.5 14.5L17 11C18.5 9.5 18.5 7.5 17 6C15.5 4.5 13.5 4.5 12 6L11 7"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M14.5 9.5C13.5 8.5 11.5 8.5 10.5 9.5L7 13C5.5 14.5 5.5 16.5 7 18C8.5 19.5 10.5 19.5 12 18L13 17"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span>대상</span>
+          <div className="qa-running-box">
+            <div className="qa-running-status">
+              <div className="qa-running-pulse" aria-hidden />
+              <div className="qa-running-info">
+                <div className="qa-running-url">
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    aria-hidden
+                    style={{ width: 18, height: 18, color: 'rgba(180,220,255,0.7)' }}
+                  >
+                    <path
+                      d="M9.5 14.5C10.5 15.5 12.5 15.5 13.5 14.5L17 11C18.5 9.5 18.5 7.5 17 6C15.5 4.5 13.5 4.5 12 6L11 7"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d="M14.5 9.5C13.5 8.5 11.5 8.5 10.5 9.5L7 13C5.5 14.5 5.5 16.5 7 18C8.5 19.5 10.5 19.5 12 18L13 17"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span className="qa-running-url-text" title={activeEntry?.url ?? ''}>
+                    {activeEntry?.url ?? '대상 주소 확인 중...'}
+                  </span>
+                </div>
+                <div className="qa-running-progress">
+                  <span className="qa-running-stage">분석 진행 중</span>
+                  <span className="qa-running-sep">·</span>
+                  <span>
+                    경과 {activeEntry ? formatElapsed(now - activeEntry.createdAtMs) : '00:00'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="qa-running-actions">
+              <Button
+                variant="ghost"
+                onClick={() =>
+                  navigate('/analysis', {
+                    state: {
+                      url: activeEntry?.url ?? '',
+                      reportId: activeReportId ?? undefined,
+                    },
+                  })
+                }
+              >
+                진행 상황 보기 →
+              </Button>
+            </div>
           </div>
-          <input
-            type="text"
-            value={url}
-            onChange={(e) => {
-              setUrl(e.target.value)
-              if (startError) setStartError(null)
-            }}
-            placeholder="https://your-service.com"
-            className="flex-1 bg-transparent px-3 py-4 text-xl font-medium tracking-[0.01em] text-white outline-none placeholder:font-normal placeholder:text-[rgba(200,225,255,0.4)] max-md:text-base"
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && url.trim()) onOpenAuthModal()
-            }}
-            disabled={starting}
-          />
-          <Button
-            variant="primary"
-            onClick={onOpenAuthModal}
-            disabled={!url.trim() || starting}
-            className="!px-8"
+
+          <div className="qa-running-bar">
+            <div className="qa-running-bar-fill" style={{ width: '42%' }} />
+          </div>
+        </Card>
+      ) : (
+        <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8 flex-shrink-0">
+          <h1 className="mb-4 text-4xl font-bold leading-snug tracking-[-0.02em] text-white max-md:text-2xl">
+            URL을 지정하면 <span className="text-accent">AutoQA</span>가 나머지를 맡습니다
+          </h1>
+          <p className="mb-8 text-lg font-medium leading-relaxed tracking-[0.01em] text-ink-soft max-md:text-base">
+            대상 주소를 입력하세요. 자율 시나리오가 생성되고, QA가 실행되며, 보고서가 반환됩니다.
+          </p>
+
+          <div
+            className={[
+              'flex items-stretch gap-2 rounded-2xl p-1.5 backdrop-blur-glass',
+              'shadow-[inset_0_0_0_1px_rgba(255,255,255,0.18),inset_0_2px_1px_-1px_rgba(255,255,255,0.55),inset_16px_0_30px_-16px_rgba(255,255,255,0.22),inset_-16px_0_30px_-16px_rgba(255,255,255,0.22),inset_0_-2px_1px_-1px_rgba(180,220,255,0.3)]',
+            ].join(' ')}
           >
-            {starting ? '시작 중...' : '분석 시작'}
-          </Button>
-        </div>
-        {startError && (
-          <p className="mt-3 text-sm font-medium text-status-err">{startError}</p>
-        )}
-      </Card>
+            <div className="flex items-center gap-2 px-5 text-lg font-semibold tracking-[0.08em] text-accent max-md:text-base">
+              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" aria-hidden>
+                <path
+                  d="M9.5 14.5C10.5 15.5 12.5 15.5 13.5 14.5L17 11C18.5 9.5 18.5 7.5 17 6C15.5 4.5 13.5 4.5 12 6L11 7"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M14.5 9.5C13.5 8.5 11.5 8.5 10.5 9.5L7 13C5.5 14.5 5.5 16.5 7 18C8.5 19.5 10.5 19.5 12 18L13 17"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>대상</span>
+            </div>
+            <input
+              type="text"
+              value={url}
+              onChange={(e) => {
+                setUrl(e.target.value)
+                if (startError) setStartError(null)
+              }}
+              placeholder="https://your-service.com"
+              className="flex-1 bg-transparent px-3 py-4 text-xl font-medium tracking-[0.01em] text-white outline-none placeholder:font-normal placeholder:text-[rgba(200,225,255,0.4)] max-md:text-base"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && url.trim()) onOpenAuthModal()
+              }}
+              disabled={starting}
+            />
+            <Button
+              variant="primary"
+              onClick={onOpenAuthModal}
+              disabled={!url.trim() || starting}
+              className="!px-8"
+            >
+              {starting ? '시작 중...' : '분석 시작'}
+            </Button>
+          </div>
+          {startError && (
+            <p className="mt-3 text-sm font-medium text-status-err">{startError}</p>
+          )}
+        </Card>
+      )}
 
       {/* HISTORY SECTION */}
       <section className="mt-2 flex flex-1 flex-col min-h-0">

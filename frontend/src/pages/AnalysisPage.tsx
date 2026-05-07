@@ -9,7 +9,13 @@ import {
   type QaPageGraphNode,
   type QaReportDetail,
 } from '@/api/qaApi'
-import { connectQaSocket, REPORT_ID_KEY, type QaWsEvent } from '@/api/qaWs'
+import {
+  connectQaSocket,
+  REPORT_ID_KEY,
+  type QaLogEntry,
+  type PipelineDetailStageData,
+  type QaWsEvent,
+} from '@/api/qaWs'
 
 interface PageType {
   name: string
@@ -63,6 +69,19 @@ const INITIAL_STEPS: InitialStep[] = [
   { label: '시나리오 생성 중', status: 'pending', time: '—' },
   { label: '검증 및 준비', status: 'pending', time: '—' },
 ]
+
+// detailStage(13개) → 위 6단계 인덱스 매핑
+const DETAIL_STAGE_TO_STEP: Record<string, number> = {
+  PAGE_ANALYSIS_REQUESTED: 0,
+  ANALYSIS_SERVER_STARTING: 0,
+  SITE_ANALYZING: 1,
+  ANALYSIS_RESULT_CHECKING: 1,
+  AI_SERVER_REQUESTED: 2,
+  AI_SERVER_STARTING: 2,
+  AI_SERVER_LOADING: 3,
+  SCENARIO_GENERATING: 4,
+  VALIDATING_AND_PREPARING: 5,
+}
 
 interface LogLine {
   time: string
@@ -457,6 +476,23 @@ export default function AnalysisPage() {
   const [steps, setSteps] = useState<InitialStep[]>(INITIAL_STEPS)
   const [logs, setLogs] = useState<LogLine[]>(INITIAL_LOGS)
   const [eta, setEta] = useState('대기 중')
+  const [detailStartMs, setDetailStartMs] = useState<number | null>(null)
+  const [detailElapsed, setDetailElapsed] = useState(0)
+
+  // detailUpdatedAt이 갱신되면 1Hz로 경과시간 카운트 (콜드스타트 체감 개선)
+  useEffect(() => {
+    if (detailStartMs == null) {
+      setDetailElapsed(0)
+      return
+    }
+    const tick = () => {
+      const sec = Math.max(0, Math.floor((Date.now() - detailStartMs) / 1000))
+      setDetailElapsed(sec)
+    }
+    tick()
+    const id = window.setInterval(tick, 1000)
+    return () => window.clearInterval(id)
+  }, [detailStartMs])
   const [scenarioReady, setScenarioReady] = useState(false)
   const [selectedNode, setSelectedNode] = useState<SelectedNodeInfo | null>(null)
   const [graphNodes, setGraphNodes] = useState<AnalysisGraphNode[]>([])
@@ -536,9 +572,36 @@ export default function AnalysisPage() {
       return true
     }
 
+    // 13단계 디테일 진행률 + 콜드스타트 메시지 처리 (모든 토픽 공통)
+    const handleDetailStage = (event: QaWsEvent) => {
+      const detail = event.data as PipelineDetailStageData | null
+      if (!detail || typeof detail.detailMessage !== 'string') return
+
+      const ts = new Date(detail.detailUpdatedAt).getTime()
+      setDetailStartMs(Number.isFinite(ts) ? ts : Date.now())
+
+      if (detail.detailOrder !== 900) {
+        setPercent(detail.detailOrder)
+      }
+
+      if (detail.detailStage === 'FAILED' || detail.detailOrder === 900) {
+        setEta('실패')
+      } else {
+        setEta(detail.detailMessage)
+      }
+
+      const stepIdx = DETAIL_STAGE_TO_STEP[detail.detailStage]
+      if (typeof stepIdx === 'number') setStage(stepIdx)
+
+      pushLog('info', `▸ ${detail.detailMessage}`)
+    }
+
     const handlePageDiscover = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
       switch (event.eventType) {
+        case 'PIPELINE_DETAIL_STAGE_CHANGED':
+          handleDetailStage(event)
+          break
         case 'PAGE_ANALYSIS_STARTED':
           setEta('페이지 분석 중')
           setStage(2)
@@ -569,6 +632,9 @@ export default function AnalysisPage() {
     const handleScenarioGenerate = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
       switch (event.eventType) {
+        case 'PIPELINE_DETAIL_STAGE_CHANGED':
+          handleDetailStage(event)
+          break
         case 'SCENARIO_GENERATE_STARTED':
           setEta('시나리오 생성 중')
           setStage(4)
@@ -589,6 +655,17 @@ export default function AnalysisPage() {
       }
     }
 
+    const handleExecute = (event: QaWsEvent) => {
+      pushLog('normal', `EVENT ${event.eventType}`)
+      if (event.eventType === 'PIPELINE_DETAIL_STAGE_CHANGED') {
+        handleDetailStage(event)
+      }
+    }
+
+    const handleLog = (entry: QaLogEntry) => {
+      pushLog('normal', `[${entry.source}] ${entry.message}`)
+    }
+
     const client = connectQaSocket(reportId, {
       onConnect: () => {
         setStage(1)
@@ -600,6 +677,8 @@ export default function AnalysisPage() {
       },
       onPageDiscover: handlePageDiscover,
       onScenarioGenerate: handleScenarioGenerate,
+      onExecute: handleExecute,
+      onLog: handleLog,
       onError: (e) => {
         pushLog('warn', `⚠ WebSocket 오류 · ${e instanceof Error ? e.message : '알 수 없음'}`)
       },
@@ -1167,7 +1246,12 @@ export default function AnalysisPage() {
         <div className="glass feed-panel">
           <div className="section-head">
             <div className="section-title">분석 진행 상황</div>
-            <div className="section-meta">{eta}</div>
+            <div className="section-meta">
+              {eta}
+              {detailStartMs != null && (
+                <span style={{ marginLeft: 8, opacity: 0.7 }}>· {detailElapsed}s</span>
+              )}
+            </div>
           </div>
 
           <div className="log-steps">

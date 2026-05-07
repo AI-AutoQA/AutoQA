@@ -45,3 +45,7 @@ cors:
     - PATCH
     - DELETE
     - OPTIONS
+
+autoqa:
+  credentials:
+    secret-prefix: autoqa/prod/qa-creds/

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.CreateSecretRequest;
@@ -15,7 +16,7 @@ import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundExce
 
 /**
  * QA 대상 사이트 인증정보를 AWS Secrets Manager 에 보관/조회/삭제.
- * 시크릿 이름 규약: autoqa/credentials/{reportId}
+ * 시크릿 이름 규약: {autoqa.credentials.secret-prefix}{reportId}
  *
  * 평문 값은 SQS / DB / 로그에 절대 남기지 않는다. SQS 메시지에는 secretRef (이름) 만 첨부.
  */
@@ -24,17 +25,18 @@ import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundExce
 @RequiredArgsConstructor
 public class CredentialVaultService {
 
-    private static final String SECRET_NAME_PREFIX = "autoqa/credentials/";
-
     private final SecretsManagerClient secretsManagerClient;
     private final ObjectMapper objectMapper;
+
+    @Value("${autoqa.credentials.secret-prefix:autoqa/prod/qa-creds/}")
+    private String secretNamePrefix;
 
     /**
      * 시크릿을 신규 생성하고 secretRef (이름) 반환.
      * 호출자는 reportId 단위로 한 번만 호출한다고 가정.
      */
     public String store(String reportId, CredentialPayload payload) {
-        String secretName = SECRET_NAME_PREFIX + reportId;
+        String secretName = normalizedPrefix() + reportId;
         String secretJson;
         try {
             secretJson = objectMapper.writeValueAsString(payload);
@@ -88,5 +90,9 @@ public class CredentialVaultService {
         } catch (Exception e) {
             log.error("Failed to delete credential secret {}: {}", secretRef, e.getMessage());
         }
+    }
+
+    private String normalizedPrefix() {
+        return secretNamePrefix.endsWith("/") ? secretNamePrefix : secretNamePrefix + "/";
     }
 }

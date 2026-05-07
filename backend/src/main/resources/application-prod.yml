@@ -47,5 +47,7 @@ cors:
     - OPTIONS
 
 autoqa:
+  credentials:
+    secret-prefix: ${QA_CREDENTIAL_SECRET_PREFIX:autoqa/prod/qa-creds/}
   smoke-test:
     permit-analyze-without-auth: ${QA_SWAGGER_SQS_SMOKE_PERMIT_ANALYZE:false}

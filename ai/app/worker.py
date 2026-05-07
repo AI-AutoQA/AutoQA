@@ -1,13 +1,15 @@
 """
 AutoQA AI Worker — SQS 기반 시나리오 생성 워커.
 
-흐름 (AIdoc.md §4-4, §17-12):
+흐름:
   1. 작업 큐 long-poll receive
-  2. 멱등성 체크 (S3 result/scenarios.json 존재 여부)
-  3. summary.json + bref.json 다운로드
+  2. 멱등성 체크 (Redis qa:scenarios:{job_id}:meta EXISTS)
+  3. summary.json + bref.json S3 다운로드
   4. 모델 추론
-  5. 성공 → scenarios.json 업로드 + 결과 큐 success send + 작업 큐 delete
-     실패 → error.json 업로드 + 결과 큐 fail send + (영구 실패만) 작업 큐 delete
+  5. 성공 → suite 를 meta + scenarios 두 키로 Redis 저장
+          + 결과 큐 success send + 작업 큐 delete
+     실패 → 결과 큐 fail send (error 본문 동봉)
+          + (영구 실패만) 작업 큐 delete
 
 실행: `python -m app.worker`
 """
@@ -27,7 +29,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from app import model_service
-from app.services import redis_service, s3_service, sqs_service
+from app.services import redis_service, s3_service, sqs_service  # noqa: F401  (s3_service 는 입력 다운로드에만 사용)
 
 logger = logging.getLogger("ai.worker")
 
@@ -53,7 +55,8 @@ def _on_signal(signum, frame):  # noqa: ARG001
 # ── 결과 큐 메시지 빌더 ──────────────────────────────────────────────────
 def _success_payload(
     job_id: str,
-    result_s3_url: str,
+    redis_meta_key: str,
+    redis_scenarios_key: str,
     suite: dict[str, Any],
     model_used: str,
     stats: dict[str, Any],
@@ -63,7 +66,8 @@ def _success_payload(
         "job_id": job_id,
         "status": "success",
         "ts": int(time.time()),
-        "result_s3_url": result_s3_url,
+        "redis_meta_key": redis_meta_key,
+        "redis_scenarios_key": redis_scenarios_key,
         "suite_id": suite.get("suiteId", ""),
         "scenario_count": len(scenarios),
         "model_used": model_used,
@@ -75,33 +79,23 @@ def _fail_payload(
     job_id: str,
     error_code: str,
     message: str,
-    error_s3_url: str,
+    exc: BaseException | None = None,
     retry_count: int = 0,
 ) -> dict[str, Any]:
+    err: dict[str, Any] = {
+        "code": error_code,
+        "message": message,
+        "retry_count": retry_count,
+    }
+    if exc is not None:
+        err["exception_type"] = type(exc).__name__
+        err["traceback"] = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     return {
         "job_id": job_id,
         "status": "fail",
         "ts": int(time.time()),
-        "error": {
-            "code": error_code,
-            "message": message,
-            "retry_count": retry_count,
-        },
-        "error_s3_url": error_s3_url,
+        "error": err,
     }
-
-
-def _error_doc(job_id: str, code: str, message: str, exc: BaseException | None = None) -> dict[str, Any]:
-    doc: dict[str, Any] = {
-        "job_id": job_id,
-        "error_code": code,
-        "message": message,
-        "ts": int(time.time()),
-    }
-    if exc is not None:
-        doc["exception_type"] = type(exc).__name__
-        doc["traceback"] = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-    return doc
 
 
 # ── 영구 실패 vs 일시 실패 분류 ──────────────────────────────────────────
@@ -114,62 +108,47 @@ PERMANENT_ERROR_CODES = {"INVALID_INPUT", "S3_FETCH_FAILED"}
 def process_message(msg: dict[str, Any]) -> None:
     """
     한 메시지 처리. 예외 발생 시 호출자에게 전파 — 호출자가 일시/영구 분류.
+
+    body 스키마: {job_id, summary_s3_url, bref_s3_url}
     """
     body = msg["body"]
     receipt = msg["receipt_handle"]
 
-    job_id          = body.get("job_id") or ""
-    summary_url     = body.get("summary_s3_url") or ""
-    bref_url        = body.get("bref_s3_url") or ""
-    callback        = body.get("callback") or {}
-    result_prefix   = callback.get("result_s3_prefix") or ""
-    options         = body.get("options") or {}
+    job_id      = body.get("job_id") or ""
+    summary_url = body.get("summary_s3_url") or ""
+    bref_url    = body.get("bref_s3_url") or ""
 
-    if not (job_id and summary_url and bref_url and result_prefix):
+    if not (job_id and summary_url and bref_url):
         # 영구 실패: 재시도해도 동일하게 깨짐
-        err_url = s3_service.join_prefix(result_prefix or "s3://invalid/", "result/error.json") \
-            if result_prefix else ""
-        if result_prefix:
-            try:
-                s3_service.upload_json_to_s3(
-                    err_url,
-                    _error_doc(job_id, "INVALID_INPUT", "필수 필드 누락 (job_id/summary/bref/result_prefix)"),
-                )
-            except Exception as e:
-                logger.error("error.json 업로드 실패: %s", e)
+        logger.error("INVALID_INPUT — job_id=%r summary=%r bref=%r", job_id, summary_url, bref_url)
         if SQS_RESULT_QUEUE_URL:
             sqs_service.send_message(
                 SQS_RESULT_QUEUE_URL,
-                _fail_payload(job_id, "INVALID_INPUT", "필수 필드 누락", err_url),
+                _fail_payload(job_id, "INVALID_INPUT", "필수 필드 누락 (job_id/summary_s3_url/bref_s3_url)"),
             )
         sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
         return
-
-    result_s3_url = s3_service.join_prefix(result_prefix, "scenarios.json")
-    error_s3_url  = s3_service.join_prefix(result_prefix, "error.json")
 
     logger.info("▶ job_id=%s summary=%s bref=%s", job_id, summary_url, bref_url)
     redis_service.publish_progress(
         job_id,
         message="AI 워커가 작업을 수신했습니다",
         stage=redis_service.STAGE_RECEIVED,
-        extra={"resultS3Url": result_s3_url},
     )
 
-    # 1. 멱등성 체크 (AIdoc §17-10)
-    try:
-        if s3_service.head_exists(result_s3_url):
-            logger.info("이미 처리됨 — 스킵: %s", result_s3_url)
-            redis_service.publish_progress(
-                job_id,
-                message="이미 처리된 작업 — 스킵",
-                stage=redis_service.STAGE_SKIPPED,
-                extra={"resultS3Url": result_s3_url},
-            )
-            sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
-            return
-    except Exception as e:
-        logger.warning("멱등성 head 실패 — 그대로 처리 진행: %s", e)
+    # 1. 멱등성 체크 — Redis 에 meta 키가 있으면 이미 처리된 작업
+    if redis_service.meta_exists(job_id):
+        meta_k = redis_service.meta_key(job_id)
+        scen_k = redis_service.scenarios_key(job_id)
+        logger.info("이미 처리됨 — 스킵: %s", meta_k)
+        redis_service.publish_progress(
+            job_id,
+            message="이미 처리된 작업 — 스킵",
+            stage=redis_service.STAGE_SKIPPED,
+            extra={"redisMetaKey": meta_k, "redisScenariosKey": scen_k},
+        )
+        sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
+        return
 
     # 2. S3 입력 다운로드
     redis_service.publish_progress(
@@ -182,15 +161,10 @@ def process_message(msg: dict[str, Any]) -> None:
         brief   = s3_service.fetch_json_from_s3(bref_url)
     except Exception as e:
         logger.exception("S3 입력 조회 실패")
-        try:
-            s3_service.upload_json_to_s3(error_s3_url, _error_doc(job_id, "S3_FETCH_FAILED", str(e), e))
-        except Exception as up_e:
-            logger.error("error.json 업로드 실패: %s", up_e)
-        # FAILED 이벤트는 backend QaScenarioResultConsumer 가 결과 큐 수신 시 발행함 — 중복 방지
         if SQS_RESULT_QUEUE_URL:
             sqs_service.send_message(
                 SQS_RESULT_QUEUE_URL,
-                _fail_payload(job_id, "S3_FETCH_FAILED", str(e), error_s3_url),
+                _fail_payload(job_id, "S3_FETCH_FAILED", str(e), e),
             )
         # 영구 실패 → 작업 큐 삭제
         sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
@@ -204,7 +178,7 @@ def process_message(msg: dict[str, Any]) -> None:
         extra={"model": model_service.get_model_label()},
     )
     try:
-        suite, model_used, stats = model_service.generate_scenarios(summary, brief, options=options)
+        suite, model_used, stats = model_service.generate_scenarios(summary, brief)
     except RuntimeError as e:
         # 일시 실패 (모델 미적재/타임아웃/OOM 추정) → 재시도 가능
         msg_str = str(e)
@@ -212,37 +186,27 @@ def process_message(msg: dict[str, Any]) -> None:
         if "out of memory" in msg_str.lower() or "oom" in msg_str.lower():
             code = "OOM"
         logger.exception("추론 실패: %s", code)
-        try:
-            s3_service.upload_json_to_s3(error_s3_url, _error_doc(job_id, code, msg_str, e))
-        except Exception as up_e:
-            logger.error("error.json 업로드 실패: %s", up_e)
-        # FAILED 이벤트는 backend QaScenarioResultConsumer 가 결과 큐 fail 메시지 수신 시 발행
         if SQS_RESULT_QUEUE_URL:
             sqs_service.send_message(
                 SQS_RESULT_QUEUE_URL,
-                _fail_payload(job_id, code, msg_str, error_s3_url),
+                _fail_payload(job_id, code, msg_str, e),
             )
         # 일시 실패 → DeleteMessage 호출 X → SQS 자동 재시도
         return
     except Exception as e:
         logger.exception("추론 중 예기치 못한 예외")
-        try:
-            s3_service.upload_json_to_s3(error_s3_url, _error_doc(job_id, "UNKNOWN", str(e), e))
-        except Exception as up_e:
-            logger.error("error.json 업로드 실패: %s", up_e)
         if SQS_RESULT_QUEUE_URL:
             sqs_service.send_message(
                 SQS_RESULT_QUEUE_URL,
-                _fail_payload(job_id, "UNKNOWN", str(e), error_s3_url),
+                _fail_payload(job_id, "UNKNOWN", str(e), e),
             )
         return  # 일시 실패 처리 — 재시도
 
-    # 4. 결과 업로드 — backend validator 가 최상위에서 suiteId/scenarios 를 검증하므로
-    # envelope 래퍼 없이 suite 본문 그대로 업로드.
+    # 4. Redis 분리 저장 — meta + scenarios 두 키
     scenario_count = len(suite.get("scenarios") or [])
     redis_service.publish_progress(
         job_id,
-        message="생성된 시나리오를 업로드하는 중입니다",
+        message="생성된 시나리오를 저장하는 중입니다",
         stage=redis_service.STAGE_UPLOADING_RESULT,
         extra={
             "scenarioCount": scenario_count,
@@ -250,32 +214,22 @@ def process_message(msg: dict[str, Any]) -> None:
         },
     )
     try:
-        s3_service.upload_json_to_s3(result_s3_url, suite)
+        meta_k, scen_k = redis_service.save_qa_result(job_id, suite, model_used=model_used)
     except Exception as e:
-        logger.exception("scenarios.json 업로드 실패")
-        try:
-            s3_service.upload_json_to_s3(error_s3_url, _error_doc(job_id, "S3_UPLOAD_FAILED", str(e), e))
-        except Exception:
-            pass
+        logger.exception("Redis 결과 저장 실패")
         if SQS_RESULT_QUEUE_URL:
             sqs_service.send_message(
                 SQS_RESULT_QUEUE_URL,
-                _fail_payload(job_id, "S3_UPLOAD_FAILED", str(e), error_s3_url),
+                _fail_payload(job_id, "REDIS_SAVE_FAILED", str(e), e),
             )
         return  # 일시 실패 — DeleteMessage X
 
-    # 시나리오 검토용 캐시 (qa:scenarios:{job_id}) — backend QaScenarioEditService 가 읽음
-    try:
-        redis_service.save_qa_result(job_id, suite, model_used=model_used)
-    except Exception as e:
-        logger.warning("qa 결과 Redis 캐시 실패 (S3 는 OK, 진행 계속): %s", e)
-
-    # 5. 결과 큐 send (AIdoc §17-11 순서: S3 → 결과 큐 → 작업 큐 delete)
+    # 5. 결과 큐 send (순서: Redis 저장 → 결과 큐 → 작업 큐 delete)
     if SQS_RESULT_QUEUE_URL:
         try:
             sqs_service.send_message(
                 SQS_RESULT_QUEUE_URL,
-                _success_payload(job_id, result_s3_url, suite, model_used, stats),
+                _success_payload(job_id, meta_k, scen_k, suite, model_used, stats),
             )
         except Exception:
             logger.exception("결과 큐 send 실패 — DeleteMessage 생략, SQS 재시도")

@@ -19,7 +19,7 @@ export async function resolveBboxCoordinate(page, nodeId, bbox) {
   const cy = Math.round(bbox.y + bbox.height / 2);
 
   try {
-    const xpath = await page.evaluate(async ([px, py]) => {
+    const hit = await page.evaluate(async ([px, py]) => {
       // 뷰포트 기준 좌표 계산
       let vx = px - window.scrollX;
       let vy = py - window.scrollY;
@@ -38,6 +38,15 @@ export async function resolveBboxCoordinate(page, nodeId, bbox) {
 
       const el = document.elementFromPoint(vx, vy);
       if (!el || el === document.documentElement || el === document.body) return null;
+
+      const ACTIONABLE_SELECTOR = [
+        'a', 'button', 'input', 'select', 'textarea', 'summary',
+        '[role="button"]', '[role="link"]', '[role="menuitem"]', '[role="tab"]',
+        '[role="checkbox"]', '[role="radio"]', '[role="switch"]', '[role="option"]',
+        '[href]', '[onclick]', '[tabindex]:not([tabindex="-1"])',
+      ].join(',');
+
+      const target = pickActionableTarget(el, vx, vy) ?? el;
 
       // 고유 XPath 생성 — 모든 단계에 인덱스를 포함시켜야 일치 요소가 1개로
       // 보장됩니다. (`/ul/li/a`는 모든 li/a를 매칭하므로 클릭이 strict-mode
@@ -62,12 +71,65 @@ export async function resolveBboxCoordinate(page, nodeId, bbox) {
         return '/html/' + parts.join('/');
       }
 
-      return buildXPath(el);
+      function pickActionableTarget(start, pointX, pointY) {
+        const closestActionable = start.closest?.(ACTIONABLE_SELECTOR);
+        if (closestActionable && closestActionable !== document.body && isVisible(closestActionable)) {
+          return closestActionable;
+        }
+        if (isActionable(start) && isVisible(start)) return start;
+
+        const candidates = Array.from(start.querySelectorAll?.(ACTIONABLE_SELECTOR) ?? [])
+          .filter(isVisible)
+          .map(node => ({ node, rect: node.getBoundingClientRect() }))
+          .filter(({ rect }) => rect.width > 0 && rect.height > 0);
+        if (candidates.length === 0) return null;
+
+        const containing = candidates
+          .filter(({ rect }) => pointX >= rect.left && pointX <= rect.right && pointY >= rect.top && pointY <= rect.bottom)
+          .sort((a, b) => area(a.rect) - area(b.rect));
+        if (containing.length > 0) return containing[0].node;
+
+        candidates.sort((a, b) => distanceToPoint(a.rect, pointX, pointY) - distanceToPoint(b.rect, pointX, pointY));
+        return candidates[0].node;
+      }
+
+      function isActionable(node) {
+        const tag = String(node.tagName || '').toLowerCase();
+        const role = String(node.getAttribute('role') || '').toLowerCase();
+        if (['a', 'button', 'input', 'select', 'textarea', 'summary'].includes(tag)) return true;
+        if (['button', 'link', 'menuitem', 'tab', 'checkbox', 'radio', 'switch', 'option'].includes(role)) return true;
+        if (node.hasAttribute('href') || node.hasAttribute('onclick')) return true;
+        return false;
+      }
+
+      function isVisible(node) {
+        const style = window.getComputedStyle(node);
+        if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      }
+
+      function area(rect) {
+        return rect.width * rect.height;
+      }
+
+      function distanceToPoint(rect, pointX, pointY) {
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        return Math.hypot(cx - pointX, cy - pointY);
+      }
+
+      return {
+        xpath: buildXPath(target),
+        sourceTag: el.tagName.toLowerCase(),
+        targetTag: target.tagName.toLowerCase(),
+        targetText: (target.innerText || target.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      };
     }, [cx, cy]);
 
-    if (!xpath) return null;
+    if (!hit?.xpath) return null;
 
-    let locator = page.locator(`xpath=${xpath}`);
+    let locator = page.locator(`xpath=${hit.xpath}`);
     let count   = await safeCount(locator);
     if (count === 0) return null;
     // 안전망: 동일 XPath가 여러 요소에 매칭되면 (xpath가 충분히 고유하지 않은
@@ -82,10 +144,13 @@ export async function resolveBboxCoordinate(page, nodeId, bbox) {
         method:               'bboxCoordinate',
         nodeId,
         locatorKind:          'xpath',
-        locatorValue:         xpath,
+        locatorValue:         hit.xpath,
         wasFallbackUsed:      true,
         resolvedElementCount: count,
         bboxCenter:           { x: cx, y: cy },
+        bboxSourceTag:        hit.sourceTag,
+        bboxTargetTag:        hit.targetTag,
+        bboxTargetText:       hit.targetText,
       },
     };
   } catch {

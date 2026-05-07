@@ -32,6 +32,11 @@ sudo apt-get install -y \
   curl wget unzip gnupg lsb-release ca-certificates \
   apt-transport-https software-properties-common
 
+# ── Step 1-1: 서버 시간대 설정 ─────────────────────────────────────────────
+echo "[1-1/8] 서버 시간대를 Asia/Seoul 로 설정..."
+sudo timedatectl set-timezone Asia/Seoul
+echo "  ✓ 서버 시간대: $(timedatectl show --property=Timezone --value)"
+
 # ── Step 2: UFW (방화벽) 설정 ───────────────────────────────────────────────
 echo "[2/8] UFW 방화벽 설정..."
 sudo ufw default deny incoming

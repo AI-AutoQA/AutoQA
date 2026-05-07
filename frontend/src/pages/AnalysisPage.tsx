@@ -56,11 +56,11 @@ interface InitialStep {
 }
 
 const INITIAL_STEPS: InitialStep[] = [
-  { label: '타겟 연결 검증', status: 'pending', time: '—' },
-  { label: 'DOM 트리 스캔', status: 'pending', time: '—' },
-  { label: '페이지 구조 분석', status: 'pending', time: '—' },
-  { label: '상호작용 요소 식별', status: 'pending', time: '—' },
-  { label: '시나리오 합성', status: 'pending', time: '—' },
+  { label: '분석 서버 실행 중', status: 'pending', time: '—' },
+  { label: '사이트 분석 중', status: 'pending', time: '—' },
+  { label: 'AI 서버 실행 중', status: 'pending', time: '—' },
+  { label: 'AI 모델 로드 중', status: 'pending', time: '—' },
+  { label: '시나리오 생성 중', status: 'pending', time: '—' },
   { label: '검증 및 준비', status: 'pending', time: '—' },
 ]
 
@@ -453,7 +453,6 @@ export default function AnalysisPage() {
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   const [percent, setPercent] = useState(0)
-  const [maxDepth, setMaxDepth] = useState(0)
   const [nodeCount, setNodeCount] = useState(0)
   const [steps, setSteps] = useState<InitialStep[]>(INITIAL_STEPS)
   const [logs, setLogs] = useState<LogLine[]>(INITIAL_LOGS)
@@ -463,11 +462,13 @@ export default function AnalysisPage() {
   const [graphNodes, setGraphNodes] = useState<AnalysisGraphNode[]>([])
   const logScrollRef = useRef<HTMLDivElement | null>(null)
   const graphLoadedRef = useRef(false)
+  const pageAnalysisDoneRef = useRef(false)
 
   // ============ WebSocket subscription driven by reportId ============
   useEffect(() => {
     if (!reportId) return
     graphLoadedRef.current = false
+    pageAnalysisDoneRef.current = false
     setGraphNodes([])
     const padNum = (n: number) => String(n).padStart(2, '0')
     const startedAt = Date.now()
@@ -546,6 +547,7 @@ export default function AnalysisPage() {
         case 'PAGE_ANALYSIS_DONE':
           setStage(3)
           setPercent(50)
+          pageAnalysisDoneRef.current = true
           if (
             !applyGraph(
               buildAnalysisGraphFromEventData(event.data, state.url),
@@ -603,8 +605,8 @@ export default function AnalysisPage() {
       },
     })
 
-    void loadAnalysisGraph('initial')
     const pollId = window.setInterval(() => {
+      if (!pageAnalysisDoneRef.current) return
       if (!graphLoadedRef.current) void loadAnalysisGraph('poll')
     }, 5000)
 
@@ -815,13 +817,7 @@ export default function AnalysisPage() {
       }
 
       // HUD updates (graph metrics only — progress / steps / logs come from WS)
-      let m = 0
-      nodes.forEach((nn) => {
-        const d = getDepth(nn)
-        if (d > m) m = d
-      })
       setNodeCount(nodes.length)
-      setMaxDepth(Math.min(4, m))
 
       return node
     }
@@ -1143,9 +1139,6 @@ export default function AnalysisPage() {
               <div>
                 페이지 · <span style={{ color: '#fff' }}>{nodeCount}</span>
               </div>
-              <div>
-                깊이 · <span style={{ color: '#fff' }}>{maxDepth}</span> / 4
-              </div>
             </div>
 
             <div className="stage-coords">
@@ -1204,11 +1197,14 @@ export default function AnalysisPage() {
               fullWidth
               disabled={!scenarioReady}
               className={['btn', 'primary', scenarioReady ? 'ready' : ''].join(' ')}
-              onClick={() =>
+              onClick={() => {
+                if (typeof window !== 'undefined') {
+                  localStorage.removeItem(REPORT_ID_KEY)
+                }
                 navigate('/qa/scenario', {
                   state: { reportId, url: state.url },
                 })
-              }
+              }}
             >
               시나리오 보기 →
             </Button>

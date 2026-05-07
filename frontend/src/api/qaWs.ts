@@ -82,6 +82,26 @@ function buildSubscribeHeaders(id: string): Record<string, string> {
   }
 }
 
+function logIncoming(topic: string, reportId: string, msg: IMessage) {
+  const tag = `[QA-WS:${topic}]`
+  // eslint-disable-next-line no-console
+  console.groupCollapsed(`${tag} report=${reportId}`)
+  // eslint-disable-next-line no-console
+  console.log('headers', msg.headers)
+  // eslint-disable-next-line no-console
+  console.log('raw body', msg.body)
+  try {
+    const parsed = JSON.parse(msg.body)
+    // eslint-disable-next-line no-console
+    console.log('parsed', parsed)
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.warn('JSON parse failed', e)
+  }
+  // eslint-disable-next-line no-console
+  console.groupEnd()
+}
+
 export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Client {
   const client = new Client({
     webSocketFactory: () => new SockJS('/ws') as unknown as WebSocket,
@@ -93,11 +113,14 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
       client.connectHeaders = buildAuthHeaders()
     },
     onConnect: () => {
+      // eslint-disable-next-line no-console
+      console.log(`[QA-WS] connected · report=${reportId}`)
       if (handlers.onPageDiscover) {
         const destination = `/topic/qa/report/${reportId}/page-discover`
         client.subscribe(
           destination,
           (msg: IMessage) => {
+            logIncoming('page-discover', reportId, msg)
             try {
               const event = JSON.parse(msg.body) as QaWsEvent
               handlers.onPageDiscover?.(event)
@@ -114,6 +137,7 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
         client.subscribe(
           destination,
           (msg: IMessage) => {
+            logIncoming('scenario-generate', reportId, msg)
             try {
               const event = JSON.parse(msg.body) as QaWsEvent
               handlers.onScenarioGenerate?.(event)
@@ -130,6 +154,7 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
         client.subscribe(
           destination,
           (msg: IMessage) => {
+            logIncoming('execute', reportId, msg)
             try {
               const event = JSON.parse(msg.body) as QaWsEvent
               handlers.onExecute?.(event)
@@ -144,10 +169,18 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
       handlers.onConnect?.()
     },
     onStompError: (frame) => {
+      // eslint-disable-next-line no-console
+      console.error('[QA-WS] STOMP error', frame.headers, frame.body)
       handlers.onError?.(frame)
     },
     onWebSocketError: (e) => {
+      // eslint-disable-next-line no-console
+      console.error('[QA-WS] WebSocket error', e)
       handlers.onError?.(e)
+    },
+    onWebSocketClose: (e) => {
+      // eslint-disable-next-line no-console
+      console.warn('[QA-WS] WebSocket closed', { code: e?.code, reason: e?.reason })
     },
   })
 

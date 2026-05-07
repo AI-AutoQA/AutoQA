@@ -317,26 +317,47 @@ export async function runPreAuthBootstrap({
 
     // ── Step 4: Resolve actual login page ────────────────────────────────────
     // If the landing page has no login form (e.g. portal homepage detected by
-    // keyword signal), try to navigate to a login link before attempting login.
+    // keyword signal), navigate to the login page before attempting login.
+    //
+    // Priority:
+    //   1. credentials.loginUrl  — explicitly provided by the user (highest priority)
+    //   2. authHints.loginUrlPattern — hint-based nav-link search on the current page
+    //
     // This handles sites like Naver where the login form lives on a sub-host
-    // (nid.naver.com) reachable via a nav link.
+    // (nid.naver.com) reachable via a nav link, as well as sites where the
+    // user already knows the exact login URL.
     const hasLoginForm = await _hasLoginForm(page);
     if (!hasLoginForm) {
-      console.log('[authBootstrap] no login form on landing page — searching for login link …');
-      const loginLink = await _findLoginNavLink(page, authHints?.loginUrlPattern ?? null);
-      if (loginLink) {
-        console.log(`[authBootstrap] navigating to login link: ${loginLink}`);
+      const directLoginUrl = credentials?.loginUrl ?? null;
+      if (directLoginUrl) {
+        // User explicitly provided a login URL — navigate there directly.
+        console.log(`[authBootstrap] navigating to credentials.loginUrl: ${directLoginUrl}`);
         try {
-          await page.goto(loginLink, { waitUntil: 'load', timeout: 15_000 });
+          await page.goto(directLoginUrl, { waitUntil: 'load', timeout: 15_000 });
           await _stabilize(page, 5_000);
           const newUrl = page.url();
           console.log(`[authBootstrap] login page loaded: ${newUrl}`);
           result.preAuthLoginUrl = newUrl;
         } catch (navErr) {
-          console.log(`[authBootstrap] login link navigation failed: ${navErr.message}`);
+          console.log(`[authBootstrap] credentials.loginUrl navigation failed: ${navErr.message}`);
         }
       } else {
-        console.log('[authBootstrap] no login link found — login attempt may fail');
+        console.log('[authBootstrap] no login form on landing page — searching for login link …');
+        const loginLink = await _findLoginNavLink(page, authHints?.loginUrlPattern ?? null);
+        if (loginLink) {
+          console.log(`[authBootstrap] navigating to login link: ${loginLink}`);
+          try {
+            await page.goto(loginLink, { waitUntil: 'load', timeout: 15_000 });
+            await _stabilize(page, 5_000);
+            const newUrl = page.url();
+            console.log(`[authBootstrap] login page loaded: ${newUrl}`);
+            result.preAuthLoginUrl = newUrl;
+          } catch (navErr) {
+            console.log(`[authBootstrap] login link navigation failed: ${navErr.message}`);
+          }
+        } else {
+          console.log('[authBootstrap] no login link found — login attempt may fail');
+        }
       }
     }
 

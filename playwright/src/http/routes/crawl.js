@@ -11,9 +11,10 @@
  * - originalUrl is validated for protocol (http/https only) to prevent SSRF.
  * - Credentials are validated for type but never echoed back in any response,
  *   log line, or output artifact (only host name and outcome are recorded).
- * - crawlOptions are bounded to prevent resource exhaustion (maxPages ≤ 200,
- *   maxDepth ≤ 20, maxParallelPages ≤ 8, maxParallelPreflightChecks ≤ 16,
- *   requestDelayMs ≤ 60000).
+ * - crawlOptions are bounded to prevent resource exhaustion (maxPages ≤ CRAWL_MAX_PAGES_LIMIT,
+ *   maxDepth ≤ 20, maxParallelPages ≤ CRAWL_MAX_PARALLEL_PAGES_LIMIT,
+ *   maxParallelPreflightChecks ≤ CRAWL_MAX_PREFLIGHT_LIMIT, requestDelayMs ≤ 60000).
+ *   Limits are configured via env vars (defaults: 200 / 8 / 16).
  * - robots.txt is respected by default and can be disabled only by explicit
  *   crawlOptions.respectRobotsTxt=false for owned/internal targets.
  *
@@ -31,10 +32,10 @@
  *     "postLoginSuccessUrlPattern": "/dashboard"
  *   },
  *   "crawlOptions": {                               // optional
- *     "maxPages":            20,   // default 20, max 200
+ *     "maxPages":            20,   // default 20, max CRAWL_MAX_PAGES_LIMIT (env, default 200)
  *     "maxDepth":            5,    // default 5,  max 20
- *     "maxParallelPages":    3,    // default 3,  max 8
- *     "maxParallelPreflightChecks": 8, // default 8, max 16
+ *     "maxParallelPages":    3,    // default 3,  max CRAWL_MAX_PARALLEL_PAGES_LIMIT (env, default 8)
+ *     "maxParallelPreflightChecks": 8, // default 8, max CRAWL_MAX_PREFLIGHT_LIMIT (env, default 16)
  *     "requestDelayMs":      750,  // default 750, max 60000; set 0 to disable stagger
  *     "blockResources":      false,// default false; true blocks images/fonts/media
  *     "respectRobotsTxt":    true  // default true; false disables robots.txt gating
@@ -55,6 +56,13 @@ import { Router } from 'express';
 import { runCrawl }      from '../../core/qa-analysis/crawl/crawlRunner.js';
 import { generateJobId } from '../../core/qa-analysis/utils.js';
 import { buildLocalArtifactIndex } from './artifacts.js';
+
+// ── Server-configurable validation limits ──────────────────────────────────
+// Conservative defaults; override via env vars for high-spec deployments
+// (e.g. ECS Fargate 4 vCPU / 16 GB).
+const _LIMIT_MAX_PAGES   = parseInt(process.env.CRAWL_MAX_PAGES_LIMIT             || '200', 10);
+const _LIMIT_PARALLEL_PG = parseInt(process.env.CRAWL_MAX_PARALLEL_PAGES_LIMIT    || '8',   10);
+const _LIMIT_PREFLIGHT   = parseInt(process.env.CRAWL_MAX_PREFLIGHT_LIMIT         || '16',  10);
 
 const router = Router();
 
@@ -171,8 +179,8 @@ router.post('/crawl', async (req, res) => {
     } = crawlOptions;
 
     if (maxPages !== undefined) {
-      if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 200) {
-        return res.status(400).json({ error: '"crawlOptions.maxPages" must be an integer between 1 and 200' });
+      if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > _LIMIT_MAX_PAGES) {
+        return res.status(400).json({ error: `"crawlOptions.maxPages" must be an integer between 1 and ${_LIMIT_MAX_PAGES}` });
       }
       safeCrawlOptions.maxPages = maxPages;
     }
@@ -185,15 +193,15 @@ router.post('/crawl', async (req, res) => {
     }
 
     if (maxParallelPages !== undefined) {
-      if (!Number.isInteger(maxParallelPages) || maxParallelPages < 1 || maxParallelPages > 8) {
-        return res.status(400).json({ error: '"crawlOptions.maxParallelPages" must be an integer between 1 and 8' });
+      if (!Number.isInteger(maxParallelPages) || maxParallelPages < 1 || maxParallelPages > _LIMIT_PARALLEL_PG) {
+        return res.status(400).json({ error: `"crawlOptions.maxParallelPages" must be an integer between 1 and ${_LIMIT_PARALLEL_PG}` });
       }
       safeCrawlOptions.maxParallelPages = maxParallelPages;
     }
 
     if (maxParallelPreflightChecks !== undefined) {
-      if (!Number.isInteger(maxParallelPreflightChecks) || maxParallelPreflightChecks < 1 || maxParallelPreflightChecks > 16) {
-        return res.status(400).json({ error: '"crawlOptions.maxParallelPreflightChecks" must be an integer between 1 and 16' });
+      if (!Number.isInteger(maxParallelPreflightChecks) || maxParallelPreflightChecks < 1 || maxParallelPreflightChecks > _LIMIT_PREFLIGHT) {
+        return res.status(400).json({ error: `"crawlOptions.maxParallelPreflightChecks" must be an integer between 1 and ${_LIMIT_PREFLIGHT}` });
       }
       safeCrawlOptions.maxParallelPreflightChecks = maxParallelPreflightChecks;
     }

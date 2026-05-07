@@ -547,6 +547,57 @@
     .qr-badge.partial { background: #451a03; color: #fbbf24; }
     .qr-badge.failed  { background: #450a0a; color: #f87171; }
     .qr-badge.unknown { background: #1e293b; color: #475569; }
+
+    /* ── File input ─────────────────────────────────────────────────────────── */
+    .file-input-row {
+      display: flex; align-items: center; gap: 10px; margin-bottom: 4px;
+    }
+    .file-input-row input[type=file] { display: none; }
+    .file-input-btn {
+      padding: 8px 16px; border-radius: 8px;
+      background: #1e2230; border: 1px solid #2d3348;
+      color: #94a3b8; font-size: 0.82rem; font-weight: 500;
+      cursor: pointer; transition: border-color 0.15s, color 0.15s;
+      white-space: nowrap; flex-shrink: 0;
+    }
+    .file-input-btn:hover { border-color: #6366f1; color: #e2e8f0; }
+    .file-name-display {
+      font-size: 0.78rem; color: #475569;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
+    }
+    .file-status-ok  { font-size: 0.75rem; color: #4ade80; margin-top: 4px; }
+    .file-status-err { font-size: 0.75rem; color: #f87171; margin-top: 4px; }
+
+    /* ── Drop zone ─────────────────────────────────────────────────────────── */
+    .drop-zone {
+      display: flex; align-items: center; gap: 12px;
+      padding: 14px 16px; margin-bottom: 4px;
+      background: #0f1117; border: 1px dashed #2d3348;
+      border-radius: 8px; cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .drop-zone:hover { border-color: #6366f1; background: #13172a; }
+    .drop-zone.drag-over {
+      border-color: #6366f1; background: #1a1f3a;
+      box-shadow: 0 0 0 2px #6366f133;
+    }
+    .drop-zone-icon { font-size: 1.3rem; flex-shrink: 0; opacity: 0.6; }
+    .drop-zone-body { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+    .drop-zone-label { font-size: 0.8rem; color: #94a3b8; }
+    .drop-zone-label strong { color: #6366f1; }
+    .drop-zone-filename {
+      font-size: 0.75rem; color: #475569;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .drop-zone-filename.has-file { color: #e2e8f0; }
+    .drop-zone-btn {
+      flex-shrink: 0; padding: 6px 14px;
+      border-radius: 6px; background: #1e2230;
+      border: 1px solid #2d3348; color: #94a3b8;
+      font-size: 0.78rem; font-weight: 500; cursor: pointer;
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .drop-zone-btn:hover { border-color: #6366f1; color: #e2e8f0; }
   </style>
 </head>
 <body>
@@ -660,8 +711,8 @@
     <div class="detail-body">
       <div class="field-row">
         <div class="field">
-          <label for="c-maxpages">maxPages <span style="color:#334155;font-weight:400">(1–200, 기본 20)</span></label>
-          <input id="c-maxpages" type="number" placeholder="20" min="1" max="200" />
+          <label for="c-maxpages">maxPages <span style="color:#334155;font-weight:400">(1–500, 기본 30)</span></label>
+          <input id="c-maxpages" type="number" placeholder="30" min="1" max="500" />
         </div>
         <div class="field">
           <label for="c-maxdepth">maxDepth <span style="color:#334155;font-weight:400">(0–20, 기본 5)</span></label>
@@ -670,12 +721,12 @@
       </div>
       <div class="field-row">
         <div class="field">
-          <label for="c-maxppages">maxParallelPages <span style="color:#334155;font-weight:400">(1–8, 기본 3)</span></label>
-          <input id="c-maxppages" type="number" placeholder="3" min="1" max="8" />
+          <label for="c-maxppages">maxParallelPages <span style="color:#334155;font-weight:400">(1–16, 기본 5)</span></label>
+          <input id="c-maxppages" type="number" placeholder="5" min="1" max="16" />
         </div>
         <div class="field">
-          <label for="c-maxpreflight">maxParallelPreflightChecks <span style="color:#334155;font-weight:400">(1–16, 기본 8)</span></label>
-          <input id="c-maxpreflight" type="number" placeholder="8" min="1" max="16" />
+          <label for="c-maxpreflight">maxParallelPreflightChecks <span style="color:#334155;font-weight:400">(1–32, 기본 16)</span></label>
+          <input id="c-maxpreflight" type="number" placeholder="16" min="1" max="32" />
         </div>
       </div>
       <div class="field-row">
@@ -686,7 +737,7 @@
       </div>
       <div class="crawl-checks">
         <label for="c-respect-robots">
-          <input id="c-respect-robots" type="checkbox" checked />
+          <input id="c-respect-robots" type="checkbox" />
           robots.txt 준수
         </label>
         <label for="c-block-resources">
@@ -763,18 +814,31 @@
 <!-- QA Execution panel -->
 <div id="panel-qa" class="tab-panel" style="display:none">
 <div class="card">
-  <label for="qa-suite-json">QA Suite JSON</label>
-  <textarea id="qa-suite-json" rows="10" placeholder='{
-  "suiteId": "my-suite",
-  "baseURL": "https://example.com",
-  "analysisJobId": "2026-04-21T04-47-52-64fa4efa",
-  "scenarios": [ ... ]
-}'></textarea>
-  <p class="hint">qa-suite-example.json 파일 내용을 붙여넣으세요.</p>
+  <label>QA Suite JSON 파일</label>
+  <input type="file" id="qa-suite-file" accept=".json" style="display:none" />
+  <div class="drop-zone" id="qa-suite-dropzone">
+    <span class="drop-zone-icon">&#128196;</span>
+    <div class="drop-zone-body">
+      <span class="drop-zone-label"><strong>클릭하거나 파일을 여기에 드래그</strong>하세요</span>
+      <span class="drop-zone-filename" id="qa-suite-filename">선택된 파일 없음 &mdash; qa-suite.json</span>
+    </div>
+    <span class="drop-zone-btn">파일 선택</span>
+  </div>
+  <div id="qa-suite-file-status"></div>
+  <p class="hint" style="margin-top:6px">qa-suite.json 파일을 선택하거나 드래그&amp;드롭하세요.</p>
 
-  <label for="qa-analysis-json" style="margin-top:8px">Analysis Report JSON (optional)</label>
-  <textarea id="qa-analysis-json" rows="6" placeholder='Paste the final-report.json here to provide element analysis data.'></textarea>
-  <p class="hint">분석에서 사용한 `final-report.json`을 붙여넣으면 로케이터 정확도가 향상됩니다 (선택).</p>
+  <label style="margin-top:8px">Analysis Report JSON 파일 <span style="color:#334155;font-weight:400;text-transform:none">(선택)</span></label>
+  <input type="file" id="qa-analysis-file" accept=".json" style="display:none" />
+  <div class="drop-zone" id="qa-analysis-dropzone">
+    <span class="drop-zone-icon">&#128196;</span>
+    <div class="drop-zone-body">
+      <span class="drop-zone-label"><strong>클릭하거나 파일을 여기에 드래그</strong>하세요</span>
+      <span class="drop-zone-filename" id="qa-analysis-filename">선택된 파일 없음 &mdash; final-report.json (선택)</span>
+    </div>
+    <span class="drop-zone-btn">파일 선택</span>
+  </div>
+  <div id="qa-analysis-file-status"></div>
+  <p class="hint" style="margin-top:6px">분석에서 사용한 final-report.json을 선택하면 로케이터 정확도가 향상됩니다 (선택).</p>
 
   <label for="qa-scenario-ids" style="margin-top:4px">scenarioIds <span style="color:#334155;font-weight:400;text-transform:none">(선택 · 쉼표로 구분, 생략 시 전체 실행)</span></label>
   <input id="qa-scenario-ids" type="text" placeholder="SEARCH-001, NAV-002" />
@@ -797,8 +861,8 @@
     <label><input id="qa-headless" type="checkbox" checked /> 헤드리스 모드</label>
     <label><input id="qa-stop-on-fail" type="checkbox" /> 첫 실패 시 중단</label>
     <label style="gap:6px">
-      병렬 시나리오 수
-      <input id="qa-parallel" type="number" min="1" max="8" value="1"
+      병렬 시나리오 수 <span style="font-size:0.72rem;color:#475569;font-weight:400">(1–16)</span>
+      <input id="qa-parallel" type="number" min="1" max="16" value="2"
              style="width:54px;padding:3px 6px;font-size:0.78rem" />
     </label>
   </div>
@@ -1120,16 +1184,96 @@
   document.getElementById('qa-btn-run').addEventListener('click', qaRun);
   document.getElementById('qa-btn-clear').addEventListener('click', qaClear);
 
+  // ── QA file state ──────────────────────────────────────────────────────────
+  let _qaSuiteData    = null;  // parsed JSON from qa-suite-file
+  let _qaAnalysisData = null;  // parsed JSON from qa-analysis-file
+
+  function readJsonFile(fileInput, filenameEl, statusEl, onParsed) {
+    const file = fileInput.files[0];
+    if (!file) {
+      filenameEl.textContent = '선택된 파일 없음';
+      statusEl.innerHTML = '';
+      onParsed(null);
+      return;
+    }
+    filenameEl.textContent = file.name;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const parsed = JSON.parse(e.target.result);
+        statusEl.innerHTML = '<div class="file-status-ok">✔ JSON 파싱 성공</div>';
+        onParsed(parsed);
+      } catch (err) {
+        statusEl.innerHTML = `<div class="file-status-err">✘ JSON 파싱 오류: ${esc(err.message)}</div>`;
+        onParsed(null);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  // ── Drop zone setup ──────────────────────────────────────────────────────
+  function readJsonFileDirect(file, filenameEl, statusEl, onParsed) {
+    filenameEl.textContent = file.name;
+    filenameEl.classList.add('has-file');
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const parsed = JSON.parse(e.target.result);
+        statusEl.innerHTML = '<div class="file-status-ok">✔ JSON 파싱 성공</div>';
+        onParsed(parsed);
+      } catch (err) {
+        statusEl.innerHTML = `<div class="file-status-err">✘ JSON 파싱 오류: ${esc(err.message)}</div>`;
+        onParsed(null);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function setupDropZone(zoneId, fileInputId, filenameId, statusId, onParsed) {
+    const zone       = document.getElementById(zoneId);
+    const fileInput  = document.getElementById(fileInputId);
+    const filenameEl = document.getElementById(filenameId);
+    const statusEl   = document.getElementById(statusId);
+
+    // 클릭 → 파일 선택 대화상자
+    zone.addEventListener('click', () => fileInput.click());
+
+    // file input change (파일 선택 대화상자로 고른 경우)
+    fileInput.addEventListener('change', function() {
+      if (!this.files[0]) return;
+      readJsonFileDirect(this.files[0], filenameEl, statusEl, onParsed);
+    });
+
+    // 드래그 진입/이탈/드롭
+    zone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      zone.classList.add('drag-over');
+    });
+    zone.addEventListener('dragleave', (e) => {
+      if (!zone.contains(e.relatedTarget)) zone.classList.remove('drag-over');
+    });
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      zone.classList.remove('drag-over');
+      const file = e.dataTransfer.files[0];
+      if (!file) return;
+      if (!file.name.endsWith('.json')) {
+        statusEl.innerHTML = '<div class="file-status-err">✘ .json 파일만 지원됩니다.</div>';
+        return;
+      }
+      readJsonFileDirect(file, filenameEl, statusEl, onParsed);
+    });
+  }
+
+  setupDropZone('qa-suite-dropzone',    'qa-suite-file',    'qa-suite-filename',    'qa-suite-file-status',    (p) => { _qaSuiteData    = p; });
+  setupDropZone('qa-analysis-dropzone', 'qa-analysis-file', 'qa-analysis-filename', 'qa-analysis-file-status', (p) => { _qaAnalysisData = p; });
+
   function parseQaSuite() {
-    const raw = document.getElementById('qa-suite-json').value.trim();
-    if (!raw) return null;
-    try { return JSON.parse(raw); } catch { return null; }
+    return _qaSuiteData;
   }
 
   function parseAnalysisReport() {
-    const raw = document.getElementById('qa-analysis-json').value.trim();
-    if (!raw) return null;
-    try { return JSON.parse(raw); } catch { return null; }
+    return _qaAnalysisData;
   }
 
   /**
@@ -1137,10 +1281,8 @@
    * Returns { valid, error } — error is null when valid.
    */
   function validateAnalysisReportJson() {
-    const raw = document.getElementById('qa-analysis-json').value.trim();
-    if (!raw) return { valid: true, error: null }; // optional field
-    let parsed;
-    try { parsed = JSON.parse(raw); } catch (e) { return { valid: false, error: `Analysis Report JSON 파싱 오류: ${e.message}` }; }
+    if (!_qaAnalysisData) return { valid: true, error: null }; // optional field
+    const parsed = _qaAnalysisData;
     if (typeof parsed !== 'object' || Array.isArray(parsed)) return { valid: false, error: 'Analysis Report는 JSON 객체여야 합니다.' };
     if (!Array.isArray(parsed.elements)) return { valid: false, error: 'Analysis Report에 "elements" 배열이 없습니다. final-report.json인지 확인하세요.' };
     return { valid: true, error: null, elementCount: parsed.elements.length };
@@ -1152,7 +1294,7 @@
     if (!suite) {
       vr.style.display = 'block';
       vr.className = 'validate-fail';
-      vr.textContent = 'Suite JSON 파싱 오류: 올바른 JSON을 입력하세요.';
+      vr.textContent = 'QA Suite 파일을 선택하세요.';
       return;
     }
 
@@ -1210,7 +1352,7 @@
     const vr = document.getElementById('qa-validate-result');
     if (!suite) {
       vr.style.display = 'block'; vr.className = 'validate-fail';
-      vr.textContent = 'Suite JSON 파싱 오류: 올바른 JSON을 입력하세요.';
+      vr.textContent = 'QA Suite 파일을 선택하세요.';
       return;
     }
     // Validate analysisReport JSON before sending (prevents 400/500 on malformed body)
@@ -1540,8 +1682,16 @@
   });
 
   function qaClear() {
-    document.getElementById('qa-suite-json').value = '';
-    document.getElementById('qa-analysis-json').value = '';
+    document.getElementById('qa-suite-file').value = '';
+    document.getElementById('qa-suite-filename').textContent = '선택된 파일 없음 — qa-suite.json';
+    document.getElementById('qa-suite-filename').classList.remove('has-file');
+    document.getElementById('qa-suite-file-status').innerHTML = '';
+    document.getElementById('qa-analysis-file').value = '';
+    document.getElementById('qa-analysis-filename').textContent = '선택된 파일 없음 — final-report.json (선택)';
+    document.getElementById('qa-analysis-filename').classList.remove('has-file');
+    document.getElementById('qa-analysis-file-status').innerHTML = '';
+    _qaSuiteData = null;
+    _qaAnalysisData = null;
     document.getElementById('qa-scenario-ids').value = '';
     document.getElementById('qa-cred-user').value = '';
     document.getElementById('qa-cred-pass').value = '';
@@ -1556,7 +1706,7 @@
     document.getElementById('qa-btn-validate').disabled = false;
     setQaState('idle', '대기 중');
     document.getElementById('qa-elapsed').style.display = 'none';
-    document.getElementById('qa-suite-json').focus();
+    document.getElementById('qa-suite-file').focus();
   }
 
   // ── Crawl form ──────────────────────────────────────────────────────────────────
@@ -1673,7 +1823,7 @@
     document.getElementById('c-maxppages').value    = '';
     document.getElementById('c-maxpreflight').value = '';
     document.getElementById('c-requestdelay').value = '';
-    document.getElementById('c-respect-robots').checked = true;
+    document.getElementById('c-respect-robots').checked = false;
     document.getElementById('c-block-resources').checked = false;
     cResultArea.style.display = 'none';
     setCrawlState('idle', '대기 중');

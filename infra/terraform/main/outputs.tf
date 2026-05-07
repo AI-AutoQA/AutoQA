@@ -5,23 +5,18 @@ output "vpc_id" {
 }
 
 output "public_subnet_ids" {
-  description = "Public 서브넷 IDs (2개, NAT GW 위치)"
+  description = "Public 서브넷 IDs (2개, ECS Worker 위치)"
   value       = aws_subnet.public[*].id
 }
 
 output "private_subnet_ids" {
-  description = "Private 서브넷 IDs (2개, ECS Worker 위치)"
+  description = "Private 서브넷 IDs (2개, 예비 격리 서브넷)"
   value       = aws_subnet.private[*].id
 }
 
 output "db_subnet_ids" {
-  description = "DB 서브넷 IDs (2개, RDS/Redis 위치)"
+  description = "DB 서브넷 IDs (2개, RDS 위치)"
   value       = aws_subnet.db[*].id
-}
-
-output "nat_eip" {
-  description = "NAT Gateway EIP (EC2 UFW Redis 허용 시 이 IP만 화이트리스트에 추가)"
-  value       = aws_eip.nat.public_ip
 }
 
 # ── 데이터베이스 ───────────────────────────────────────────────────────────────────

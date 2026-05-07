@@ -7,6 +7,6 @@
 #
 # 구성:
 #   - EC2 Docker Redis: Backend는 localhost:6379 접속
-#   - ECS Worker: NAT Gateway EIP → EC2 공인 IP:6379 접속
-#   - EC2 UFW: NAT Gateway EIP에서만 6379 허용
+#   - ECS Worker: public subnet/public IP → EC2 공인 IP:6379 접속
+#   - EC2 UFW: 6379/tcp 허용 + Redis requirepass/ACL로 인증 강제
 # ──────────────────────────────────────────────────────────────────────────

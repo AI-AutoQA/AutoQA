@@ -34,7 +34,8 @@ variable "vpc_cidr" {
 variable "ext_ec2_eip" {
   description = <<-EOT
     외부 EC2의 공인 IP (예: 1.2.3.4). EC2에서 `curl -s ifconfig.me` 로 확인.
-    RDS/Redis 보안그룹에서 이 IP에서만 접근을 허용합니다.
+    RDS 보안그룹에서 이 IP에서만 접근을 허용합니다.
+    Redis는 외부 EC2 Docker로 운영하며 UFW 6379 허용 + 비밀번호로 보호합니다.
   EOT
   type        = string
 }
@@ -59,7 +60,7 @@ variable "db_password" {
 }
 
 variable "redis_password" {
-  description = "EC2 Docker Redis 비밀번호 (ECS Worker 환경변수로 전달됩니다)"
+  description = "EC2 Docker Redis 비밀번호 (Backend/ECS Worker 환경변수로 전달됩니다. 강한 값 필수)"
   type        = string
   sensitive   = true
   default     = ""

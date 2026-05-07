@@ -10,8 +10,8 @@ import lombok.Getter;
 @AllArgsConstructor
 public class ScenarioAddResponse {
 
-    @Schema(description = "새로 추가된 시나리오의 인덱스", example = "2")
-    private int scenarioId;
+    @Schema(description = "새로 부여된 시나리오 ID (예: NAVER-USER-001)", example = "NAVER-USER-001")
+    private String scenarioId;
 
     @Schema(description = "시나리오 상태", example = "READY")
     private String status;

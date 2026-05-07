@@ -21,18 +21,18 @@ public final class QaPipelineDetailStage {
 
     public static String defaultMessage(String detailStage) {
         return switch (detailStage) {
-            case PAGE_ANALYSIS_REQUESTED  -> "분석 서버 호출 대기";
-            case ANALYSIS_SERVER_STARTING -> "분석 서버 실행 중";
-            case SITE_ANALYZING           -> "사이트 분석 중";
-            case ANALYSIS_RESULT_CHECKING -> "분석 결과 확인 중";
-            case AI_SERVER_REQUESTED      -> "AI 서버 호출 대기";
+            case PAGE_ANALYSIS_REQUESTED  -> "분석 서버 요청 대기";
+            case ANALYSIS_SERVER_STARTING -> "분석 서버 실행중";
+            case SITE_ANALYZING           -> "사이트 분석중";
+            case ANALYSIS_RESULT_CHECKING -> "분석 결과 확인중";
+            case AI_SERVER_REQUESTED      -> "AI 서버 요청 대기";
             case AI_SERVER_STARTING       -> "AI 서버 실행 중";
             case AI_SERVER_LOADING        -> "AI 입력 로딩 중";
-            case SCENARIO_GENERATING      -> "시나리오 생성 중";
+            case SCENARIO_GENERATING      -> "시나리오 생성중";
             case VALIDATING_AND_PREPARING -> "검증 및 준비";
-            case EXECUTE_REQUESTED        -> "실행 서버 호출 대기";
-            case EXECUTE_SERVER_STARTING  -> "실행 서버 실행 중";
-            case EXECUTING                -> "실행 중";
+            case EXECUTE_REQUESTED        -> "실행 서버 요청 대기";
+            case EXECUTE_SERVER_STARTING  -> "실행 서버 실행중";
+            case EXECUTING                -> "실행중";
             case FAILED                   -> "실패";
             default                       -> detailStage;
         };
@@ -66,7 +66,6 @@ public final class QaPipelineDetailStage {
                  VALIDATING_AND_PREPARING                        -> "scenario-generate";
             case EXECUTE_REQUESTED, EXECUTE_SERVER_STARTING,
                  EXECUTING                                       -> "execute";
-            // FAILED 는 호출자가 detailOrder 로 직전 단계의 suffix 를 결정한다.
             default                                              -> null;
         };
     }

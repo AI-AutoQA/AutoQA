@@ -39,6 +39,8 @@ import com.autoqa.backend.domain.qa.service.QaQueryService;
 import com.autoqa.backend.domain.qa.service.QaScenarioEditService;
 import com.autoqa.backend.domain.qa.service.QaScenarioPromptService;
 
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -69,6 +71,33 @@ public class QaController {
                     + "시나리오 생성 완료 후 사용자 검토를 위해 대기 (READY_TO_EXECUTE 상태).")
     @PostMapping("/start")
     public ResponseEntity<ApiResponse<PageDiscoverResponse>> startPipeline(
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(
+                            mediaType = "application/json",
+                            examples = {
+                                    @ExampleObject(
+                                            name = "main-page-only",
+                                            summary = "메인 URL만으로 QA 시작",
+                                            value = """
+                                                    {
+                                                      "page_url": "https://example.com",
+                                                      "user_prompt": "회원가입 → 로그인 → 마이페이지 흐름 위주로 만들어줘"
+                                                    }
+                                                    """),
+                                    @ExampleObject(
+                                            name = "with-credentials-no-login-url",
+                                            summary = "로그인 URL은 모르고 ID/PW만 있는 경우",
+                                            value = """
+                                                    {
+                                                      "page_url": "https://example.com",
+                                                      "credentials": {
+                                                        "username": "user@example.com",
+                                                        "password": "password123"
+                                                      },
+                                                      "user_prompt": "로그인 후 마이페이지 흐름 위주로 만들어줘"
+                                                    }
+                                                    """)
+                            }))
             @Valid @RequestBody PageDiscoverRequest request) {
         boolean hasUserPrompt = request.getUserPrompt() != null && !request.getUserPrompt().isBlank();
         log.info("POST /api/qa/start - pageUrl={}, hasCredentials={}, hasUserPrompt={}",

@@ -9,27 +9,26 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-/**
- * QA 대상 사이트 로그인 인증정보. /start 요청 본문에 옵션으로 포함된다.
- * Backend 가 Secrets Manager 에 저장 후 reference 만 파이프라인 전체에 전달한다.
- * 평문 값은 절대 SQS / 로그 / DB 에 들어가지 않는다.
- */
 @Getter
 @Setter
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
 @JsonInclude(JsonInclude.Include.NON_NULL)
+@Schema(description = "로그인이 필요한 사이트에 사용하는 선택 인증 정보")
 public class CredentialPayload {
 
     @NotBlank
-    @Schema(description = "로그인 ID / 이메일")
+    @Schema(description = "로그인 ID / 이메일", example = "user@example.com")
     private String username;
 
     @NotBlank
-    @Schema(description = "로그인 비밀번호")
+    @Schema(description = "로그인 비밀번호", example = "password123")
     private String password;
 
-    @Schema(description = "로그인 페이지 URL (생략 시 워커가 추론)")
+    @Schema(
+            description = "선택 힌트. 사용자가 알고 있는 경우에만 넣는 로그인 페이지 URL. 생략하면 워커가 page_url에서 로그인 진입점을 자동 탐지해야 함.",
+            example = "https://example.com/login",
+            requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private String loginUrl;
 }

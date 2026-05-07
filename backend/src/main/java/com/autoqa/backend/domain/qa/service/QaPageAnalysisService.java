@@ -17,6 +17,7 @@ import com.autoqa.backend.infrastructure.redis.QaPipelineDetailStage;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
 import com.autoqa.backend.infrastructure.redis.QaRedisPublisher;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
+import com.autoqa.backend.infrastructure.redis.QaUserPromptStore;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,8 +39,11 @@ public class QaPageAnalysisService {
     private final QaSqsPublisher sqsPublisher;
     private final QaRedisPublisher redisPublisher;
     private final CredentialVaultService credentialVaultService;
+    private final QaUserPromptStore userPromptStore;
 
-    public PageDiscoverResponse start(String pageUrl, Long userId, CredentialPayload credentials) {
+    public PageDiscoverResponse start(String pageUrl, Long userId,
+                                       CredentialPayload credentials,
+                                       String userPrompt) {
         String reportId = UUID.randomUUID().toString();
         LocalDateTime now = LocalDateTime.now();
 
@@ -47,6 +51,8 @@ public class QaPageAnalysisService {
         if (credentials != null) {
             credentialSecretRef = credentialVaultService.store(reportId, credentials);
         }
+
+        userPromptStore.save(reportId, userPrompt);
 
         QaPipelineState state = QaPipelineState.builder()
                 .reportId(reportId)
@@ -75,8 +81,9 @@ public class QaPageAnalysisService {
                 .traceId(reportId)
                 .build();
         sqsPublisher.publishPageAnalysis(msg);
-        log.info("PAGE_ANALYSIS published: reportId={}, pageUrl={}, hasCredentials={}",
-                reportId, pageUrl, credentialSecretRef != null);
+        log.info("PAGE_ANALYSIS published: reportId={}, pageUrl={}, hasCredentials={}, hasUserPrompt={}",
+                reportId, pageUrl, credentialSecretRef != null,
+                userPrompt != null && !userPrompt.isBlank());
 
         return PageDiscoverResponse.builder()
                 .reportId(reportId)

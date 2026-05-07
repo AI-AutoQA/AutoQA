@@ -6,6 +6,7 @@ import org.springframework.stereotype.Service;
 import com.autoqa.backend.domain.qa.dto.message.ExecuteResultMessage;
 import com.autoqa.backend.infrastructure.aws.CredentialVaultService;
 import com.autoqa.backend.infrastructure.aws.S3JsonClient;
+import com.autoqa.backend.infrastructure.redis.QaPipelineDetailStage;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -62,7 +63,12 @@ public class QaPipelineOrchestrator {
         state.setSummaryS3Url(summaryS3Url);
         state.setAnalysisS3Url(analysisS3Url);
         state.setStatus(STATUS_SCENARIO_GENERATING);
-        redisStateService.save(state);
+        boolean detailChanged = redisStateService.applyDetailStage(
+                state,
+                QaPipelineDetailStage.ANALYSIS_RESULT_CHECKING,
+                null,
+                "backend");
+        redisStateService.saveAndPublishDetailStage(state, detailChanged);
         log.info("Orchestrator: PAGE_ANALYSIS_DONE → SCENARIO_GENERATING, reportId={}", reportId);
 
         try {
@@ -84,7 +90,12 @@ public class QaPipelineOrchestrator {
 
         state.setSuiteS3Url(suiteS3Url);
         state.setStatus(STATUS_READY_TO_EXECUTE);
-        redisStateService.save(state);
+        boolean detailChanged = redisStateService.applyDetailStage(
+                state,
+                QaPipelineDetailStage.VALIDATING_AND_PREPARING,
+                null,
+                "backend");
+        redisStateService.saveAndPublishDetailStage(state, detailChanged);
         log.info("Orchestrator: SCENARIO_GENERATE_DONE → READY_TO_EXECUTE, reportId={}", reportId);
         // 자동 트리거 없음 — 사용자가 시나리오 검토 후 /api/qa/execute 명시적 호출
     }
@@ -106,8 +117,16 @@ public class QaPipelineOrchestrator {
         if (!success && msg.getErrorMessage() != null) {
             state.setFailureReason(msg.getErrorMessage());
         }
+        boolean detailChanged = false;
+        if (!success) {
+            detailChanged = redisStateService.applyDetailStage(
+                    state,
+                    QaPipelineDetailStage.FAILED,
+                    msg.getErrorMessage(),
+                    "backend");
+        }
         cleanupCredentialSecret(state);
-        redisStateService.save(state);
+        redisStateService.saveAndPublishDetailStage(state, detailChanged);
 
         log.info("QA execution saved to DB: reportId={}, status={}", reportId, state.getStatus());
     }

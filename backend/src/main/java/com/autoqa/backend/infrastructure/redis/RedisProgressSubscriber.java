@@ -1,11 +1,20 @@
 package com.autoqa.backend.infrastructure.redis;
 
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 import org.springframework.data.redis.connection.Message;
 import org.springframework.data.redis.connection.MessageListener;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 @Component
@@ -13,15 +22,67 @@ import org.springframework.stereotype.Component;
 public class RedisProgressSubscriber implements MessageListener {
 
     private final SimpMessagingTemplate messagingTemplate;
+    private final QaRedisStateService redisStateService;
+    private final ObjectMapper objectMapper;
 
     @Override
     public void onMessage(Message message, byte[] pattern) {
-        String channel = new String(message.getChannel());
-        String body = new String(message.getBody());
-        // channel 형태: autoqa:progress:{jobId}
+        String channel = new String(message.getChannel(), StandardCharsets.UTF_8);
+        String body = new String(message.getBody(), StandardCharsets.UTF_8);
+        // jobId == reportId (QaPageAnalysisService/QaAnalyzeService/QaExecuteService 모두 .jobId(reportId) 로 발행)
         String jobId = channel.replace(RedisConfig.PROGRESS_CHANNEL_PREFIX, "");
+
         log.debug("Redis Pub/Sub relay - job={}", jobId);
-        // STOMP 구독 경로: /topic/jobs/{jobId}/logs
+        updateDetailStageFromPlaywrightEvent(jobId, body);
         messagingTemplate.convertAndSend("/topic/jobs/" + jobId + "/logs", body);
+
+        publishLogLine(jobId, body);
+    }
+
+    private void updateDetailStageFromPlaywrightEvent(String jobId, String body) {
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            String eventType = text(root, "eventType");
+            String stage = text(root, "stage");
+            String detailStage = QaPipelineDetailStage.fromPlaywrightEvent(eventType, stage);
+            if (detailStage == null) {
+                return;
+            }
+            redisStateService.updateDetailStage(
+                    jobId,
+                    detailStage,
+                    QaPipelineDetailStage.defaultMessage(detailStage),
+                    "playwright");
+        } catch (Exception e) {
+            log.debug("Skip Playwright detail stage mapping: jobId={}, reason={}", jobId, e.getMessage());
+        }
+    }
+
+    private void publishLogLine(String reportId, String body) {
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("ts", LocalDateTime.now().toString());
+        entry.put("source", "playwright");
+        try {
+            JsonNode root = objectMapper.readTree(body);
+            String eventType = text(root, "eventType");
+            String message = text(root, "message");
+            String stage = text(root, "stage");
+            String kind = text(root, "kind");
+            if (eventType != null) entry.put("eventType", eventType);
+            if (message != null)   entry.put("message", message);
+            if (stage != null)     entry.put("stage", stage);
+            if (kind != null)      entry.put("kind", kind);
+        } catch (Exception ignore) {
+            // 비-JSON body 는 raw 만 전달
+        }
+        entry.put("raw", body);
+
+        messagingTemplate.convertAndSend("/topic/qa/report/" + reportId + "/logs", (Object) entry);
+    }
+
+    private String text(JsonNode root, String field) {
+        if (root == null) return null;
+        JsonNode node = root.get(field);
+        return node == null || node.isNull() ? null : node.asText();
     }
 }

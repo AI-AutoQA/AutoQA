@@ -50,8 +50,17 @@ public class QaPipelineState {
     // 파이프라인 진행 단계
     private String status;
 
+    // User-facing fine-grained stage. Does not replace status.
+    private String detailStage;
+    private String detailMessage;
+    private String detailSource;
+    private Integer detailOrder;
+
     private String failureReason;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime createdAt;
+
+    @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
+    private LocalDateTime detailUpdatedAt;
 }

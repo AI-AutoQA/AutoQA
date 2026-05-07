@@ -47,11 +47,8 @@ sudo ufw allow 443/tcp comment 'HTTPS'
 sudo ufw allow 8443/tcp comment 'Jenkins via Nginx (SSL)'
 sudo ufw allow 8081/tcp comment 'Redis Commander via Nginx (SSL)'
 sudo ufw allow 8082/tcp comment 'Container Logs via Nginx (SSL)'
-# Redis: NAT Gateway EIP에서만 허용 (terraform output nat_eip 값으로 교체)
-# terraform apply 후 아래 IP를 실제 NAT EIP로 변경:
-#   sudo ufw delete allow 6379/tcp
-#   sudo ufw allow from <NAT_EIP> to any port 6379 comment 'ECS Worker via NAT GW'
-sudo ufw allow 6379/tcp comment 'Redis - restrict to NAT EIP after terraform apply'
+# Redis: ECS workers run with dynamic public IPs, so keep 6379 open and require a strong Redis password.
+sudo ufw allow 6379/tcp comment 'Redis public access - require strong password'
 sudo ufw --force enable
 sudo ufw status numbered
 

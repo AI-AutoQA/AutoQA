@@ -14,6 +14,8 @@ import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueReques
 import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueResponse;
 import software.amazon.awssdk.services.secretsmanager.model.ResourceNotFoundException;
 
+import java.net.URI;
+
 /**
  * QA 대상 사이트 인증정보를 AWS Secrets Manager 에 보관/조회/삭제.
  * 시크릿 이름 규약: {autoqa.credentials.secret-prefix}{reportId}
@@ -36,10 +38,11 @@ public class CredentialVaultService {
      * 호출자는 reportId 단위로 한 번만 호출한다고 가정.
      */
     public String store(String reportId, CredentialPayload payload) {
+        CredentialPayload safePayload = sanitize(payload);
         String secretName = normalizedPrefix() + reportId;
         String secretJson;
         try {
-            secretJson = objectMapper.writeValueAsString(payload);
+            secretJson = objectMapper.writeValueAsString(safePayload);
         } catch (JsonProcessingException e) {
             throw new RuntimeException("Failed to serialize credentials", e);
         }
@@ -94,5 +97,40 @@ public class CredentialVaultService {
 
     private String normalizedPrefix() {
         return secretNamePrefix.endsWith("/") ? secretNamePrefix : secretNamePrefix + "/";
+    }
+
+    private CredentialPayload sanitize(CredentialPayload payload) {
+        if (payload == null) {
+            return null;
+        }
+        String loginUrl = normalizeLoginUrl(payload.getLoginUrl());
+        return CredentialPayload.builder()
+                .username(payload.getUsername())
+                .password(payload.getPassword())
+                .loginUrl(loginUrl)
+                .build();
+    }
+
+    private String normalizeLoginUrl(String loginUrl) {
+        if (loginUrl == null || loginUrl.isBlank()) {
+            return null;
+        }
+        String trimmed = loginUrl.trim();
+        if ("string".equalsIgnoreCase(trimmed)) {
+            return null;
+        }
+        try {
+            URI uri = URI.create(trimmed);
+            String scheme = uri.getScheme();
+            if (uri.getHost() == null || scheme == null) {
+                return null;
+            }
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                return null;
+            }
+            return trimmed;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 }

@@ -23,7 +23,7 @@
     │                              │ IAM User 생성             │
     │                              │                           │
     ├─④ 출력값 저장                │ ◄── terraform output      │
-    │  (NAT EIP 포함)              │                           │
+    │                              │                           │
     │                              │                           │
     ├─⑤ EC2 초기화 ──────────────────────────────────────────►│ setup.sh 실행
     │                              │                           │ (Docker, Nginx,
@@ -35,7 +35,7 @@
     │                              │                           │
     ├─⑧ 컨테이너 실행 ───────────────────────────────────────►│ docker compose up
     │                              │                           │
-    ├─⑨ NAT EIP UFW 등록 ─────────────────────────────────────►│ UFW 6379 제한
+    ├─⑨ Redis UFW 확인 ────────────────────────────────────────►│ UFW 6379 허용
     │                              │                           │
     └─⑩ 동작 확인                 │                           │
 ```
@@ -54,7 +54,7 @@
 | ⑥ | AWS 자격증명 설정 | 5분 |
 | ⑦ | 인증서 배치 + Nginx 설정 | 5분 |
 | ⑧ | 컨테이너 실행 | 10분 |
-| ⑨ | NAT EIP UFW 등록 | 3분 |
+| ⑨ | Redis UFW 확인 | 3분 |
 | ⑩ | 동작 확인 | 5분 |
 | **합계** | | **약 1~1.5시간** |
 
@@ -72,7 +72,7 @@
 > **왜 Redis를 EC2에 두나요?**
 > AWS ElastiCache(관리형 Redis)는 VPC 전용이라 외부 EC2에서 접근이 불가능합니다.
 > Backend와 ECS Worker 모두 같은 Redis에 접근해야 실시간 WebSocket 통신이 되므로,
-> EC2에 Docker Redis를 설치하고 ECS Worker는 NAT Gateway 고정 IP로 접속합니다.
+> EC2에 Docker Redis를 설치하고 ECS Worker는 public subnet/public IP에서 접속합니다.
 
 ---
 
@@ -226,7 +226,7 @@ Apply complete! Resources: XX added, 0 changed, 0 destroyed.
 
 Outputs:
 rds_endpoint = "autoqa.xxxxxxxxx.ap-northeast-2.rds.amazonaws.com"
-nat_eip      = "13.125.x.x"   ← NAT Gateway 고정 IP (⑨단계에서 사용)
+public_subnet_ids = ["subnet-...", "subnet-..."]
 ...
 ```
 
@@ -257,7 +257,6 @@ terraform output -raw ec2_jenkins_secret_access_key  # ← 민감! 안전한 곳
 | 변수명 | 용도 | 확인 명령 |
 |---|---|---|
 | `rds_endpoint` | DB 호스트 주소 | `terraform output rds_endpoint` |
-| `nat_eip` | NAT Gateway 고정 IP (ECS Worker → EC2 Redis 허용) | `terraform output nat_eip` |
 | `analyze_queue_url` | SQS 큐 URL | `terraform output analyze_queue_url` |
 | `execute_queue_url` | SQS 큐 URL | `terraform output execute_queue_url` |
 | `ai_queue_url` | AI SQS 큐 URL | `terraform output ai_queue_url` |
@@ -533,27 +532,17 @@ sudo docker compose logs -f redis      # Redis 로그
 
 ---
 
-## 단계 ⑨: NAT EIP UFW 등록
+## 단계 ⑨: Redis UFW 확인
 
-> ECS Worker는 NAT Gateway를 통해 EC2 Redis(6379)에 접속합니다.
-> NAT Gateway의 고정 IP(EIP)만 6379 포트를 허용하도록 UFW를 좁힙니다.
-
-**내 노트북에서 NAT EIP 확인:**
-```bash
-# infra/terraform/main 에서
-terraform output nat_eip
-# 출력 예: 13.125.x.x
-```
+> ECS Worker는 public subnet/public IP에서 EC2 Redis(6379)에 접속합니다.
+> Worker public IP는 동적으로 바뀔 수 있으므로 UFW는 6379/tcp를 열고 Redis 비밀번호로 인증합니다.
 
 **EC2에서 실행:**
 ```bash
-# 기존 전체 허용 규칙 삭제
-sudo ufw delete allow 6379/tcp
-
-# NAT EIP에서만 허용
-sudo ufw allow from 13.125.x.x to any port 6379 comment 'ECS Worker via NAT GW'
+# 6379 전체 허용 (Redis requirepass/ACL 필수)
+sudo ufw allow 6379/tcp comment 'Redis public access - require strong password'
 sudo ufw reload
-sudo ufw status numbered   # 6379가 NAT EIP만 허용인지 확인
+sudo ufw status numbered   # 6379/tcp 허용 확인
 ```
 
 ---

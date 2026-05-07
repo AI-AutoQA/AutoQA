@@ -5,7 +5,7 @@
 # sg-rds    : PostgreSQL RDS - Worker와 외부 EC2 IP에서만 접근
 #
 # ※ Redis는 외부 EC2 로컬 Docker로 운영 (ElastiCache 미사용)
-#   Redis 접근 제어는 EC2 UFW로 처리 (NAT EIP 화이트리스트)
+#   Redis 접근 제어는 EC2 UFW 6379 허용 + 강한 Redis 비밀번호로 처리
 # ──────────────────────────────────────────────────────────────────────────
 
 # ── Playwright Worker (ECS Fargate) ───────────────────────────────────────

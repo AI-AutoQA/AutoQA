@@ -450,27 +450,6 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
       },
       {
         type   = "metric"
-        x      = 16
-        y      = 15
-        width  = 8
-        height = 6
-        properties = {
-          title   = "NAT Gateway Traffic / Errors"
-          region  = var.aws_region
-          view    = "timeSeries"
-          stacked = false
-          period  = 60
-          stat    = "Sum"
-          metrics = [
-            ["AWS/NATGateway", "BytesInFromSource", "NatGatewayId", aws_nat_gateway.main.id, { label = "bytes in from source" }],
-            ["AWS/NATGateway", "BytesOutToDestination", "NatGatewayId", aws_nat_gateway.main.id, { label = "bytes out to internet" }],
-            ["AWS/NATGateway", "PacketsDropCount", "NatGatewayId", aws_nat_gateway.main.id, { label = "dropped packets", yAxis = "right" }],
-            ["AWS/NATGateway", "ErrorPortAllocation", "NatGatewayId", aws_nat_gateway.main.id, { label = "port allocation errors", yAxis = "right" }],
-          ]
-        }
-      },
-      {
-        type   = "metric"
         x      = 0
         y      = 21
         width  = 12

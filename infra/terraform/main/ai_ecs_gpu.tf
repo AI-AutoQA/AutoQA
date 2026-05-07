@@ -55,22 +55,6 @@ resource "aws_security_group" "ai_gpu_instance" {
   tags = { Name = "${var.project}-sg-ai-gpu-instance" }
 }
 
-resource "aws_security_group" "ai_gpu_task" {
-  name        = "${var.project}-sg-ai-gpu-task"
-  description = "AI GPU ECS tasks - outbound only"
-  vpc_id      = aws_vpc.main.id
-
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-    description = "Allow outbound to SQS/S3/Redis/CloudWatch"
-  }
-
-  tags = { Name = "${var.project}-sg-ai-gpu-task" }
-}
-
 # -- ECS container instance IAM ------------------------------------------
 resource "aws_iam_role" "ai_gpu_instance" {
   name = "${var.project}-ai-gpu-instance-role"
@@ -284,7 +268,7 @@ resource "aws_autoscaling_group" "ai_gpu" {
   min_size                  = var.ai_gpu_asg_min_size
   desired_capacity          = var.ai_gpu_asg_desired_capacity
   max_size                  = var.ai_gpu_asg_max_size
-  vpc_zone_identifier       = aws_subnet.private[*].id
+  vpc_zone_identifier       = aws_subnet.public[*].id
   health_check_type         = "EC2"
   protect_from_scale_in     = true
   wait_for_capacity_timeout = "0"
@@ -343,7 +327,7 @@ resource "aws_ecs_cluster_capacity_providers" "ai_gpu" {
 # -- GPU worker task/service ---------------------------------------------
 resource "aws_ecs_task_definition" "ai_gpu_worker" {
   family                   = "${var.project}-gemma-gpu-worker"
-  network_mode             = "awsvpc"
+  network_mode             = "bridge"
   requires_compatibilities = ["EC2"]
   cpu                      = var.ai_gpu_task_cpu
   memory                   = var.ai_gpu_task_memory
@@ -421,12 +405,6 @@ resource "aws_ecs_service" "ai_gpu_worker" {
     capacity_provider = aws_ecs_capacity_provider.ai_gpu.name
     weight            = 1
     base              = min(1, var.ai_gpu_worker_desired_count)
-  }
-
-  network_configuration {
-    subnets          = aws_subnet.private[*].id
-    security_groups  = [aws_security_group.ai_gpu_task.id]
-    assign_public_ip = false
   }
 
   deployment_minimum_healthy_percent = 0

@@ -14,7 +14,7 @@ ext_ec2_eip = "1.2.3.4"
 db_name     = "autoqa"
 db_username = "autoqa"
 db_password    = "CHANGE_ME_STRONG_PASSWORD_16CHARS"   # 16자 이상 권장
-redis_password = ""   # EC2 Docker Redis 비밀번호 (비워두면 인증 없음, 운영 시 설정 권장)
+redis_password = "CHANGE_ME_STRONG_REDIS_PASSWORD_32CHARS"   # public 6379 노출 전 강한 값 필수
 
 # 알람 이메일 (생략 가능)
 alert_email = "ops@example.com"

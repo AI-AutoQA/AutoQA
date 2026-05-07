@@ -122,10 +122,10 @@ docker compose up -d
 | `variables.tf` | 모든 입력 변수 정의 |
 | `terraform.tfvars.example` | 변수 예시값 (복사해서 사용) |
 | `outputs.tf` | 적용 후 확인할 중요 값 출력 |
-| `vpc.tf` | VPC, 서브넷(3종), IGW, NAT, 라우팅 테이블 |
-| `security_groups.tf` | Worker/RDS/Redis 보안 그룹 (ext_ec2_eip IP만 허용) |
+| `vpc.tf` | VPC, 서브넷(3종), IGW, 라우팅 테이블 |
+| `security_groups.tf` | Worker/RDS 보안 그룹 (Redis는 외부 EC2 UFW + 비밀번호로 보호) |
 | `rds.tf` | PostgreSQL RDS + Secrets Manager 자동 저장 |
-| `elasticache.tf` | Redis + AUTH 토큰 자동 생성 + Secrets Manager |
+| `elasticache.tf` | (비활성) ElastiCache 제거 사유, EC2 Docker Redis 운영 메모 |
 | `sqs.tf` | analyze/execute 큐 + DLQ |
 | `s3.tf` | 아티팩트 버킷 + Lifecycle(30→90→180일 삭제) |
 | `ecr.tf` | backend/playwright/ai ECR 리포지토리 + Lifecycle |
@@ -139,8 +139,9 @@ docker compose up -d
 
 | 변수 | 위치 | 설명 |
 |---|---|---|
-| `ext_ec2_eip` | main/ | 외부 EC2 공인 IP (`curl ifconfig.me`로 확인). RDS/Redis SG에서 이 IP만 허용 |
+| `ext_ec2_eip` | main/ | 외부 EC2 공인 IP (`curl ifconfig.me`로 확인). RDS SG에서 이 IP만 허용 |
 | `db_password` | main/ | RDS 비밀번호 (Secrets Manager에 자동 저장됨) |
+| `redis_password` | main/ | 외부 EC2 Docker Redis 비밀번호. public 6379 노출 전 강한 값 필수 |
 | `alert_email` | main/ | CloudWatch 알람 수신 이메일 (빈 문자열이면 생략) |
 
 ---
@@ -150,9 +151,9 @@ docker compose up -d
 | 리소스 | 설정 | 이유 |
 |---|---|---|
 | Playwright Worker | `desired_count = 0` | SQS 메시지가 있을 때만 기동 |
-| NAT Gateway | 1개 | 2개는 두 배 비용, 데모에선 불필요 |
+| NAT Gateway | 제거 | ECS worker를 public subnet/public IP로 운영해 고정 NAT 비용 제거 |
 | RDS | `multi_az = false` | 데모. 운영 전환 시 `true` 권장 |
-| Redis | `num_cache_clusters = 1` | 단일 노드 |
+| Redis | 외부 EC2 Docker Redis | VPC 내부 Redis 대신 public 6379 + 강한 비밀번호로 단기 운영 |
 | S3 Lifecycle | 30→90→180일 삭제 | 오래된 산출물 자동 정리 |
 | ECR Lifecycle | untagged 7일, 최신 10개 | 이미지 누적 방지 |
 | CloudWatch Logs | `retention_in_days = 30` | 무제한 보관 방지 |

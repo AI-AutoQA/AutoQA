@@ -111,16 +111,6 @@ PERMANENT_ERROR_CODES = {"INVALID_INPUT", "S3_FETCH_FAILED"}
 
 
 # ── 단일 메시지 처리 ─────────────────────────────────────────────────────
-def _wrap_suite(job_id: str, suite: dict[str, Any]) -> dict[str, Any]:
-    """AIdoc §6-1 의 S3 결과 파일 봉투 형식."""
-    return {
-        "jobId": job_id,
-        "status": "completed",
-        "ts": int(time.time()),
-        "result": suite,
-    }
-
-
 def process_message(msg: dict[str, Any]) -> None:
     """
     한 메시지 처리. 예외 발생 시 호출자에게 전파 — 호출자가 일시/영구 분류.
@@ -247,7 +237,8 @@ def process_message(msg: dict[str, Any]) -> None:
             )
         return  # 일시 실패 처리 — 재시도
 
-    # 4. 결과 업로드 (AIdoc §6-1 봉투 형식)
+    # 4. 결과 업로드 — backend validator 가 최상위에서 suiteId/scenarios 를 검증하므로
+    # envelope 래퍼 없이 suite 본문 그대로 업로드.
     scenario_count = len(suite.get("scenarios") or [])
     redis_service.publish_progress(
         job_id,
@@ -259,7 +250,7 @@ def process_message(msg: dict[str, Any]) -> None:
         },
     )
     try:
-        s3_service.upload_json_to_s3(result_s3_url, _wrap_suite(job_id, suite))
+        s3_service.upload_json_to_s3(result_s3_url, suite)
     except Exception as e:
         logger.exception("scenarios.json 업로드 실패")
         try:

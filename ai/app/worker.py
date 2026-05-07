@@ -16,6 +16,7 @@ AutoQA AI Worker — SQS 기반 시나리오 생성 워커.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -114,17 +115,101 @@ def process_message(msg: dict[str, Any]) -> None:
     body = msg["body"]
     receipt = msg["receipt_handle"]
 
-    job_id      = body.get("job_id") or ""
-    summary_url = body.get("summary_s3_url") or ""
-    bref_url    = body.get("bref_s3_url") or ""
+    # sqs_service가 body를 문자열로 넘기는 경우까지 방어
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except json.JSONDecodeError:
+            logger.error("INVALID_INPUT — SQS body JSON 파싱 실패: %r", body)
+            if SQS_RESULT_QUEUE_URL:
+                sqs_service.send_message(
+                    SQS_RESULT_QUEUE_URL,
+                    _fail_payload("", "INVALID_INPUT", "SQS body JSON 파싱 실패"),
+                )
+            sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
+            return
 
-    if not (job_id and summary_url and bref_url):
-        # 영구 실패: 재시도해도 동일하게 깨짐
-        logger.error("INVALID_INPUT — job_id=%r summary=%r bref=%r", job_id, summary_url, bref_url)
+    if not isinstance(body, dict):
+        logger.error("INVALID_INPUT — SQS body 타입 오류: %r", type(body))
         if SQS_RESULT_QUEUE_URL:
             sqs_service.send_message(
                 SQS_RESULT_QUEUE_URL,
-                _fail_payload(job_id, "INVALID_INPUT", "필수 필드 누락 (job_id/summary_s3_url/bref_s3_url)"),
+                _fail_payload("", "INVALID_INPUT", f"SQS body 타입 오류: {type(body)}"),
+            )
+        sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
+        return
+
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+
+    job_id = (
+        body.get("job_id")
+        or body.get("reportId")
+        or body.get("report_id")
+        or data.get("job_id")
+        or data.get("reportId")
+        or data.get("report_id")
+        or ""
+    )
+
+    summary_url = (
+        body.get("summary_s3_url")
+        or body.get("summaryS3Url")
+        or data.get("summary_s3_url")
+        or data.get("summaryS3Url")
+        or ""
+    )
+
+    bref_url = (
+        body.get("bref_s3_url")
+        or body.get("brief_s3_url")
+        or body.get("briefS3Url")
+        or body.get("brefS3Url")
+        or data.get("bref_s3_url")
+        or data.get("brief_s3_url")
+        or data.get("briefS3Url")
+        or data.get("brefS3Url")
+        or ""
+    )
+
+    analysis_url = (
+        body.get("analysis_s3_url")
+        or body.get("analysisS3Url")
+        or data.get("analysis_s3_url")
+        or data.get("analysisS3Url")
+        or ""
+    )
+
+    logger.info(
+        "SQS body parsed — job_id=%r summary=%r bref=%r analysis=%r body_keys=%s data_keys=%s",
+        job_id,
+        summary_url,
+        bref_url,
+        analysis_url,
+        sorted(body.keys()),
+        sorted(data.keys()),
+    )
+
+    if not (job_id and summary_url and bref_url):
+        # 영구 실패: 재시도해도 동일하게 깨짐
+        logger.error(
+            "INVALID_INPUT — required fields missing. "
+            "job_id=%r summary=%r bref=%r analysis=%r body_keys=%s body=%r",
+            job_id,
+            summary_url,
+            bref_url,
+            analysis_url,
+            sorted(body.keys()),
+            body,
+        )
+        if SQS_RESULT_QUEUE_URL:
+            sqs_service.send_message(
+                SQS_RESULT_QUEUE_URL,
+                _fail_payload(
+                    job_id,
+                    "INVALID_INPUT",
+                    "필수 필드 누락 "
+                    "(job_id/reportId, summary_s3_url/summaryS3Url, bref_s3_url/briefS3Url)",
+                ),
             )
         sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
         return

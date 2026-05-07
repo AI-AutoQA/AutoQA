@@ -75,11 +75,6 @@ pipeline {
                                 git diff --name-only "origin/$PREV" "origin/$LATEST"
                             fi
                         ''',
-                                    echo "변경 감지 기준 없음 — 안전하게 Playwright 빌드 실행" >&2
-                                    echo "playwright/"
-                                fi
-                            fi
-                        ''',
                         returnStdout: true
                     ).trim()
 

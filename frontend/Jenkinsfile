@@ -72,8 +72,6 @@ pipeline {
                                 git diff --name-only "origin/$PREV" "origin/$LATEST"
                             fi
                         ''',
-                            fi
-                        ''',
                         returnStdout: true
                     ).trim()
 

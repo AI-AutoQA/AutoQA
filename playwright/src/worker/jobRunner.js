@@ -203,12 +203,7 @@ export async function runJob(job, context = {}) {
       log: jobCompletedLog,
       message: jobCompletedLog,
       durationMs,
-      artifacts: {
-        reportUrl: outcome?.reportUrl ?? null,
-        analysisS3Url: outcome?.analysisS3Url ?? null,
-        resultS3Url: outcome?.resultS3Url ?? null,
-        artifactPrefix: outcome?.artifactPrefix ?? null,
-      },
+      artifacts: buildRealtimeCompletionArtifacts(effectiveTestType, outcome),
     });
     await publishResultEvent(buildResultEvent({
       job,
@@ -439,10 +434,6 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
       suiteId: effectiveSuite.suiteId ?? null,
       suiteName: effectiveSuite.name ?? effectiveSuite.title ?? null,
     },
-    artifacts: {
-      analysisS3Url,
-      suiteS3Url,
-    },
   });
 
   let { suiteReport, runId, outputDir } = await runScenarioSuite({
@@ -492,8 +483,6 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     status: outcomeStatus,
     summary,
     resultS3Url,
-    artifactPrefix,
-    executionArtifacts,
     failureArtifacts,
   }));
 
@@ -520,6 +509,18 @@ function normalizeJobType(jobType, testType) {
   if (testType === 'scenario') return 'QA_EXECUTE';
   if (testType === 'analyze' || testType === 'smoke') return 'PAGE_ELEMENT_DISCOVER';
   return 'PLAYWRIGHT_JOB';
+}
+
+function buildRealtimeCompletionArtifacts(testType, outcome) {
+  if (testType === 'scenario') {
+    return {
+      resultS3Url: outcome?.resultS3Url ?? null,
+    };
+  }
+  return {
+    reportUrl: outcome?.reportUrl ?? null,
+    analysisS3Url: outcome?.analysisS3Url ?? null,
+  };
 }
 
 function normalizeTestType(jobType, testType) {

@@ -2,7 +2,6 @@ import { publishRealtimeEvent } from '../infra/redisReporter.js';
 
 const MAX_FAILURE_ITEMS = 10;
 const MAX_SCREENSHOTS = 10;
-const MAX_ERROR_DETAILS = 3;
 
 export function createRealtimePublisher(baseContext = {}) {
   let sequence = 0;
@@ -59,16 +58,13 @@ export function buildAnalysisArtifactsReadyEvent({ finalReport, artifacts = {}, 
       failures,
     },
     artifacts: compactObject({
-      reportUrl,
-      analysisS3Url: artifacts.analysisS3Url ?? null,
+      analysisS3Url: artifacts.analysisS3Url ?? reportUrl ?? null,
       analysisSummaryS3Url: artifacts.analysisSummaryS3Url ?? artifacts.briefS3Url ?? null,
-      graphHtmlS3Url: artifacts.graphArtifacts?.graphHtmlS3Url ?? null,
-      graphJsonS3Url: artifacts.graphArtifacts?.graphJsonS3Url ?? null,
     }),
   };
 }
 
-export function buildExecutionArtifactsReadyEvent({ suiteReport, status, summary, resultS3Url, artifactPrefix, failureArtifacts = [] }) {
+export function buildExecutionArtifactsReadyEvent({ suiteReport, status, summary, resultS3Url, failureArtifacts = [] }) {
   const scenarioReports = suiteReport?.scenarioReports ?? [];
   const total = summary?.totalScenarios ?? scenarioReports.length;
   const completed = (summary?.passed ?? 0) + (summary?.partial ?? 0) + (summary?.failed ?? 0);
@@ -91,7 +87,6 @@ export function buildExecutionArtifactsReadyEvent({ suiteReport, status, summary
     message: log,
     progress: buildProgress('execute', 'scenario', completed, total),
     execution: {
-      runId: suiteReport?.runId ?? null,
       suiteId: suiteReport?.suiteId ?? null,
       suiteName: suiteReport?.suiteName ?? null,
       summary: {
@@ -99,14 +94,11 @@ export function buildExecutionArtifactsReadyEvent({ suiteReport, status, summary
         passed: summary?.passed ?? 0,
         partial: partialCount,
         failed: failedCount,
-        assertionPassedCount: summary?.assertionPassedCount ?? 0,
-        assertionFailedCount: summary?.assertionFailedCount ?? 0,
       },
       failedScenarios,
     },
     artifacts: compactObject({
       resultS3Url: resultS3Url ?? null,
-      artifactPrefix: artifactPrefix ?? null,
       failureScreenshots,
     }),
   };
@@ -148,7 +140,6 @@ function summarizeAnalysisPages(finalReport) {
   const reportByArtifact = new Map((finalReport?.pageReports ?? []).map((page) => [page.artifactSafeName, page]));
   return (finalReport?.pages ?? []).map((page) => {
     const report = reportByArtifact.get(page.artifactSafeName) ?? {};
-    const phase1 = page.phase1Summary ?? {};
     const failureReason = page.error ?? page.reason ?? null;
     return {
       pageIndex: page.pageIndex ?? report.pageIndex ?? null,
@@ -157,8 +148,6 @@ function summarizeAnalysisPages(finalReport) {
       status: page.status ?? null,
       statusLabel: buildKoreanStatusLabel(page.status),
       failureReason,
-      elementCount: report.elementCount ?? phase1.interactiveCandidateCount ?? 0,
-      nodeCount: report.nodeCount ?? phase1.staticComponentCount ?? 0,
     };
   });
 }
@@ -168,9 +157,6 @@ function summarizeGraph(finalReport, artifacts) {
   return {
     nodeCount: graphStats.totalNodes ?? 0,
     edgeCount: graphStats.totalEdges ?? 0,
-    meaningfulEdgeCount: finalReport?.graphVisualization?.meaningfulEdgeCount ?? null,
-    graphHtmlS3Url: artifacts?.graphArtifacts?.graphHtmlS3Url ?? null,
-    graphJsonS3Url: artifacts?.graphArtifacts?.graphJsonS3Url ?? null,
   };
 }
 
@@ -185,12 +171,7 @@ function summarizeFailedScenario(report) {
     scenarioId: report.scenarioId ?? null,
     scenarioName: report.scenarioName ?? report.name ?? report.title ?? null,
     status: report.status ?? null,
-    statusLabel: buildKoreanStatusLabel(report.status),
-    durationMs: report.durationMs ?? null,
-    resultS3Url: report.resultS3Url ?? null,
     failedSteps,
-    consoleErrorCount: report.telemetry?.consoleErrorCount ?? 0,
-    networkErrorCount: report.telemetry?.networkErrorCount ?? 0,
   };
 }
 
@@ -202,15 +183,8 @@ function summarizeFailedStep(step, index) {
     stepIndex: index + 1,
     stepId: step.stepId ?? null,
     name: step.name ?? step.type ?? null,
-    type: step.type ?? null,
-    status: step.status ?? null,
-    statusLabel: buildKoreanStatusLabel(step.status),
-    retryCount: step.retryCount ?? 0,
     failureReason,
-    failedSelector: buildFailedSelector(step),
     screenshotAvailable: Boolean(screenshot),
-    consoleErrors: summarizeErrors(step.consoleErrors),
-    networkErrors: summarizeErrors(step.networkErrors),
   };
 }
 
@@ -219,32 +193,15 @@ function summarizeFailureScreenshots(artifacts = []) {
     .filter((artifact) => artifact?.type === 'screenshot' && artifact?.s3Url)
     .map((artifact) => ({
       scenarioId: artifact.scenarioId ?? null,
-      fileName: artifact.fileName ?? null,
-      label: artifact.label ?? '실패 화면',
+      stepId: parseFailureStepId(artifact.label),
       s3Url: artifact.s3Url,
     }));
 }
 
-function buildFailedSelector(step) {
-  const resolution = step?.resolutionResult ?? {};
-  return compactObject({
-    nodeId: resolution.nodeId ?? step?.targetRef?.nodeId ?? null,
-    method: resolution.method ?? null,
-    locatorKind: resolution.locatorKind ?? null,
-    locatorValue: resolution.locatorValue ?? null,
-    wasFallbackUsed: resolution.wasFallbackUsed ?? false,
-  });
-}
-
-function summarizeErrors(errors, limit = MAX_ERROR_DETAILS) {
-  return (errors ?? []).slice(-limit).map((error) => compactObject({
-    type: error.type ?? null,
-    text: error.text ?? error.errorText ?? error.statusText ?? null,
-    url: error.url ?? null,
-    status: error.status ?? null,
-    method: error.method ?? null,
-    ts: error.ts ?? null,
-  }));
+function parseFailureStepId(label) {
+  if (!label || typeof label !== 'string') return null;
+  const match = label.match(/^failure:\s*(.+)$/i);
+  return match?.[1] ?? null;
 }
 
 function completedAnalysisPageCount(summary, fallbackTotal) {

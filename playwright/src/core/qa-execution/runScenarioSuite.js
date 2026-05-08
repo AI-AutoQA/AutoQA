@@ -85,8 +85,6 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
       suiteId: suite?.suiteId ?? null,
       suiteName: suite?.name ?? suite?.title ?? null,
       scenarioCount: scenarios.length,
-      runType: suiteDefaults.runType ?? null,
-      maxParallelScenarios: suiteDefaults.maxParallelScenarios,
     },
   });
 
@@ -135,7 +133,6 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
         scenarioId: scenario.scenarioId ?? null,
         scenarioName: scenario.name ?? scenario.title ?? null,
         scenarioIndex: indexInBatch + 1,
-        scenarioTotal: scenarios.length,
       },
     });
 
@@ -158,7 +155,6 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
           telemetry:          ctx.telemetry,
           onEvent:            emit,
           scenarioIndex:      indexInBatch + 1,
-          scenarioTotal:      scenarios.length,
         });
         report = result.report;
       } finally {
@@ -207,13 +203,8 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
         scenarioId: report.scenarioId ?? scenario.scenarioId ?? null,
         scenarioName: report.scenarioName ?? scenario.name ?? scenario.title ?? null,
         scenarioIndex: indexInBatch + 1,
-        scenarioTotal: scenarios.length,
         status: report.status ?? null,
-        statusLabel: scenarioStatusLabel,
         durationMs: report.durationMs ?? null,
-        summary: report.summary ?? null,
-        consoleErrorCount: report.telemetry?.consoleErrorCount ?? 0,
-        networkErrorCount: report.telemetry?.networkErrorCount ?? 0,
       },
     });
 

@@ -26,6 +26,7 @@ import com.autoqa.backend.domain.qa.dto.request.ScenarioUpdateRequest;
 import com.autoqa.backend.domain.qa.dto.response.AnalyzeResponse;
 import com.autoqa.backend.domain.qa.dto.response.ExecuteResponse;
 import com.autoqa.backend.domain.qa.dto.response.PageDiscoverResponse;
+import com.autoqa.backend.domain.qa.dto.response.PipelineStateResponse;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioAddResponse;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioDeleteResponse;
 import com.autoqa.backend.domain.qa.dto.response.PageItem;
@@ -166,6 +167,15 @@ public class QaController {
     public ResponseEntity<ApiResponse<ReportDetailResponse>> getReport(
             @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId) {
         return ResponseEntity.ok(ApiResponse.ok(queryService.getReport(reportId)));
+    }
+
+    @Operation(summary = "QA 파이프라인 현재 상태 조회",
+            description = "Redis qa:pipeline:{reportId}에 저장된 현재 상태를 조회합니다. "
+                    + "WebSocket 구독 전에 지나간 초기 상세 상태를 복구할 때 사용합니다.")
+    @GetMapping("/reports/{reportId}/pipeline-state")
+    public ResponseEntity<ApiResponse<PipelineStateResponse>> getPipelineState(
+            @Parameter(description = "리포트 ID (UUID)") @PathVariable String reportId) {
+        return ResponseEntity.ok(ApiResponse.ok(queryService.getPipelineState(reportId)));
     }
 
     @Operation(summary = "보고서별 페이지 목록 조회")

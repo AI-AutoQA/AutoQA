@@ -1,14 +1,21 @@
 package com.autoqa.backend.domain.qa.service;
 
+import java.util.Map;
+
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import com.autoqa.backend.domain.qa.dto.event.QaEvent;
 import com.autoqa.backend.domain.qa.dto.message.ExecuteResultMessage;
 import com.autoqa.backend.infrastructure.aws.CredentialVaultService;
 import com.autoqa.backend.infrastructure.aws.S3JsonClient;
+import com.autoqa.backend.infrastructure.redis.QaCancelFlagStore;
 import com.autoqa.backend.infrastructure.redis.QaPipelineDetailStage;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
+import com.autoqa.backend.infrastructure.redis.QaRedisPublisher;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
+import com.autoqa.backend.infrastructure.redis.QaUserPromptStore;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import lombok.RequiredArgsConstructor;
@@ -37,12 +44,21 @@ public class QaPipelineOrchestrator {
     public static final String STATUS_EXECUTING            = "EXECUTING";
     public static final String STATUS_COMPLETED            = "COMPLETED";
     public static final String STATUS_FAILED               = "FAILED";
+    public static final String STATUS_CANCELLED            = "CANCELLED";
+
+    private static final String SCENARIOS_KEY_PREFIX  = "qa:scenarios:";
+    private static final String GMS_BUFFER_KEY_PREFIX = "qa:gms-buffer:";
+    private static final String GMS_META_KEY_PREFIX   = "qa:gms-meta:";
 
     private final QaRedisStateService redisStateService;
     private final QaAnalyzeService analyzeService;
     private final QaResultPersistenceService resultPersistenceService;
     private final S3JsonClient s3JsonClient;
     private final CredentialVaultService credentialVaultService;
+    private final QaCancelFlagStore cancelFlagStore;
+    private final QaUserPromptStore userPromptStore;
+    private final QaRedisPublisher redisPublisher;
+    private final StringRedisTemplate stringRedisTemplate;
 
     @Async("qaTaskExecutor")
     public void onPageAnalysisDone(String reportId,
@@ -56,6 +72,10 @@ public class QaPipelineOrchestrator {
         }
         if (!STATUS_PAGE_ANALYZING.equals(state.getStatus())) {
             log.info("Skip onPageAnalysisDone, status={}, reportId={}", state.getStatus(), reportId);
+            return;
+        }
+        if (cancelFlagStore.isCancelled(reportId)) {
+            markCancelled(state, "PAGE_ANALYZING", "page-discover");
             return;
         }
 
@@ -87,6 +107,10 @@ public class QaPipelineOrchestrator {
             log.info("Skip onScenarioGenerateDone, status={}, reportId={}", state.getStatus(), reportId);
             return;
         }
+        if (cancelFlagStore.isCancelled(reportId)) {
+            markCancelled(state, "SCENARIO_GENERATING", "scenario-generate");
+            return;
+        }
 
         state.setSuiteS3Url(suiteS3Url);
         state.setStatus(STATUS_READY_TO_EXECUTE);
@@ -104,6 +128,11 @@ public class QaPipelineOrchestrator {
         QaPipelineState state = redisStateService.get(reportId);
         if (state == null) {
             log.warn("Pipeline state not found for reportId={}, skip onExecuteDone", reportId);
+            return;
+        }
+        if (cancelFlagStore.isCancelled(reportId)) {
+            // 부분 결과는 DB에 저장하지 않고 CANCELLED 로 마감
+            markCancelled(state, "EXECUTING", "execute");
             return;
         }
 
@@ -162,5 +191,40 @@ public class QaPipelineOrchestrator {
 
     private boolean isPassed(String status) {
         return "PASSED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status);
+    }
+
+    /**
+     * cancel flag 가 발견된 result handler 가 호출. status=CANCELLED 로 마감하고 부산물(시나리오 캐시,
+     * GMS 버퍼/메타, user-prompt, credential SecretRef) 정리. 다음 단계는 트리거하지 않는다.
+     */
+    private void markCancelled(QaPipelineState state, String stageWhenCancelled, String topicSuffix) {
+        String reportId = state.getReportId();
+        state.setStatus(STATUS_CANCELLED);
+        state.setFailureReason("사용자 취소 (" + stageWhenCancelled + ")");
+        boolean detailChanged = redisStateService.applyDetailStage(
+                state, QaPipelineDetailStage.FAILED, "사용자 취소", "backend");
+        cleanupCredentialSecret(state);
+        redisStateService.saveAndPublishDetailStage(state, detailChanged);
+
+        stringRedisTemplate.delete(SCENARIOS_KEY_PREFIX + reportId);
+        stringRedisTemplate.delete(GMS_BUFFER_KEY_PREFIX + reportId);
+        stringRedisTemplate.delete(GMS_META_KEY_PREFIX + reportId);
+        userPromptStore.delete(reportId);
+        cancelFlagStore.clear(reportId);
+
+        QaEvent event = QaEvent.builder()
+                .eventType("PIPELINE_CANCELLED")
+                .reportId(reportId)
+                .message("취소 완료")
+                .data(Map.of("cancelledAtStage", stageWhenCancelled))
+                .build();
+        switch (topicSuffix) {
+            case "page-discover" -> redisPublisher.publishReportPageDiscover(reportId, event);
+            case "scenario-generate" -> redisPublisher.publishReportScenarioGenerate(reportId, event);
+            case "execute" -> redisPublisher.publishReportExecute(reportId, event);
+            default -> { /* 알 수 없는 suffix — publish 생략 */ }
+        }
+
+        log.info("Pipeline cancelled: reportId={}, stageWhenCancelled={}", reportId, stageWhenCancelled);
     }
 }

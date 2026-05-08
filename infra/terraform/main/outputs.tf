@@ -90,6 +90,11 @@ output "ecs_worker_service_name" {
   value       = aws_ecs_service.worker.name
 }
 
+output "ecs_worker_pinned_service_name" {
+  description = "수동 예열용 Playwright Worker pinned ECS 서비스 이름"
+  value       = aws_ecs_service.worker_pinned.name
+}
+
 # ── IAM User Access Keys (EC2에 aws configure 로 설정) ────────────────────
 # 조회: terraform output -raw ec2_app_secret_access_key
 

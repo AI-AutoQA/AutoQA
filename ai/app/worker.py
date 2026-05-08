@@ -41,6 +41,7 @@ SQS_RESULT_QUEUE_URL  = os.getenv("SQS_RESULT_QUEUE_URL", "")
 SQS_WAIT_TIME         = int(os.getenv("SQS_WAIT_TIME_SECONDS", "20"))
 SQS_VISIBILITY        = int(os.getenv("SQS_VISIBILITY_TIMEOUT", "600"))
 IDLE_TIMEOUT_SEC      = int(os.getenv("IDLE_TIMEOUT_SEC", "900"))
+IDLE_TIMEOUT_LABEL    = "disabled" if IDLE_TIMEOUT_SEC <= 0 else f"{IDLE_TIMEOUT_SEC}s"
 
 
 # ── Graceful shutdown ───────────────────────────────────────────────────
@@ -353,8 +354,8 @@ def main() -> None:
     logger.info("모델 로드 완료: %s", model_service.get_model_label())
 
     last_activity = time.time()
-    logger.info("SQS poll 시작 — work=%s result=%s idle_timeout=%ds",
-                SQS_WORK_QUEUE_URL, SQS_RESULT_QUEUE_URL or "(unset)", IDLE_TIMEOUT_SEC)
+    logger.info("SQS poll 시작 — work=%s result=%s idle_timeout=%s",
+                SQS_WORK_QUEUE_URL, SQS_RESULT_QUEUE_URL or "(unset)", IDLE_TIMEOUT_LABEL)
 
     while not _shutdown_requested:
         try:

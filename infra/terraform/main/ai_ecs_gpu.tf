@@ -363,7 +363,7 @@ resource "aws_ecs_task_definition" "ai_gpu_worker" {
       { name = "REDIS_DB", value = tostring(var.ai_redis_db) },
       { name = "REDIS_PASSWORD", value = var.redis_password },
       { name = "REDIS_TTL_SECONDS", value = "86400" },
-      { name = "IDLE_TIMEOUT_SEC", value = "300" },
+      { name = "IDLE_TIMEOUT_SEC", value = tostring(var.ai_worker_idle_timeout_seconds) },
       { name = "LOG_LEVEL", value = var.ai_log_level },
       { name = "USE_VLLM_LORA", value = var.ai_use_vllm_lora ? "1" : "0" },
       { name = "VLLM_GPU_MEMORY_UTIL", value = "0.85" },
@@ -417,6 +417,101 @@ resource "aws_ecs_service" "ai_gpu_worker" {
   depends_on = [aws_ecs_cluster_capacity_providers.ai_gpu]
 
   tags = { Name = "${var.project}-gemma-gpu-worker-service" }
+}
+
+resource "aws_ecs_task_definition" "ai_gpu_worker_pinned" {
+  family                   = "${var.project}-gemma-gpu-worker-pinned"
+  network_mode             = "bridge"
+  requires_compatibilities = ["EC2"]
+  cpu                      = var.ai_gpu_task_cpu
+  memory                   = var.ai_gpu_task_memory
+  task_role_arn            = aws_iam_role.ai_gpu_task.arn
+  execution_role_arn       = aws_iam_role.ai_gpu_execution.arn
+
+  container_definitions = jsonencode([{
+    name      = "gemma-worker"
+    image     = "${aws_ecr_repository.main["ai"].repository_url}:${var.ai_worker_image_tag}"
+    essential = true
+    command   = ["python", "-m", "app.worker"]
+
+    resourceRequirements = [{
+      type  = "GPU"
+      value = "1"
+    }]
+
+    environment = [
+      { name = "AWS_REGION", value = var.aws_region },
+      { name = "SQS_WORK_QUEUE_URL", value = aws_sqs_queue.ai.url },
+      { name = "SQS_RESULT_QUEUE_URL", value = aws_sqs_queue.scenario_result.url },
+      { name = "SQS_WAIT_TIME_SECONDS", value = tostring(var.ai_sqs_wait_time_seconds) },
+      { name = "SQS_VISIBILITY_TIMEOUT", value = tostring(aws_sqs_queue.ai.visibility_timeout_seconds) },
+      { name = "S3_RESULT_BUCKET", value = aws_s3_bucket.artifacts.bucket },
+      { name = "BASE_MODEL_PATH", value = var.ai_base_model_path },
+      { name = "BASE_MODEL_ID", value = var.ai_base_model_id },
+      { name = "MODEL_PATH", value = var.ai_base_model_path },
+      { name = "LORA_PATH", value = var.ai_lora_path },
+      { name = "MAX_NEW_TOKENS", value = tostring(var.ai_max_new_tokens) },
+      { name = "MAX_INPUT_CHARS", value = tostring(var.ai_max_input_chars) },
+      { name = "REDIS_HOST", value = var.ext_ec2_eip },
+      { name = "REDIS_PORT", value = "6379" },
+      { name = "REDIS_DB", value = tostring(var.ai_redis_db) },
+      { name = "REDIS_PASSWORD", value = var.redis_password },
+      { name = "REDIS_TTL_SECONDS", value = "86400" },
+      { name = "IDLE_TIMEOUT_SEC", value = "0" },
+      { name = "WORKER_MODE", value = "pinned" },
+      { name = "LOG_LEVEL", value = var.ai_log_level },
+      { name = "USE_VLLM_LORA", value = var.ai_use_vllm_lora ? "1" : "0" },
+      { name = "VLLM_GPU_MEMORY_UTIL", value = "0.85" },
+      { name = "VLLM_MAX_MODEL_LEN", value = tostring(var.ai_vllm_max_model_len) },
+      { name = "VLLM_MAX_LORA_RANK", value = tostring(var.ai_vllm_max_lora_rank) },
+    ]
+
+    mountPoints = [{
+      sourceVolume  = "model-cache"
+      containerPath = "/models"
+      readOnly      = true
+    }]
+
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        awslogs-group         = aws_cloudwatch_log_group.ai_gpu_worker.name
+        awslogs-region        = var.aws_region
+        awslogs-stream-prefix = "worker-pinned"
+      }
+    }
+  }])
+
+  volume {
+    name      = "model-cache"
+    host_path = var.ai_model_cache_host_path
+  }
+
+  tags = { Name = "${var.project}-gemma-gpu-worker-pinned-task" }
+}
+
+resource "aws_ecs_service" "ai_gpu_worker_pinned" {
+  name            = "${var.project}-gemma-gpu-worker-pinned"
+  cluster         = aws_ecs_cluster.ai_gpu.id
+  task_definition = aws_ecs_task_definition.ai_gpu_worker_pinned.arn
+  desired_count   = 0
+
+  capacity_provider_strategy {
+    capacity_provider = aws_ecs_capacity_provider.ai_gpu.name
+    weight            = 1
+    base              = 0
+  }
+
+  deployment_minimum_healthy_percent = 0
+  deployment_maximum_percent         = 100
+
+  lifecycle {
+    ignore_changes = [desired_count]
+  }
+
+  depends_on = [aws_ecs_cluster_capacity_providers.ai_gpu]
+
+  tags = { Name = "${var.project}-gemma-gpu-worker-pinned-service" }
 }
 
 # -- SQS-driven cold-start autoscaling ------------------------------------

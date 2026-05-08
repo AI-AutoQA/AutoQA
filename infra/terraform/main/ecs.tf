@@ -111,6 +111,31 @@ resource "aws_ecs_service" "worker" {
   tags = { Name = "${var.project}-worker-service" }
 }
 
+# ── Pinned Worker Service (manual warm standby) ───────────────────────────
+# SQS autoscaling 대상이 아니므로 운영자가 CLI로 desiredCount 1을 유지할 때 사용한다.
+resource "aws_ecs_service" "worker_pinned" {
+  name            = "${var.project}-worker-pinned"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.worker.arn
+  desired_count   = 0
+  launch_type     = "FARGATE"
+
+  network_configuration {
+    subnets          = aws_subnet.public[*].id
+    security_groups  = [aws_security_group.worker.id]
+    assign_public_ip = true
+  }
+
+  deployment_minimum_healthy_percent = 0
+  deployment_maximum_percent         = 200
+
+  lifecycle {
+    ignore_changes = [desired_count, task_definition]
+  }
+
+  tags = { Name = "${var.project}-worker-pinned-service" }
+}
+
 # ── Application AutoScaling (0~max 태스크) ────────────────────────────────
 resource "aws_appautoscaling_target" "worker" {
   max_capacity       = var.worker_max_count

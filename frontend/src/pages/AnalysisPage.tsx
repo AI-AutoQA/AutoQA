@@ -499,12 +499,14 @@ export default function AnalysisPage() {
   const logScrollRef = useRef<HTMLDivElement | null>(null)
   const graphLoadedRef = useRef(false)
   const pageAnalysisDoneRef = useRef(false)
+  const readyNotifiedRef = useRef(false)
 
   // ============ WebSocket subscription driven by reportId ============
   useEffect(() => {
     if (!reportId) return
     graphLoadedRef.current = false
     pageAnalysisDoneRef.current = false
+    readyNotifiedRef.current = false
     setGraphNodes([])
     const padNum = (n: number) => String(n).padStart(2, '0')
     const startedAt = Date.now()
@@ -594,6 +596,25 @@ export default function AnalysisPage() {
       if (typeof stepIdx === 'number') setStage(stepIdx)
 
       pushLog('info', `▸ ${detail.detailMessage}`)
+
+      if (
+        !readyNotifiedRef.current &&
+        detail.status === 'READY_TO_EXECUTE' &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        readyNotifiedRef.current = true
+        try {
+          new Notification('QA 분석 완료', {
+            body: '시나리오 검토 후 다음 단계를 진행하세요.',
+            icon: '/AutoQA_logo.png',
+            tag: `qa-ready-${reportId}`,
+          })
+        } catch {
+          // ignore
+        }
+      }
     }
 
     const handlePageDiscover = (event: QaWsEvent) => {

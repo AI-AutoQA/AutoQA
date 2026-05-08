@@ -499,6 +499,8 @@ export default function AnalysisPage() {
   }, [detailStartMs])
   const [scenarioReady, setScenarioReady] = useState(false)
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
+  const [aborting, setAborting] = useState(false)
+  const [abortError, setAbortError] = useState<string | null>(null)
   const [selectedNode, setSelectedNode] = useState<SelectedNodeInfo | null>(null)
   const [graphNodes, setGraphNodes] = useState<AnalysisGraphNode[]>([])
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -1453,17 +1455,50 @@ export default function AnalysisPage() {
 
       {abortConfirmOpen && (
         <AbortConfirmModal
-          onCancel={() => setAbortConfirmOpen(false)}
-          onConfirm={() => {
-            if (typeof window !== 'undefined') {
-              sessionStorage.removeItem(REPORT_ID_KEY)
-              if (reportId) {
-                sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
-                sessionStorage.removeItem(`autoqa.progress.${reportId}`)
-              }
-            }
+          submitting={aborting}
+          error={abortError}
+          onCancel={() => {
+            if (aborting) return
+            setAbortError(null)
             setAbortConfirmOpen(false)
-            navigate('/main')
+          }}
+          onConfirm={async () => {
+            if (aborting) return
+            const cleanupAndGo = () => {
+              if (typeof window !== 'undefined') {
+                sessionStorage.removeItem(REPORT_ID_KEY)
+                if (reportId) {
+                  sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
+                  sessionStorage.removeItem(`autoqa.progress.${reportId}`)
+                }
+              }
+              setAbortConfirmOpen(false)
+              navigate('/main')
+            }
+            if (!reportId) {
+              cleanupAndGo()
+              return
+            }
+            setAborting(true)
+            setAbortError(null)
+            try {
+              await qaApi.cancel(reportId)
+              cleanupAndGo()
+            } catch (e: unknown) {
+              const msg = e instanceof Error ? e.message : '중단 요청에 실패했습니다.'
+              // 이미 종료된 파이프라인이거나 TTL 만료된 경우는 그냥 정리하고 이동
+              if (
+                msg.includes('이미 종료') ||
+                msg.includes('not found') ||
+                msg.toLowerCase().includes('cancelled')
+              ) {
+                cleanupAndGo()
+                return
+              }
+              setAbortError(msg)
+            } finally {
+              setAborting(false)
+            }
           }}
         />
       )}
@@ -1478,22 +1513,29 @@ export default function AnalysisPage() {
 interface AbortConfirmModalProps {
   onCancel: () => void
   onConfirm: () => void
+  submitting?: boolean
+  error?: string | null
 }
 
-function AbortConfirmModal({ onCancel, onConfirm }: AbortConfirmModalProps) {
+function AbortConfirmModal({
+  onCancel,
+  onConfirm,
+  submitting = false,
+  error = null,
+}: AbortConfirmModalProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel()
+      if (e.key === 'Escape' && !submitting) onCancel()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onCancel])
+  }, [onCancel, submitting])
 
   return (
     <div
       className="modal-bg show"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onCancel()
+        if (e.target === e.currentTarget && !submitting) onCancel()
       }}
     >
       <div
@@ -1512,18 +1554,47 @@ function AbortConfirmModal({ onCancel, onConfirm }: AbortConfirmModalProps) {
             type="button"
             className="modal-close"
             onClick={onCancel}
+            disabled={submitting}
             aria-label="닫기"
           >
             ×
           </button>
         </div>
 
+        {error && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'rgba(255, 134, 153, 0.1)',
+              boxShadow: 'inset 0 0 0 1px rgba(255, 134, 153, 0.3)',
+              color: 'var(--err)',
+              fontSize: 13,
+            }}
+          >
+            {error}
+          </div>
+        )}
+
         <div className="abort-confirm-actions">
-          <Button type="button" variant="ghost" fullWidth onClick={onCancel}>
+          <Button
+            type="button"
+            variant="ghost"
+            fullWidth
+            disabled={submitting}
+            onClick={onCancel}
+          >
             취소
           </Button>
-          <Button type="button" variant="danger" fullWidth onClick={onConfirm}>
-            중단
+          <Button
+            type="button"
+            variant="danger"
+            fullWidth
+            disabled={submitting}
+            onClick={onConfirm}
+          >
+            {submitting ? '중단 중...' : '중단'}
           </Button>
         </div>
       </div>

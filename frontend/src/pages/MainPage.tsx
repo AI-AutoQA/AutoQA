@@ -172,6 +172,13 @@ export default function MainPage() {
       setStartError('http:// 또는 https:// 로 시작하는 URL을 입력해주세요.')
       return
     }
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'default'
+    ) {
+      void Notification.requestPermission().catch(() => undefined)
+    }
     setStartError(null)
     setAuthId('')
     setAuthPw('')

@@ -60,7 +60,6 @@ import lombok.extern.slf4j.Slf4j;
 @PreAuthorize("isAuthenticated()")
 @Tag(name = "QA", description = "QA 파이프라인 API")
 public class QaController {
-
     private final QaPageAnalysisService pageAnalysisService;
     private final QaAnalyzeService analyzeService;
     private final QaExecuteService executeService;

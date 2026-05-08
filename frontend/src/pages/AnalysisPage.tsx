@@ -58,19 +58,29 @@ interface EdgeRec {
 interface InitialStep {
   label: string
   status: 'done' | 'active' | 'pending'
-  time: string
+  startedAtMs?: number
+  endedAtMs?: number
 }
 
 const INITIAL_STEPS: InitialStep[] = [
-  { label: '분석 서버 실행 중', status: 'pending', time: '—' },
-  { label: '사이트 분석 중', status: 'pending', time: '—' },
-  { label: 'AI 서버 실행 중', status: 'pending', time: '—' },
-  { label: 'AI 모델 로드 중', status: 'pending', time: '—' },
-  { label: '시나리오 생성 중', status: 'pending', time: '—' },
-  { label: '검증 및 준비', status: 'pending', time: '—' },
+  { label: '분석 서버 실행 중', status: 'pending' },
+  { label: '사이트 분석 중', status: 'pending' },
+  { label: '사이트 분석 완료', status: 'pending' },
+  { label: 'AI 모델 로드 중', status: 'pending' },
+  { label: '시나리오 생성 중', status: 'pending' },
+  { label: '시나리오 생성 완료', status: 'pending' },
 ]
 
-// detailStage(13개) → 위 6단계 인덱스 매핑
+function formatStepTime(s: InitialStep, now: number): string {
+  if (s.startedAtMs == null) return '—'
+  const end = s.endedAtMs ?? now
+  const total = Math.max(0, Math.floor((end - s.startedAtMs) / 1000))
+  const m = Math.floor(total / 60)
+  const sec = total % 60
+  return m > 0 ? `${m}분 ${sec}초` : `${sec}초`
+}
+
+// detailStage → 위 6단계 인덱스 매핑
 const DETAIL_STAGE_TO_STEP: Record<string, number> = {
   PAGE_ANALYSIS_REQUESTED: 0,
   ANALYSIS_SERVER_STARTING: 0,
@@ -83,13 +93,7 @@ const DETAIL_STAGE_TO_STEP: Record<string, number> = {
   VALIDATING_AND_PREPARING: 5,
 }
 
-interface LogLine {
-  time: string
-  tone: 'info' | 'ok' | 'warn' | 'normal'
-  text: string
-}
-
-const INITIAL_LOGS: LogLine[] = []
+type LogTone = 'info' | 'ok' | 'warn' | 'normal'
 
 function roundRect(
   ctx: CanvasRenderingContext2D,
@@ -474,7 +478,6 @@ export default function AnalysisPage() {
   const [percent, setPercent] = useState(0)
   const [nodeCount, setNodeCount] = useState(0)
   const [steps, setSteps] = useState<InitialStep[]>(INITIAL_STEPS)
-  const [logs, setLogs] = useState<LogLine[]>(INITIAL_LOGS)
   const [eta, setEta] = useState('대기 중')
   const [detailStartMs, setDetailStartMs] = useState<number | null>(null)
   const [detailElapsed, setDetailElapsed] = useState(0)
@@ -494,9 +497,19 @@ export default function AnalysisPage() {
     return () => window.clearInterval(id)
   }, [detailStartMs])
   const [scenarioReady, setScenarioReady] = useState(false)
+  const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
   const [selectedNode, setSelectedNode] = useState<SelectedNodeInfo | null>(null)
   const [graphNodes, setGraphNodes] = useState<AnalysisGraphNode[]>([])
-  const logScrollRef = useRef<HTMLDivElement | null>(null)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const hasActiveStep = useMemo(
+    () => steps.some((s) => s.status === 'active'),
+    [steps],
+  )
+  useEffect(() => {
+    if (!hasActiveStep) return
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [hasActiveStep])
   const graphLoadedRef = useRef(false)
   const pageAnalysisDoneRef = useRef(false)
 
@@ -513,16 +526,26 @@ export default function AnalysisPage() {
       return `${padNum(Math.floor(s / 60))}:${padNum(s % 60)}.00`
     }
 
-    const pushLog = (tone: LogLine['tone'], text: string) => {
-      setLogs((prev) => [...prev, { time: stamp(), tone, text }])
+    const pushLog = (tone: LogTone, text: string) => {
+      // eslint-disable-next-line no-console
+      console.log(`[QA ${stamp()}] (${tone}) ${text}`)
     }
 
     const setStage = (stageIdx: number) => {
+      const now = Date.now()
       setSteps((prev) =>
-        prev.map((s, i) => ({
-          ...s,
-          status: i < stageIdx ? 'done' : i === stageIdx ? 'active' : 'pending',
-        })),
+        prev.map((s, i) => {
+          const newStatus: 'done' | 'active' | 'pending' =
+            i < stageIdx ? 'done' : i === stageIdx ? 'active' : 'pending'
+          const next: InitialStep = { ...s, status: newStatus }
+          if (newStatus !== 'pending' && next.startedAtMs == null) {
+            next.startedAtMs = now
+          }
+          if (newStatus === 'done' && next.endedAtMs == null) {
+            next.endedAtMs = now
+          }
+          return next
+        }),
       )
     }
 
@@ -604,11 +627,11 @@ export default function AnalysisPage() {
           break
         case 'PAGE_ANALYSIS_STARTED':
           setEta('페이지 분석 중')
-          setStage(2)
+          setStage(1)
           pushLog('info', `▸ 페이지 분석 시작 · ${event.message ?? ''}`)
           break
         case 'PAGE_ANALYSIS_DONE':
-          setStage(3)
+          setStage(2)
           setPercent(50)
           pageAnalysisDoneRef.current = true
           if (
@@ -1177,12 +1200,6 @@ export default function AnalysisPage() {
     }
   }, [graphNodes, state.url])
 
-  // Auto-scroll log to bottom on new entries
-  useEffect(() => {
-    const el = logScrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [logs])
-
   const okCount = useMemo(
     () => graphNodes.filter((n) => n.parent && !n.isError).length,
     [graphNodes],
@@ -1191,9 +1208,19 @@ export default function AnalysisPage() {
     () => graphNodes.filter((n) => n.parent && n.isError).length,
     [graphNodes],
   )
+  const totalElapsedText = useMemo(() => {
+    const start = steps[0]?.startedAtMs
+    if (start == null) return '—'
+    const lastEnd = steps[steps.length - 1]?.endedAtMs
+    const end = scenarioReady && lastEnd != null ? lastEnd : nowMs
+    const sec = Math.max(0, Math.floor((end - start) / 1000))
+    const m = Math.floor(sec / 60)
+    const s = sec % 60
+    return m > 0 ? `${m}분 ${s}초` : `${s}초`
+  }, [steps, scenarioReady, nowMs])
 
   return (
-    <div className="page-container max-w-[1620px] !pt-4 !pb-8">
+    <div className="page-container max-w-[1920px] !pt-4 !pb-8">
       <div className="qa3d-wrap">
         <section className="stage" aria-label="페이지 맵 분석 그래프" ref={containerRef}>
           <canvas ref={canvasRef} id="gen-three-canvas" />
@@ -1245,7 +1272,10 @@ export default function AnalysisPage() {
 
         <div className="glass feed-panel">
           <div className="section-head">
-            <div className="section-title">분석 진행 상황</div>
+            <div>
+              <div className="section-title">분석 진행 상황</div>
+              <div className="feed-total-elapsed">총 경과 {totalElapsedText}</div>
+            </div>
             <div className="section-meta">
               {eta}
               {detailStartMs != null && (
@@ -1258,47 +1288,117 @@ export default function AnalysisPage() {
             {steps.map((step, index) => (
               <div key={step.label} className={['step', step.status].join(' ')}>
                 <div className="idx">
-                  {step.status === 'done' ? '✓' : step.status === 'active' ? '◉' : index + 1}
+                  {step.status === 'done' ? '✓' : step.status === 'active' ? '' : index + 1}
                 </div>
                 <div className="step-name">{step.label}</div>
-                <div className="step-time">{step.time}</div>
-              </div>
-            ))}
-          </div>
-
-          <div className="log-stream" ref={logScrollRef} aria-label="분석 로그">
-            {logs.map((log, i) => (
-              <div key={`${log.time}-${i}`} className={['l', log.tone].join(' ')}>
-                <span className="t">[{log.time}]</span>
-                {log.text}
+                <div className="step-time">{formatStepTime(step, nowMs)}</div>
               </div>
             ))}
           </div>
 
           <div className="feed-ctrl">
-            <Button
-              type="button"
-              fullWidth
-              disabled={!scenarioReady}
-              className={['btn', 'primary', scenarioReady ? 'ready' : ''].join(' ')}
-              onClick={() => {
-                if (typeof window !== 'undefined') {
-                  localStorage.removeItem(REPORT_ID_KEY)
-                }
-                navigate('/qa/scenario', {
-                  state: { reportId, url: state.url },
-                })
-              }}
-            >
-              시나리오 보기 →
-            </Button>
+            {scenarioReady ? (
+              <Button
+                type="button"
+                fullWidth
+                className="btn primary ready"
+                onClick={() => {
+                  if (typeof window !== 'undefined') {
+                    localStorage.removeItem(REPORT_ID_KEY)
+                  }
+                  navigate('/qa/scenario', {
+                    state: { reportId, url: state.url },
+                  })
+                }}
+              >
+                시나리오 보기 →
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                fullWidth
+                variant="danger"
+                onClick={() => setAbortConfirmOpen(true)}
+              >
+                중단
+              </Button>
+            )}
           </div>
         </div>
       </div>
 
+      {abortConfirmOpen && (
+        <AbortConfirmModal
+          onCancel={() => setAbortConfirmOpen(false)}
+          onConfirm={() => {
+            if (typeof window !== 'undefined') {
+              localStorage.removeItem(REPORT_ID_KEY)
+            }
+            setAbortConfirmOpen(false)
+            navigate('/main')
+          }}
+        />
+      )}
+
       {selectedNode && (
         <NodeDetailModal node={selectedNode} onClose={() => setSelectedNode(null)} />
       )}
+    </div>
+  )
+}
+
+interface AbortConfirmModalProps {
+  onCancel: () => void
+  onConfirm: () => void
+}
+
+function AbortConfirmModal({ onCancel, onConfirm }: AbortConfirmModalProps) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onCancel])
+
+  return (
+    <div
+      className="modal-bg show"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel()
+      }}
+    >
+      <div
+        className="glass modal abort-confirm-modal"
+        role="dialog"
+        aria-modal
+      >
+        <div className="modal-head">
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="modal-title">정말로 중단하시겠습니까?</div>
+            <div className="abort-confirm-sub">
+              진행 중인 분석을 중단하면 결과가 저장되지 않을 수 있습니다.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="modal-close"
+            onClick={onCancel}
+            aria-label="닫기"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="abort-confirm-actions">
+          <Button type="button" variant="ghost" fullWidth onClick={onCancel}>
+            취소
+          </Button>
+          <Button type="button" variant="danger" fullWidth onClick={onConfirm}>
+            중단
+          </Button>
+        </div>
+      </div>
     </div>
   )
 }

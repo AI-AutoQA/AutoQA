@@ -49,6 +49,7 @@ function Field({ label, children, error, notice }: FieldProps) {
 export default function SignupPage() {
   const navigate = useNavigate()
   const setAccessToken = useAuthStore((s) => s.setAccessToken)
+  const setUsername = useAuthStore((s) => s.setUsername)
   const [form, setForm] = useState({
     email: '',
     code: '',
@@ -186,6 +187,7 @@ export default function SignupPage() {
       })
       if (data?.accessToken) {
         setAccessToken(data.accessToken)
+        setUsername(form.username)
         navigate('/main')
       } else {
         navigate('/login')

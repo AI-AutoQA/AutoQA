@@ -304,6 +304,7 @@ export default function QAScenarioPage() {
   const [editorMode, setEditorMode] = useState<EditorMode | null>(null)
   const [executing, setExecuting] = useState(false)
   const [executeError, setExecuteError] = useState<string | null>(null)
+  const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
 
   const handleExecute = async () => {
     if (!reportId) {
@@ -417,7 +418,7 @@ export default function QAScenarioPage() {
   }
 
   return (
-    <div className="page-container max-w-[1620px] !pt-4 !pb-8">
+    <div className="page-container max-w-[1920px] !pt-4 !pb-8">
       <div className="scen-wrap">
         {/* LEFT: scenario list */}
         <Card padding="none" className="scen-list">
@@ -477,13 +478,6 @@ export default function QAScenarioPage() {
             ))}
           </div>
 
-          <button
-            type="button"
-            className="scen-add"
-            onClick={() => setEditorMode({ kind: 'create' })}
-          >
-            ＋ 수동 시나리오 추가
-          </button>
         </Card>
 
         {/* RIGHT: detail panel + execute card */}
@@ -573,17 +567,25 @@ export default function QAScenarioPage() {
 
           <Card padding="none" className="scen-execute-card">
             <div className="section-title">QA 실행</div>
-            <button
-              type="button"
-              className="exec-ring"
-              onClick={handleExecute}
-              disabled={executing}
-              aria-label="QA 실행 시작"
-            >
-              <span className="exec-inner">{executing ? '...' : 'RUN'}</span>
-            </button>
-            <div className="exec-hint">
-              {executing ? '실행 요청 중...' : '▸ 코어를 탭하여 시작'}
+            <div className="scen-execute-actions">
+              <Button
+                type="button"
+                variant="danger"
+                fullWidth
+                disabled={executing}
+                onClick={() => setAbortConfirmOpen(true)}
+              >
+                중단
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                fullWidth
+                disabled={executing}
+                onClick={handleExecute}
+              >
+                {executing ? '실행 요청 중...' : '시나리오 실행'}
+              </Button>
             </div>
             {executeError && (
               <div
@@ -616,6 +618,75 @@ export default function QAScenarioPage() {
           onSave={handleSave}
         />
       )}
+
+      {abortConfirmOpen && (
+        <AbortConfirmModal
+          onCancel={() => setAbortConfirmOpen(false)}
+          onConfirm={() => {
+            if (typeof window !== 'undefined') {
+              localStorage.removeItem(REPORT_ID_KEY)
+            }
+            setAbortConfirmOpen(false)
+            navigate('/main')
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+interface AbortConfirmModalProps {
+  onCancel: () => void
+  onConfirm: () => void
+}
+
+function AbortConfirmModal({ onCancel, onConfirm }: AbortConfirmModalProps) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onCancel])
+
+  return (
+    <div
+      className="modal-bg show"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel()
+      }}
+    >
+      <div
+        className="glass modal abort-confirm-modal"
+        role="dialog"
+        aria-modal
+      >
+        <div className="modal-head">
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="modal-title">정말로 중단하시겠습니까?</div>
+            <div className="abort-confirm-sub">
+              진행 중인 분석을 중단하면 결과가 저장되지 않을 수 있습니다.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="modal-close"
+            onClick={onCancel}
+            aria-label="닫기"
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="abort-confirm-actions">
+          <Button type="button" variant="ghost" fullWidth onClick={onCancel}>
+            취소
+          </Button>
+          <Button type="button" variant="danger" fullWidth onClick={onConfirm}>
+            중단
+          </Button>
+        </div>
+      </div>
     </div>
   )
 }

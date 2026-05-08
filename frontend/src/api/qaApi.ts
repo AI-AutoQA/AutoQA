@@ -95,9 +95,112 @@ export interface QaScenarioDetail extends QaScenario {
   pageId: number
 }
 
+export interface QaCredentials {
+  username: string
+  password: string
+  loginUrl?: string
+}
+
+// ============ AI-generated scenario suite (Redis) ============
+
+export type ScenarioStepType =
+  | 'goto'
+  | 'click'
+  | 'fill'
+  | 'press'
+  | 'expect'
+  | 'capture'
+  | 'select'
+  | string
+
+export interface ScenarioTargetRef {
+  nodeId: string
+}
+
+export interface ScenarioResolution {
+  preferred: string
+  strict: boolean
+}
+
+export interface ScenarioExpectedSignal {
+  type: string
+  required?: boolean
+  urlContains?: string
+}
+
+export interface ScenarioAssertion {
+  matcher: string
+  value: unknown
+}
+
+export interface ScenarioCapture {
+  kind: string
+  saveAs: string
+}
+
+export interface ScenarioStepInput {
+  value?: string
+  valueTemplate?: string
+}
+
+export interface ScenarioStep {
+  type: ScenarioStepType
+  stepId: string
+  name: string
+  targetRef?: ScenarioTargetRef
+  resolution?: ScenarioResolution
+  timeoutMs?: number
+  expectedSignals?: ScenarioExpectedSignal[]
+  url?: string
+  input?: ScenarioStepInput
+  key?: string
+  assertion?: ScenarioAssertion
+  capture?: ScenarioCapture
+}
+
+export interface GeneratedScenario {
+  scenarioId: string
+  title: string
+  priority: string
+  tags: string[]
+  data: Record<string, unknown>
+  preconditions: ScenarioStep[]
+  steps: ScenarioStep[]
+}
+
+export interface ScenarioSuiteEnvironment {
+  baseURL: string
+  locale: string
+  viewport: { width: number; height: number }
+}
+
+export interface ScenarioSuiteAnalysisContext {
+  analysisJobId: string
+  finalUrl: string
+  pageTitle: string
+}
+
+export interface GeneratedScenarioSuite {
+  suiteId: string
+  title: string
+  description: string
+  analysisContext: ScenarioSuiteAnalysisContext
+  environment: ScenarioSuiteEnvironment
+  defaults: {
+    executionPolicy?: Record<string, unknown>
+    safety?: Record<string, unknown>
+  }
+  job_id: string
+  model_used: string
+  fallback: boolean
+  scenario_count: number
+  scenarios: GeneratedScenario[]
+}
+
 export interface QaStartRequest {
   page_url: string
-  prompt?: string
+  user_prompt?: string
+  credentials?: QaCredentials
 }
 
 export interface QaStartResponse {
@@ -192,5 +295,13 @@ export const qaApi = {
   getStep: (stepId: string) =>
     qaClient
       .get<ApiResponse<QaStepDetail>>(`/steps/${stepId}`)
+      .then((r) => r.data.data),
+
+  // 검토 단계 — Redis에 보관된 AI 생성 시나리오 목록 조회
+  getScenariosPreview: (reportId: string | number) =>
+    qaClient
+      .get<ApiResponse<GeneratedScenarioSuite>>(
+        `/reports/${reportId}/scenarios-preview`,
+      )
       .then((r) => r.data.data),
 }

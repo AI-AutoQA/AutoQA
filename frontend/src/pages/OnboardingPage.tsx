@@ -135,7 +135,7 @@ export default function OnboardingPage() {
 
   const go = (to: string) => {
     try {
-      localStorage.setItem(SEEN_KEY, '1')
+      sessionStorage.setItem(SEEN_KEY, '1')
     } catch {
       // storage may be disabled — ignore
     }

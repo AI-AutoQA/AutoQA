@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Outlet, useNavigate } from 'react-router-dom'
+import { Navigate, Outlet, useNavigate } from 'react-router-dom'
 import { authApi } from '@/api/authApi'
 import { useAuthStore } from '@/store/authStore'
 import BrandLogo from '@/components/BrandLogo'
@@ -7,8 +7,13 @@ import PasswordChangeModal from '@/components/PasswordChangeModal'
 
 export default function AppLayout() {
   const navigate = useNavigate()
+  const accessToken = useAuthStore((s) => s.accessToken)
   const clearAuth = useAuthStore((s) => s.clearAuth)
   const username = useAuthStore((s) => s.username)
+
+  if (!accessToken) {
+    return <Navigate to="/" replace />
+  }
   const [loggingOut, setLoggingOut] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [passwordModalOpen, setPasswordModalOpen] = useState(false)
@@ -43,7 +48,7 @@ export default function AppLayout() {
     } finally {
       clearAuth()
       setLoggingOut(false)
-      navigate('/login')
+      navigate('/')
     }
   }
 

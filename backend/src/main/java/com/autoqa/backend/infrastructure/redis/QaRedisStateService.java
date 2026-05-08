@@ -174,7 +174,7 @@ public class QaRedisStateService {
         data.put("detailUpdatedAt", state.getDetailUpdatedAt());
 
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("eventType", state.getDetailStage());
+        payload.put("eventType", "PIPELINE_DETAIL_STAGE_CHANGED");
         payload.put("reportId", state.getReportId());
         payload.put("timestamp", LocalDateTime.now());
         payload.put("message", state.getDetailMessage());

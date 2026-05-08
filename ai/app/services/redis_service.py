@@ -91,6 +91,32 @@ def scenarios_key(job_id: str) -> str:
     return f"qa:scenarios:{job_id}:scenarios"
 
 
+def user_prompt_key(report_id: str) -> str:
+    return f"qa:user-prompt:{report_id}"
+
+
+def get_user_prompt(report_id: str, max_chars: int = 2000) -> str:
+    """Return the optional user request text for scenario generation."""
+    if not report_id:
+        return ""
+
+    key = user_prompt_key(report_id)
+    try:
+        raw = _get_client().get(key)
+    except Exception as e:
+        logger.warning("Redis user prompt 조회 실패 (key=%s): %s", key, e)
+        return ""
+
+    if raw is None:
+        return ""
+
+    text = str(raw).strip()
+    if max_chars > 0 and len(text) > max_chars:
+        logger.info("Redis user prompt 길이 제한 적용: key=%s chars=%d max=%d", key, len(text), max_chars)
+        text = text[:max_chars].rstrip()
+    return text
+
+
 def meta_exists(job_id: str) -> bool:
     """멱등성 체크용 — meta 키가 이미 있으면 처리 완료된 작업."""
     try:

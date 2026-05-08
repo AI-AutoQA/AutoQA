@@ -33,7 +33,7 @@ latest_task_definition() {
     --family-prefix "$TASK_FAMILY" \
     --status ACTIVE \
     --sort DESC \
-    --max-items 1 \
+    --max-results 1 \
     --query 'taskDefinitionArns[0]' \
     --output text
 }
@@ -53,6 +53,7 @@ start_service() {
     echo "No active task definition found for family: $TASK_FAMILY" >&2
     exit 1
   fi
+  task_definition="${task_definition##*/}"
 
   aws_cli ecs update-service \
     --cluster "$CLUSTER" \

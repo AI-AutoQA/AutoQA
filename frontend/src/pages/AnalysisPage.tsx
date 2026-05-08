@@ -14,6 +14,7 @@ import {
   REPORT_ID_KEY,
   type QaLogEntry,
   type PipelineDetailStageData,
+  type PlaywrightRealtimeEvent,
   type QaWsEvent,
 } from '@/api/qaWs'
 
@@ -471,7 +472,7 @@ export default function AnalysisPage() {
   const state = (location.state ?? {}) as AnalysisLocationState
   const reportId =
     state.reportId ??
-    (typeof window !== 'undefined' ? localStorage.getItem(REPORT_ID_KEY) : null)
+    (typeof window !== 'undefined' ? sessionStorage.getItem(REPORT_ID_KEY) : null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
 
@@ -513,6 +514,49 @@ export default function AnalysisPage() {
   const graphLoadedRef = useRef(false)
   const pageAnalysisDoneRef = useRef(false)
   const readyNotifiedRef = useRef(false)
+  const progressRestoredRef = useRef(false)
+  const incrementalActiveRef = useRef(false)
+
+  // Restore prior progress state from sessionStorage on mount / reportId change
+  useEffect(() => {
+    if (!reportId || typeof window === 'undefined') return
+    try {
+      const raw = sessionStorage.getItem(`autoqa.analysis.${reportId}`)
+      if (!raw) return
+      const data = JSON.parse(raw) as {
+        steps?: InitialStep[]
+        percent?: number
+        eta?: string
+        detailStartMs?: number | null
+        scenarioReady?: boolean
+      }
+      if (Array.isArray(data.steps) && data.steps.length === INITIAL_STEPS.length) {
+        setSteps(data.steps)
+        progressRestoredRef.current = true
+      }
+      if (typeof data.percent === 'number') setPercent(data.percent)
+      if (typeof data.eta === 'string' && data.eta) setEta(data.eta)
+      if (data.detailStartMs === null || typeof data.detailStartMs === 'number') {
+        setDetailStartMs(data.detailStartMs)
+      }
+      if (typeof data.scenarioReady === 'boolean') setScenarioReady(data.scenarioReady)
+    } catch {
+      // ignore corrupt cache
+    }
+  }, [reportId])
+
+  // Persist progress state to sessionStorage so refresh / re-entry keeps it
+  useEffect(() => {
+    if (!reportId || typeof window === 'undefined') return
+    try {
+      sessionStorage.setItem(
+        `autoqa.analysis.${reportId}`,
+        JSON.stringify({ steps, percent, eta, detailStartMs, scenarioReady }),
+      )
+    } catch {
+      // ignore quota
+    }
+  }, [reportId, steps, percent, eta, detailStartMs, scenarioReady])
 
   // ============ WebSocket subscription driven by reportId ============
   useEffect(() => {
@@ -520,6 +564,7 @@ export default function AnalysisPage() {
     graphLoadedRef.current = false
     pageAnalysisDoneRef.current = false
     readyNotifiedRef.current = false
+    incrementalActiveRef.current = false
     setGraphNodes([])
     const padNum = (n: number) => String(n).padStart(2, '0')
     const startedAt = Date.now()
@@ -640,12 +685,22 @@ export default function AnalysisPage() {
       }
     }
 
+    const maybeHandleDetail = (event: QaWsEvent) => {
+      // Route any event that carries detailStage payload to the unified handler.
+      // Covers both the legacy PIPELINE_DETAIL_STAGE_CHANGED wrapper and the new
+      // direct detail-stage eventTypes (e.g. AI_SERVER_STARTING, SITE_ANALYZING…)
+      const detail = event.data as PipelineDetailStageData | null
+      if (detail && typeof detail.detailStage === 'string') {
+        handleDetailStage(event)
+        return true
+      }
+      return false
+    }
+
     const handlePageDiscover = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
+      if (maybeHandleDetail(event)) return
       switch (event.eventType) {
-        case 'PIPELINE_DETAIL_STAGE_CHANGED':
-          handleDetailStage(event)
-          break
         case 'PAGE_ANALYSIS_STARTED':
           setEta('페이지 분석 중')
           setStage(1)
@@ -655,15 +710,19 @@ export default function AnalysisPage() {
           setStage(2)
           setPercent(50)
           pageAnalysisDoneRef.current = true
-          if (
-            !applyGraph(
-              buildAnalysisGraphFromEventData(event.data, state.url),
-              'PAGE_ANALYSIS_DONE payload',
-            )
-          ) {
-            applyGraph(buildSingleUrlGraph(state.url), 'PAGE_ANALYSIS_DONE url fallback')
+          // If realtime ANALYSIS_PAGE_COMPLETED events have been driving the
+          // graph incrementally, don't overwrite it with the bulk payload.
+          if (!incrementalActiveRef.current) {
+            if (
+              !applyGraph(
+                buildAnalysisGraphFromEventData(event.data, state.url),
+                'PAGE_ANALYSIS_DONE payload',
+              )
+            ) {
+              applyGraph(buildSingleUrlGraph(state.url), 'PAGE_ANALYSIS_DONE url fallback')
+            }
+            void loadAnalysisGraph('PAGE_ANALYSIS_DONE', { force: true })
           }
-          void loadAnalysisGraph('PAGE_ANALYSIS_DONE', { force: true })
           pushLog('ok', `✓ 페이지 분석 완료 · ${event.message ?? ''}`)
           break
         case 'PAGE_ANALYSIS_FAILED':
@@ -675,10 +734,8 @@ export default function AnalysisPage() {
 
     const handleScenarioGenerate = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
+      if (maybeHandleDetail(event)) return
       switch (event.eventType) {
-        case 'PIPELINE_DETAIL_STAGE_CHANGED':
-          handleDetailStage(event)
-          break
         case 'SCENARIO_GENERATE_STARTED':
           setEta('시나리오 생성 중')
           setStage(4)
@@ -701,8 +758,8 @@ export default function AnalysisPage() {
 
     const handleExecute = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
-      if (event.eventType === 'PIPELINE_DETAIL_STAGE_CHANGED') {
-        handleDetailStage(event)
+      if (maybeHandleDetail(event)) {
+        return
       }
     }
 
@@ -710,10 +767,51 @@ export default function AnalysisPage() {
       pushLog('normal', `[${entry.source}] ${entry.message}`)
     }
 
+    // Playwright realtime events (eventVersion 2.4) — incremental graph updates
+    const handlePlaywrightEvent = (event: PlaywrightRealtimeEvent) => {
+      if (event.message) pushLog('info', `▸ ${event.message}`)
+
+      if (event.eventType === 'ANALYSIS_PAGE_COMPLETED' && event.analysis?.page) {
+        const page = event.analysis.page
+        const isError = page.status !== 'analyzed_successfully'
+        const nodeId = `page-${page.pageIndex}`
+        const parentId =
+          page.discoveredFrom?.pageIndex != null
+            ? `page-${page.discoveredFrom.pageIndex}`
+            : null
+        const nextNode: AnalysisGraphNode = {
+          id: nodeId,
+          parent: parentId,
+          name: page.title || page.url,
+          type: derivePageType(page.url),
+          status: isError ? page.failureReason ?? 'ERROR' : 'ANALYZED',
+          url: page.url,
+          isError,
+        }
+        incrementalActiveRef.current = true
+        graphLoadedRef.current = true
+        setGraphNodes((prev) => {
+          const idx = prev.findIndex((n) => n.id === nodeId)
+          if (idx >= 0) {
+            const updated = prev.slice()
+            updated[idx] = nextNode
+            return updated
+          }
+          return [...prev, nextNode]
+        })
+      }
+
+      if (event.eventType === 'ANALYSIS_ARTIFACTS_READY') {
+        pageAnalysisDoneRef.current = true
+      }
+    }
+
     const client = connectQaSocket(reportId, {
       onConnect: () => {
-        setStage(1)
-        setEta('분석 요청됨')
+        if (!progressRestoredRef.current) {
+          setStage(1)
+          setEta('분석 요청됨')
+        }
         pushLog('info', `▸ WebSocket 연결됨 · report ${reportId.slice(0, 8)}…`)
       },
       onSubscribe: (destination) => {
@@ -723,6 +821,7 @@ export default function AnalysisPage() {
       onScenarioGenerate: handleScenarioGenerate,
       onExecute: handleExecute,
       onLog: handleLog,
+      onPlaywrightEvent: handlePlaywrightEvent,
       onError: (e) => {
         pushLog('warn', `⚠ WebSocket 오류 · ${e instanceof Error ? e.message : '알 수 없음'}`)
       },
@@ -945,18 +1044,18 @@ export default function AnalysisPage() {
       return node
     }
 
-    // Seed root node from the URL the user submitted on MainPage.
-    // Child nodes will be populated from REST after PAGE_ANALYSIS_DONE (next step).
-    const rootUrl = state.url ?? '—'
-    const rootData: PageType = {
-      name: rootUrl,
-      type: 'ROOT',
-      status: '—',
-      url: rootUrl,
-    }
-    const fallbackRoot = addNode(null, rootData, new THREE.Vector3(0, 0, 0))
-
+    // Don't render any nodes until at least one page has been analyzed.
+    // The first analyzed page (or graphNodes from REST) becomes the root.
     if (graphNodes.length > 0) {
+      const rootUrl = state.url ?? '—'
+      const rootData: PageType = {
+        name: rootUrl,
+        type: 'ROOT',
+        status: '—',
+        url: rootUrl,
+      }
+      const fallbackRoot = addNode(null, rootData, new THREE.Vector3(0, 0, 0))
+
       const byId = new Map(graphNodes.map((node) => [node.id, node]))
       const childrenByParent = new Map<string | null, AnalysisGraphNode[]>()
       graphNodes.forEach((node) => {
@@ -1325,7 +1424,11 @@ export default function AnalysisPage() {
                 className="btn primary ready"
                 onClick={() => {
                   if (typeof window !== 'undefined') {
-                    localStorage.removeItem(REPORT_ID_KEY)
+                    sessionStorage.removeItem(REPORT_ID_KEY)
+                    if (reportId) {
+                      sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
+                      sessionStorage.removeItem(`autoqa.progress.${reportId}`)
+                    }
                   }
                   navigate('/qa/scenario', {
                     state: { reportId, url: state.url },
@@ -1353,7 +1456,11 @@ export default function AnalysisPage() {
           onCancel={() => setAbortConfirmOpen(false)}
           onConfirm={() => {
             if (typeof window !== 'undefined') {
-              localStorage.removeItem(REPORT_ID_KEY)
+              sessionStorage.removeItem(REPORT_ID_KEY)
+              if (reportId) {
+                sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
+                sessionStorage.removeItem(`autoqa.progress.${reportId}`)
+              }
             }
             setAbortConfirmOpen(false)
             navigate('/main')

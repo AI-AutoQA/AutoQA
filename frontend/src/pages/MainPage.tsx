@@ -86,7 +86,7 @@ export default function MainPage() {
   const [authMsg, setAuthMsg] = useState<string | null>(null)
   const [authPrompt, setAuthPrompt] = useState('')
   const [activeReportId, setActiveReportId] = useState<string | null>(() =>
-    typeof window !== 'undefined' ? localStorage.getItem(REPORT_ID_KEY) : null,
+    typeof window !== 'undefined' ? sessionStorage.getItem(REPORT_ID_KEY) : null,
   )
   const [stageMessage, setStageMessage] = useState<string>('분석 시작 중')
   const [stagePercent, setStagePercent] = useState<number>(0)
@@ -131,12 +131,34 @@ export default function MainPage() {
   // Subscribe to QA pipeline events to display current stage + progress
   useEffect(() => {
     if (!isRunning || !activeReportId) return
-    setStageMessage('분석 시작 중')
-    setStagePercent(0)
+    const cacheKey = `autoqa.progress.${activeReportId}`
+    let restored = false
+    try {
+      const raw = sessionStorage.getItem(cacheKey)
+      if (raw) {
+        const data = JSON.parse(raw) as {
+          stageMessage?: string
+          stagePercent?: number
+        }
+        if (typeof data.stageMessage === 'string' && data.stageMessage) {
+          setStageMessage(data.stageMessage)
+          restored = true
+        }
+        if (typeof data.stagePercent === 'number') {
+          setStagePercent(Math.max(0, Math.min(100, data.stagePercent)))
+          restored = true
+        }
+      }
+    } catch {
+      // ignore corrupt cache
+    }
+    if (!restored) {
+      setStageMessage('분석 시작 중')
+      setStagePercent(0)
+    }
     const handleEvent = (event: QaWsEvent) => {
-      if (event.eventType !== 'PIPELINE_DETAIL_STAGE_CHANGED') return
       const detail = event.data as PipelineDetailStageData | null
-      if (!detail) return
+      if (!detail || typeof detail.detailStage !== 'string') return
       if (typeof detail.detailMessage === 'string' && detail.detailMessage) {
         setStageMessage(detail.detailMessage)
       }
@@ -154,9 +176,22 @@ export default function MainPage() {
     }
   }, [isRunning, activeReportId])
 
-  // Resync from localStorage when window regains focus (covers AnalysisPage clearing the key)
+  // Persist hero progress to sessionStorage so refresh keeps the visible state
   useEffect(() => {
-    const sync = () => setActiveReportId(localStorage.getItem(REPORT_ID_KEY))
+    if (!isRunning || !activeReportId) return
+    try {
+      sessionStorage.setItem(
+        `autoqa.progress.${activeReportId}`,
+        JSON.stringify({ stageMessage, stagePercent }),
+      )
+    } catch {
+      // ignore quota errors
+    }
+  }, [isRunning, activeReportId, stageMessage, stagePercent])
+
+  // Resync from sessionStorage when window regains focus (covers AnalysisPage clearing the key)
+  useEffect(() => {
+    const sync = () => setActiveReportId(sessionStorage.getItem(REPORT_ID_KEY))
     window.addEventListener('focus', sync)
     document.addEventListener('visibilitychange', sync)
     return () => {
@@ -235,11 +270,16 @@ export default function MainPage() {
     setAuthMsg(null)
     try {
       const promptTrimmed = authPrompt.trim()
+      const idTrimmed = authId.trim()
+      const hasCredentials = idTrimmed.length > 0 && authPw.length > 0
       const res = await qaApi.start({
         page_url: trimmed,
-        ...(promptTrimmed ? { prompt: promptTrimmed } : {}),
+        ...(promptTrimmed ? { user_prompt: promptTrimmed } : {}),
+        ...(hasCredentials
+          ? { credentials: { username: idTrimmed, password: authPw } }
+          : {}),
       })
-      localStorage.setItem(REPORT_ID_KEY, res.report_id)
+      sessionStorage.setItem(REPORT_ID_KEY, res.report_id)
       setActiveReportId(res.report_id)
       setAuthModalOpen(false)
       navigate('/analysis', {

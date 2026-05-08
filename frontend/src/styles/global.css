@@ -1202,6 +1202,87 @@
   .scen-detail-action.t-RETURN {
     color: #bfdbfe;
   }
+  /* Priority badges (P0/P1/P2) used for both list items and detail head */
+  .scen-priority {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: 999px;
+    text-transform: uppercase;
+  }
+  .scen-priority.p-P0,
+  .scen-detail-action.p-P0 {
+    color: #ffb4c0;
+    background: rgba(255, 134, 153, 0.14);
+    box-shadow: inset 0 0 0 1px rgba(255, 134, 153, 0.35);
+  }
+  .scen-priority.p-P1,
+  .scen-detail-action.p-P1 {
+    color: #fde047;
+    background: rgba(253, 224, 71, 0.1);
+    box-shadow: inset 0 0 0 1px rgba(253, 224, 71, 0.3);
+  }
+  .scen-priority.p-P2,
+  .scen-detail-action.p-P2 {
+    color: #99ddff;
+    background: rgba(140, 205, 255, 0.1);
+    box-shadow: inset 0 0 0 1px rgba(140, 205, 255, 0.3);
+  }
+  .scen-detail-action {
+    display: inline-block;
+    width: fit-content;
+    padding: 3px 10px;
+    border-radius: 999px;
+  }
+  .scen-row-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .scen-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .scen-detail-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+  .scen-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    color: rgba(200, 225, 255, 0.7);
+    background: rgba(255, 255, 255, 0.04);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .scen-suite-sub {
+    margin-top: 4px;
+    font-family: var(--font-body);
+    font-size: 13px;
+    color: rgba(220, 235, 255, 0.7);
+    font-weight: 500;
+    max-width: 480px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sd-step-type {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    font-weight: 700;
+    color: var(--accent);
+    margin-right: 6px;
+  }
   .scen-detail-name {
     font-family: var(--font-display);
     font-weight: 700;

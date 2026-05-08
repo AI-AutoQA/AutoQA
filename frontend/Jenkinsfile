@@ -11,11 +11,16 @@
 pipeline {
     agent any
 
+    options {
+        disableConcurrentBuilds()
+    }
+
     environment {
         IMAGE_NAME       = 'autoqa/frontend'
         IMAGE_TAG        = "${BUILD_NUMBER}"
         COMPOSE_FILE     = '/opt/autoqa/docker-compose.yml'
         COMPOSE_ENV_FILE = '/opt/autoqa/.env'
+        DOCKER_LOCK      = '/tmp/autoqa-host-docker-daemon.lock'
     }
 
     stages {
@@ -88,10 +93,15 @@ pipeline {
         stage('Docker 빌드') {
             steps {
                 sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
                     docker build \
-                        -t ${IMAGE_NAME}:${IMAGE_TAG} \
-                        -t ${IMAGE_NAME}:latest \
+                        -t "${IMAGE_NAME}:${IMAGE_TAG}" \
+                        -t "${IMAGE_NAME}:latest" \
                         ./frontend
+LOCKED
                 """
             }
         }
@@ -99,17 +109,29 @@ pipeline {
         stage('배포') {
             steps {
                 sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
                     docker compose \
-                        --env-file ${COMPOSE_ENV_FILE} \
-                        -f ${COMPOSE_FILE} \
+                        --env-file "${COMPOSE_ENV_FILE}" \
+                        -f "${COMPOSE_FILE}" \
                         up -d --no-deps --force-recreate frontend
+LOCKED
                 """
             }
         }
 
         stage('이미지 정리') {
             steps {
-                sh "docker image prune -f"
+                sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
+                    docker image prune -f
+LOCKED
+                """
             }
         }
     }

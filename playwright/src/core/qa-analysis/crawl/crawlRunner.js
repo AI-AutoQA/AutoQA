@@ -216,8 +216,6 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   let robotsDisallowedCount = 0;
   let pageIndex            = 0;  // monotonic counter used for directory naming
   let stopReason           = 'queue_exhausted';
-  const pageGraphIndex     = new Map();
-
   const emit = async (event) => {
     if (typeof onEvent !== 'function') return;
     await onEvent(event).catch(() => {});
@@ -269,17 +267,6 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           parentPageIndex: null,
           parentDedupKey:  null,
           parentUrl:       null,
-        });
-        recordRealtimePageGraphIndex(pageGraphIndex, {
-          pageIndex,
-          url: startUrl,
-          depth: 0,
-          dedupKey: startIdentity.dedupKey,
-          artifactSafeName: pageSlug,
-          status: 'queued',
-          parentPageIndex: null,
-          parentDedupKey: null,
-          parentUrl: null,
         });
         totalQueueEnqueued = 1;
       }
@@ -479,8 +466,6 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           await emitAnalysisPageUpdated(emit, {
             page: pageUpdate,
             progress: buildAnalysisProgress(),
-            graph,
-            pageGraphIndex,
           });
           continue;
         }
@@ -516,8 +501,6 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             await emitAnalysisPageUpdated(emit, {
               page: skippedUpdate,
               progress: buildAnalysisProgress(),
-              graph,
-              pageGraphIndex,
             });
             console.log(`[crawl] page ${bIdx} already analyzed in a prior run — skipping`);
             continue;
@@ -541,8 +524,6 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             await emitAnalysisPageUpdated(emit, {
               page: outOfScopeUpdate,
               progress: buildAnalysisProgress(),
-              graph,
-              pageGraphIndex,
             });
             continue;
           case 'manual_verification_required':
@@ -564,8 +545,6 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             await emitAnalysisPageUpdated(emit, {
               page: manualUpdate,
               progress: buildAnalysisProgress(),
-              graph,
-              pageGraphIndex,
             });
             continue;
           default:
@@ -619,17 +598,6 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             parentPageIndex: bIdx,
             parentDedupKey:  identity.dedupKey,
             parentUrl:       url,
-          });
-          recordRealtimePageGraphIndex(pageGraphIndex, {
-            pageIndex,
-            url: nextUrl,
-            depth: depth + 1,
-            dedupKey: nextId.dedupKey,
-            artifactSafeName: pg2Slug,
-            status: 'queued',
-            parentPageIndex: bIdx,
-            parentDedupKey: identity.dedupKey,
-            parentUrl: url,
           });
           totalQueueEnqueued++;
           enqueuedThis++;
@@ -703,11 +671,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
         await emitAnalysisPageUpdated(emit, {
           page: analyzedUpdate,
           pageReport,
-          pageNodes,
-          pageElements,
           progress: buildAnalysisProgress(),
-          graph,
-          pageGraphIndex,
         });
 
         console.log(`[crawl] page ${bIdx} analyzed — next frontier: +${enqueuedThis}  total: ${nextFrontier.length}`);
@@ -918,10 +882,8 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   };
 }
 
-async function emitAnalysisPageUpdated(emit, { page, pageReport = null, pageNodes = [], pageElements = [], progress, graph, pageGraphIndex = null }) {
-  recordRealtimePageGraphIndex(pageGraphIndex, page);
-  const graphDelta = buildRealtimeGraphDelta({ graph, page, pageGraphIndex });
-  const pageSummary = buildRealtimePageSummary({ page, pageReport, pageNodes, pageElements, graphDelta });
+async function emitAnalysisPageUpdated(emit, { page, pageReport = null, progress }) {
+  const pageSummary = buildRealtimePageSummary({ page, pageReport });
   const log = buildAnalysisPageLog(pageSummary);
 
   await emit({
@@ -933,142 +895,30 @@ async function emitAnalysisPageUpdated(emit, { page, pageReport = null, pageNode
     progress,
     analysis: {
       page: pageSummary,
-      graph: graphDelta,
     },
   });
 }
 
-function buildRealtimePageSummary({ page, pageReport, pageNodes, pageElements, graphDelta = null }) {
+function buildRealtimePageSummary({ page, pageReport }) {
   const status = page?.status ?? null;
-  const pageIndex = page?.pageIndex ?? null;
-  const connectedPageIndexes = uniqueNumbers(
-    (graphDelta?.edges ?? [])
-      .flatMap((edge) => [edge.fromPageIndex, edge.toPageIndex])
-      .concat(page?.parentPageIndex)
-      .filter((index) => index !== pageIndex),
-  );
+  const pageUrl = pageReport?.page?.finalUrl ?? pageReport?.url ?? page?.url ?? null;
   return compactRealtimeObject({
     pageIndex: page?.pageIndex ?? null,
-    url: pageReport?.page?.finalUrl ?? pageReport?.url ?? page?.url ?? null,
+    url: pageUrl,
+    path: buildRealtimeUrlPath(pageUrl),
     title: pageReport?.page?.title ?? pageReport?.title ?? null,
-    depth: page?.depth ?? null,
     status,
-    statusLabel: analysisStatusLabel(status),
     failureReason: page?.error ?? page?.reason ?? null,
-    parentPageIndex: page?.parentPageIndex ?? null,
-    connectedPageIndexes,
-    elements: {
-      elementCount: pageReport?.elementCount ?? pageElements.length ?? 0,
-      triggerCandidateCount: page?.phase1Summary?.triggerCandidateCount ?? 0,
-    },
+    discoveredFrom: buildRealtimeDiscoveredFrom(page),
   });
 }
 
-function recordRealtimePageGraphIndex(pageGraphIndex, page) {
-  if (!pageGraphIndex || !page?.dedupKey) return;
-  const previous = pageGraphIndex.get(page.dedupKey) ?? {};
-  pageGraphIndex.set(page.dedupKey, compactRealtimeObject({
-    ...previous,
-    pageIndex: page.pageIndex ?? previous.pageIndex,
-    url: page.url ?? previous.url,
-    depth: page.depth ?? previous.depth,
-    dedupKey: page.dedupKey,
-    status: page.status ?? previous.status,
-    artifactSafeName: page.artifactSafeName ?? previous.artifactSafeName,
-    parentPageIndex: page.parentPageIndex ?? previous.parentPageIndex,
-    parentDedupKey: page.parentDedupKey ?? previous.parentDedupKey,
-    parentUrl: page.parentUrl ?? previous.parentUrl,
-  }));
-}
-
-function buildRealtimeGraphDelta({ graph, page, pageGraphIndex }) {
-  const nodes = graph?.nodes ?? {};
-  const edges = graph?.edges ?? {};
-  const currentDedupKey = page?.dedupKey ?? null;
-  const currentNode = currentDedupKey ? nodes[currentDedupKey] : null;
-  const deltaNodes = new Map();
-  const deltaEdges = new Map();
-
-  addRealtimeGraphNode(deltaNodes, buildRealtimeGraphNodeFromPage(page));
-  addRealtimeGraphNode(deltaNodes, compactRealtimeObject({
-    pageIndex: page?.parentPageIndex,
-    url: page?.parentUrl,
-  }));
-  addRealtimeGraphEdge(deltaEdges, compactRealtimeObject({
-    fromPageIndex: page?.parentPageIndex,
-    toPageIndex: page?.pageIndex,
-    edgeType: 'discovered',
-  }));
-
-  if (!currentNode) {
-    return compactRealtimeObject({
-      nodes: [...deltaNodes.values()],
-      edges: [...deltaEdges.values()],
-    });
-  }
-
-  const nodeIdToDedupKey = new Map(Object.entries(nodes).map(([dedupKey, node]) => [node.nodeId, dedupKey]));
-
-  for (const edge of Object.values(edges)) {
-    if (!edge) continue;
-    if (edge.fromNodeId === currentNode.nodeId) {
-      const targetKey = nodeIdToDedupKey.get(edge.toNodeId);
-      addRealtimeGraphNode(deltaNodes, summarizeRealtimeGraphNode(targetKey, nodes[targetKey], pageGraphIndex));
-      addRealtimeGraphEdge(deltaEdges, summarizeRealtimeGraphEdge(edge, nodeIdToDedupKey, pageGraphIndex));
-    } else if (edge.toNodeId === currentNode.nodeId) {
-      const sourceKey = nodeIdToDedupKey.get(edge.fromNodeId);
-      addRealtimeGraphNode(deltaNodes, summarizeRealtimeGraphNode(sourceKey, nodes[sourceKey], pageGraphIndex));
-      addRealtimeGraphEdge(deltaEdges, summarizeRealtimeGraphEdge(edge, nodeIdToDedupKey, pageGraphIndex));
-    }
-  }
-
+function buildRealtimeDiscoveredFrom(page) {
+  if (!Number.isFinite(Number(page?.parentPageIndex)) && !page?.parentUrl) return null;
   return compactRealtimeObject({
-    nodes: [...deltaNodes.values()],
-    edges: [...deltaEdges.values()].slice(0, 60),
-  });
-}
-
-function uniqueNumbers(values) {
-  return [...new Set(values.filter((value) => Number.isFinite(Number(value))).map(Number))].sort((a, b) => a - b);
-}
-
-function addRealtimeGraphNode(nodeMap, node) {
-  if (!node?.pageIndex) return;
-  nodeMap.set(node.pageIndex, node);
-}
-
-function addRealtimeGraphEdge(edgeMap, edge) {
-  if (!edge?.fromPageIndex || !edge?.toPageIndex) return;
-  edgeMap.set(`${edge.fromPageIndex}->${edge.toPageIndex}`, edge);
-}
-
-function buildRealtimeGraphNodeFromPage(page) {
-  return compactRealtimeObject({
-    pageIndex: page?.pageIndex,
-    url: page?.url,
-    status: page?.status,
-  });
-}
-
-function summarizeRealtimeGraphNode(dedupKey, node, pageGraphIndex) {
-  if (!dedupKey || !node) return null;
-  const pageMeta = pageGraphIndex?.get(dedupKey) ?? {};
-  return compactRealtimeObject({
-    pageIndex: pageMeta.pageIndex,
-    url: pageMeta.url ?? node.representativeUrl,
-    status: pageMeta.status ?? node.analysisStatus,
-  });
-}
-
-function summarizeRealtimeGraphEdge(edge, nodeIdToDedupKey, pageGraphIndex) {
-  const fromDedupKey = nodeIdToDedupKey.get(edge.fromNodeId);
-  const toDedupKey = nodeIdToDedupKey.get(edge.toNodeId);
-  const fromMeta = fromDedupKey ? pageGraphIndex?.get(fromDedupKey) ?? {} : {};
-  const toMeta = toDedupKey ? pageGraphIndex?.get(toDedupKey) ?? {} : {};
-  return compactRealtimeObject({
-    fromPageIndex: fromMeta.pageIndex,
-    toPageIndex: toMeta.pageIndex,
-    edgeType: edge.edgeType,
+    pageIndex: page?.parentPageIndex ?? null,
+    url: page?.parentUrl ?? null,
+    path: buildRealtimeUrlPath(page?.parentUrl),
   });
 }
 
@@ -1077,10 +927,22 @@ function compactRealtimeObject(value) {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
 }
 
+function buildRealtimeUrlPath(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    let urlPath = new URL(rawUrl).pathname.replace(/\/+/g, '/');
+    if (urlPath.length > 1 && urlPath.endsWith('/')) urlPath = urlPath.slice(0, -1);
+    try { return decodeURIComponent(urlPath || '/'); }
+    catch { return urlPath || '/'; }
+  } catch {
+    return null;
+  }
+}
+
 function buildAnalysisPageLog(page) {
   const title = page.title ? ` (${page.title})` : '';
   const reason = page.failureReason ? ` 이유: ${page.failureReason}` : '';
-  return `페이지 ${page.pageIndex ?? '-'} 분석 ${page.statusLabel}: ${page.url ?? '-'}${title}. 요소 ${page.elements.elementCount}개, 후보 ${page.elements.triggerCandidateCount}개.${reason}`;
+  return `페이지 ${page.pageIndex ?? '-'} 분석 ${analysisStatusLabel(page.status)}: ${page.url ?? '-'}${title}.${reason}`;
 }
 
 function analysisStatusLabel(status) {

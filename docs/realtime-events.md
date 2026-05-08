@@ -8,7 +8,7 @@
 - 사람이 보는 타임라인 문구는 `message` 필드에 한국어로 보낸다.
 - 원본 DOM, 전체 리포트, 전체 시나리오 결과, 이미지/영상 바이너리는 보내지 않는다.
 - 전체 데이터가 필요하면 이벤트에 포함된 분석 리포트 S3 링크를 다시 조회한다.
-- 그래프는 Frontend가 realtime `nodes`/`edges`로 직접 그린다. 그래프용 S3 산출물 링크는 realtime 이벤트에 넣지 않는다.
+- 분석 그래프는 Frontend가 페이지 단위 이벤트의 `analysis.page.discoveredFrom`을 누적해 구성한다.
 - `log`는 기존 호환용으로만 허용한다. 새 이벤트에서는 `message`와 중복이면 생략한다.
 
 ## 전송 경로
@@ -28,7 +28,7 @@ autoqa:progress:log:{jobId}  # 최근 이벤트 로그 리스트
 autoqa:status:{jobId}        # 최신 상태 스냅샷
 ```
 
-기존 `kind: "log"`, `kind: "status"` 메시지는 유지된다. 새 화면은 `kind: "realtime-event"`, `eventVersion: "2.3"` 메시지를 사용한다.
+기존 `kind: "log"`, `kind: "status"` 메시지는 유지된다. 새 화면은 `kind: "realtime-event"`, `eventVersion: "2.4"` 메시지를 사용한다.
 
 ## 공통 Envelope
 
@@ -36,7 +36,7 @@ autoqa:status:{jobId}        # 최신 상태 스냅샷
 
 ```json
 {
-  "eventVersion": "2.3",
+  "eventVersion": "2.4",
   "producer": "playwright-worker",
   "kind": "realtime-event",
   "eventType": "ANALYSIS_PAGE_COMPLETED",
@@ -48,13 +48,13 @@ autoqa:status:{jobId}        # 최신 상태 스냅샷
   "testType": "crawl",
   "stage": "analysis",
   "status": "RUNNING",
-  "message": "페이지 3 분석 완료: https://example.com/products. 요소 48개, 후보 18개."
+  "message": "페이지 3 분석 완료: https://example.com/products (Products)."
 }
 ```
 
 | 필드 | 설명 |
 |---|---|
-| `eventVersion` | 구조화 이벤트 버전. 현재 `2.3`. |
+| `eventVersion` | 구조화 이벤트 버전. 현재 `2.4`. |
 | `kind` | 구조화 이벤트는 항상 `realtime-event`. |
 | `eventType` | 이벤트 종류. 아래 목록 참고. |
 | `timestamp` | 이벤트 발생 시각. |
@@ -100,39 +100,27 @@ autoqa:status:{jobId}        # 최신 상태 스냅샷
 
 ### `ANALYSIS_PAGE_COMPLETED`
 
-페이지 하나의 분석이 끝날 때마다 발행된다. 페이지 카드에 필요한 현재 페이지 요약과, Frontend 그래프 upsert에 필요한 최소 `nodes`/`edges`만 보낸다.
+페이지 하나의 분석이 끝날 때마다 발행된다. 전체 사이트 그래프나 연결 목록은 보내지 않고, 현재 페이지가 어떤 페이지에서 발견되었는지에 대한 최소 연결 정보만 보낸다. Frontend는 각 페이지 이벤트를 누적해 URL 탐색 그래프를 구성한다.
 
 ```json
 {
   "eventType": "ANALYSIS_PAGE_COMPLETED",
   "stage": "analysis",
   "status": "RUNNING",
-  "message": "페이지 3 분석 완료: https://example.com/products (Products). 요소 48개, 후보 18개.",
+  "message": "페이지 3 분석 완료: https://example.com/products (Products).",
   "progress": { "scope": "analysis", "unit": "page", "current": 3, "total": 10, "percent": 30 },
   "analysis": {
     "page": {
       "pageIndex": 3,
       "url": "https://example.com/products",
+      "path": "/products",
       "title": "Products",
-      "depth": 1,
       "status": "analyzed_successfully",
-      "statusLabel": "완료",
-      "parentPageIndex": 1,
-      "connectedPageIndexes": [1, 5],
-      "elements": {
-        "elementCount": 48,
-        "triggerCandidateCount": 18
+      "discoveredFrom": {
+        "pageIndex": 1,
+        "url": "https://example.com",
+        "path": "/"
       }
-    },
-    "graph": {
-      "nodes": [
-        { "pageIndex": 3, "url": "https://example.com/products", "status": "analyzed_successfully" },
-        { "pageIndex": 5, "url": "https://example.com/products/detail", "status": "queued" }
-      ],
-      "edges": [
-        { "fromPageIndex": 1, "toPageIndex": 3, "edgeType": "normal_discovery" },
-        { "fromPageIndex": 3, "toPageIndex": 5, "edgeType": "normal_discovery" }
-      ]
     }
   }
 }
@@ -145,26 +133,20 @@ autoqa:status:{jobId}        # 최신 상태 스냅샷
   "eventType": "ANALYSIS_PAGE_COMPLETED",
   "stage": "analysis",
   "status": "RUNNING",
-  "message": "페이지 4 분석 확인 필요: https://example.com/login. 요소 0개, 후보 0개. 이유: 자동화 방지 화면이 감지되었습니다.",
+  "message": "페이지 4 분석 확인 필요: https://example.com/login. 이유: 자동화 방지 화면이 감지되었습니다.",
   "progress": { "scope": "analysis", "unit": "page", "current": 4, "total": 10, "percent": 40 },
   "analysis": {
     "page": {
       "pageIndex": 4,
       "url": "https://example.com/login",
-      "depth": 1,
+      "path": "/login",
       "status": "manual_verification_required",
-      "statusLabel": "확인 필요",
       "failureReason": "자동화 방지 화면이 감지되었습니다.",
-      "parentPageIndex": 1,
-      "connectedPageIndexes": [1],
-      "elements": {
-        "elementCount": 0,
-        "triggerCandidateCount": 0
+      "discoveredFrom": {
+        "pageIndex": 3,
+        "url": "https://example.com/products",
+        "path": "/products"
       }
-    },
-    "graph": {
-      "nodes": [{ "pageIndex": 4, "url": "https://example.com/login", "status": "manual_verification_required" }],
-      "edges": [{ "fromPageIndex": 1, "toPageIndex": 4, "edgeType": "auth_gate" }]
     }
   }
 }
@@ -172,11 +154,9 @@ autoqa:status:{jobId}        # 최신 상태 스냅샷
 
 Frontend 처리:
 
-- `analysis.graph.nodes`와 `analysis.graph.edges`를 page index 기준으로 upsert한다.
-- 그래프 카운트는 Frontend의 현재 `nodes`/`edges` 상태에서 계산한다.
-- `analysis.page.parentPageIndex`로 이 페이지가 어떤 페이지에서 발견되어 넘어왔는지 표시한다.
-- `analysis.page.connectedPageIndexes`로 현재 페이지와 연결된 page index 목록을 표시한다.
-- `analysis.page.pageIndex` 기준으로 페이지 카드를 upsert한다.
+- `analysis.page.pageIndex`를 node id로 사용해 페이지 카드와 그래프 node를 upsert한다.
+- `analysis.page.discoveredFrom.pageIndex`가 있으면 `discoveredFrom.pageIndex -> pageIndex` edge를 만든다.
+- 그래프 카운트는 Frontend의 누적 `nodes`/`edges` 상태에서 계산한다.
 - `analysis.page.failureReason`이 있으면 실패/확인 필요 이유로 표시한다.
 - 타임라인에는 `message`를 그대로 표시한다.
 

@@ -20,7 +20,7 @@ import redis from './redisClient.js';
 const STATUS_TTL_SEC      = parseInt(process.env.REDIS_STATUS_TTL_SEC      || '3600', 10); // 1h
 const PROGRESS_LOG_MAX    = parseInt(process.env.REDIS_PROGRESS_LOG_MAX    || '500',  10);
 const PROGRESS_LOG_TTL_SEC= parseInt(process.env.REDIS_PROGRESS_LOG_TTL_SEC|| '3600', 10);
-const REALTIME_EVENT_VERSION = '2.3';
+const REALTIME_EVENT_VERSION = '2.4';
 
 const channel = (jobId)    => `autoqa:progress:${jobId}`;
 const statusKey = (jobId)  => `autoqa:status:${jobId}`;

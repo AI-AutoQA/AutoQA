@@ -55,7 +55,7 @@
 
     /* Layout */
     --header-height: 72px;
-    --content-max-width: 1620px;
+    --content-max-width: 1920px;
 
     /* Transition */
     --transition: 250ms ease;
@@ -242,7 +242,6 @@
     width: 100%;
     max-width: var(--content-max-width);
     margin-inline: auto;
-    padding-inline: 1.5rem;
     padding-block: 2rem;
   }
 
@@ -1387,6 +1386,12 @@
   }
   .scen-execute-card .section-title {
     text-align: center;
+  }
+  .scen-execute-actions {
+    display: grid;
+    grid-template-columns: 1fr 2fr;
+    gap: 10px;
+    width: 100%;
   }
   .exec-ring {
     width: 110px;
@@ -3582,69 +3587,24 @@
     color: #86efac;
   }
 
-  /* Auth skip checkbox row */
-  .auth-skip {
+  /* Account group (optional ID/PW) */
+  .auth-account-group {
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 12px;
-    padding: 12px 14px;
-    border-radius: 12px;
-    background: rgba(255, 255, 255, 0.03);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-    cursor: pointer;
-    margin-top: 6px;
-    transition: all 0.2s ease;
   }
-  .auth-skip:hover {
-    background: rgba(140, 205, 255, 0.06);
-    box-shadow: inset 0 0 0 1px rgba(180, 220, 255, 0.2);
-  }
-  .auth-skip input[type='checkbox'] {
-    position: absolute;
-    opacity: 0;
-    pointer-events: none;
-  }
-  .auth-skip-box {
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
-    flex-shrink: 0;
+  .auth-account-head {
     display: flex;
     align-items: center;
-    justify-content: center;
-    background: rgba(255, 255, 255, 0.04);
-    box-shadow: inset 0 0 0 1.5px rgba(180, 220, 255, 0.35);
-    transition: all 0.18s ease;
-    color: transparent;
+    gap: 10px;
+    margin-bottom: 2px;
   }
-  .auth-skip-box svg {
-    width: 16px;
-    height: 16px;
-  }
-  .auth-skip input:checked + .auth-skip-box {
-    background: var(--accent);
-    box-shadow:
-      inset 0 0 0 1.5px var(--accent),
-      0 0 12px rgba(140, 205, 255, 0.4);
-    color: #0a1428;
-  }
-  .auth-skip-text {
+  .auth-account-title {
     font-family: var(--font-body);
     font-size: 14px;
-    font-weight: 600;
-    color: rgba(230, 240, 255, 0.85);
-  }
-  .pw-form.skip-mode .field:not(.auth-prompt-field) .input {
-    opacity: 0.4;
-    pointer-events: none;
-  }
-  .pw-form.skip-mode .field:not(.auth-prompt-field) label {
-    opacity: 0.4;
-  }
-  .pw-form.skip-mode .auth-prompt-field,
-  .pw-form.skip-mode .auth-prompt-field * {
-    opacity: 1 !important;
-    pointer-events: auto !important;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: rgba(230, 240, 255, 0.92);
   }
 
   /* Auth target-site modal — kill glass overlay so prompt textarea doesn't look boxed-in */
@@ -3757,7 +3717,7 @@
     max-width: 1620px;
     margin: 0 auto;
     display: grid;
-    grid-template-columns: 1.1fr 1fr;
+    grid-template-columns: 2.2fr 1fr;
     gap: 20px;
     height: calc(100vh - 128px);
     min-height: 0;
@@ -4002,32 +3962,69 @@
   .feed-panel .section-head {
     flex-shrink: 0;
     margin-bottom: 0;
+    align-items: flex-start;
   }
   .feed-panel .section-meta {
     color: rgba(220, 235, 255, 0.8);
   }
 
+  .feed-total-elapsed {
+    margin-top: 4px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: rgba(220, 235, 255, 0.7);
+  }
+
+  /* Abort confirmation modal */
+  .abort-confirm-modal {
+    width: 100%;
+    max-width: 600px;
+    padding: 48px 36px;
+  }
+  .abort-confirm-sub {
+    margin-top: 14px;
+    font-family: var(--font-body);
+    font-size: 15px;
+    color: rgba(220, 235, 255, 0.72);
+    line-height: 1.6;
+  }
+  .abort-confirm-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-top: 56px;
+  }
+
   .log-steps {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    flex-shrink: 0;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+    justify-content: space-between;
   }
   .log-steps .step {
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 12px 14px;
-    border-radius: 12px;
+    padding: 18px 18px;
+    border-radius: 14px;
     background: rgba(255, 255, 255, 0.025);
     transition: all 0.3s;
+    flex: 1;
+    min-height: 0;
   }
   .log-steps .step.done {
-    background: rgba(255, 255, 255, 0.06);
+    background: rgba(110, 231, 183, 0.08);
+    box-shadow: inset 0 0 0 1px rgba(110, 231, 183, 0.28);
   }
   .log-steps .step.active {
-    background: rgba(255, 255, 255, 0.06);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+    background: rgba(140, 205, 255, 0.14);
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.5),
+      0 0 24px rgba(140, 205, 255, 0.2);
   }
   .log-steps .idx {
     width: 24px;
@@ -4039,13 +4036,46 @@
     background: rgba(255, 255, 255, 0.05);
     font-family: var(--font-mono);
     font-size: 13px;
+    font-weight: 700;
     color: var(--ink-dim);
     flex-shrink: 0;
+    transition: all 0.3s;
   }
-  .log-steps .step.done .idx,
+  .log-steps .step.done .idx {
+    background: linear-gradient(135deg, #6ee7b7, #34d399);
+    color: #0a1428;
+    box-shadow: 0 0 14px rgba(110, 231, 183, 0.5);
+  }
   .log-steps .step.active .idx {
-    background: rgba(255, 255, 255, 0.14);
-    color: var(--accent);
+    background: var(--accent);
+    color: #0a1428;
+    animation: log-step-pulse 1.4s ease-in-out infinite;
+  }
+  @keyframes log-step-pulse {
+    0%,
+    100% {
+      box-shadow:
+        0 0 0 0 rgba(140, 205, 255, 0.55),
+        0 0 14px rgba(140, 205, 255, 0.45);
+      transform: scale(1);
+    }
+    50% {
+      box-shadow:
+        0 0 0 6px rgba(140, 205, 255, 0),
+        0 0 26px rgba(140, 205, 255, 0.85);
+      transform: scale(1.08);
+    }
+  }
+  .log-steps .step.active .step-name {
+    color: #fff;
+    font-weight: 700;
+  }
+  .log-steps .step.done .step-name {
+    color: rgba(220, 245, 230, 0.95);
+  }
+  .log-steps .step.active .step-time,
+  .log-steps .step.done .step-time {
+    color: rgba(230, 245, 255, 0.85);
   }
   .log-steps .step-name {
     flex: 1;

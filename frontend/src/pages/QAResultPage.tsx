@@ -753,7 +753,7 @@ export default function QAResultPage() {
     scenarioCount > 0 ? Math.round((successCount / scenarioCount) * 100) : 0
 
   return (
-    <div className="page-container max-w-[1620px] !pt-4 !pb-8">
+    <div className="page-container max-w-[1920px] !pt-4 !pb-8">
       {loading ? (
         <Card padding="none" className="flex items-center justify-center gap-3.5 px-12 py-16">
           <span className="h-4 w-4 animate-spin rounded-full border-2 border-[rgba(200,225,255,0.2)] border-t-accent" />

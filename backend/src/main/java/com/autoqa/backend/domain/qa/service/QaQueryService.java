@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.autoqa.backend.domain.qa.dto.request.ScenarioCreateRequest;
 import com.autoqa.backend.domain.qa.dto.request.ScenarioUpdateRequest;
 import com.autoqa.backend.domain.qa.dto.response.PageItem;
+import com.autoqa.backend.domain.qa.dto.response.PipelineStateResponse;
 import com.autoqa.backend.domain.qa.dto.response.ReportDetailResponse;
 import com.autoqa.backend.domain.qa.dto.response.ReportListResponse;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioResponse;
@@ -21,6 +22,7 @@ import com.autoqa.backend.domain.qa.repository.QaPageRepository;
 import com.autoqa.backend.domain.qa.repository.QaReportRepository;
 import com.autoqa.backend.domain.qa.repository.QaScenarioRepository;
 import com.autoqa.backend.domain.qa.repository.QaStepRepository;
+import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
 
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -36,6 +38,7 @@ public class QaQueryService {
     private final QaPageRepository pageRepository;
     private final QaScenarioRepository scenarioRepository;
     private final QaStepRepository stepRepository;
+    private final QaRedisStateService redisStateService;
 
     // ─── Reports ────────────────────────────────────────────
 
@@ -71,6 +74,10 @@ public class QaQueryService {
     }
 
     // ─── Pages ──────────────────────────────────────────────
+
+    public PipelineStateResponse getPipelineState(String reportId) {
+        return PipelineStateResponse.from(redisStateService.getOrThrow(reportId));
+    }
 
     public List<PageItem> listPagesByReport(String reportId) {
         getReportOrThrow(reportId);

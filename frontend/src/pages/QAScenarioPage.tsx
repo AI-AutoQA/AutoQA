@@ -173,9 +173,9 @@ export default function QAScenarioPage() {
           <div className="section-head">
             <div>
               <div className="section-title">생성된 QA 시나리오</div>
-              {suite && (
-                <div className="scen-suite-sub" title={suite.description}>
-                  {suite.title}
+              {suite?.meta && (
+                <div className="scen-suite-sub" title={suite.meta.description}>
+                  {suite.meta.title}
                 </div>
               )}
             </div>

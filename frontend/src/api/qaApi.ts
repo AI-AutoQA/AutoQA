@@ -180,7 +180,7 @@ export interface ScenarioSuiteAnalysisContext {
   pageTitle: string
 }
 
-export interface GeneratedScenarioSuite {
+export interface ScenarioSuiteMeta {
   suiteId: string
   title: string
   description: string
@@ -194,6 +194,14 @@ export interface GeneratedScenarioSuite {
   model_used: string
   fallback: boolean
   scenario_count: number
+}
+
+// Redis hash key: qa:scenarios:{reportId}
+//   - field "meta"      → ScenarioSuiteMeta (suite metadata)
+//   - field "scenarios" → GeneratedScenario[]
+// Backend returns them combined as { meta, scenarios }.
+export interface GeneratedScenarioSuite {
+  meta: ScenarioSuiteMeta
   scenarios: GeneratedScenario[]
 }
 

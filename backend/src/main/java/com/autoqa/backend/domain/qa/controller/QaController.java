@@ -32,6 +32,7 @@ import com.autoqa.backend.domain.qa.dto.response.ReportDetailResponse;
 import com.autoqa.backend.domain.qa.dto.response.ReportListResponse;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioAddResponse;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioDeleteResponse;
+import com.autoqa.backend.domain.qa.dto.response.ScenarioListResponse;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioPreviewResponse;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioResponse;
 import com.autoqa.backend.domain.qa.dto.response.StepResponse;
@@ -42,6 +43,7 @@ import com.autoqa.backend.domain.qa.service.QaPageAnalysisService;
 import com.autoqa.backend.domain.qa.service.QaQueryService;
 import com.autoqa.backend.domain.qa.service.QaScenarioDeleteService;
 import com.autoqa.backend.domain.qa.service.QaScenarioEditService;
+import com.autoqa.backend.domain.qa.service.QaScenarioQueryService;
 import com.autoqa.backend.domain.qa.service.QaScenarioPromptService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -67,6 +69,7 @@ public class QaController {
     private final QaScenarioEditService scenarioEditService;
     private final QaScenarioPromptService scenarioPromptService;
     private final QaScenarioDeleteService scenarioDeleteService;
+    private final QaScenarioQueryService scenarioQueryService;
     private final QaCancelService cancelService;
 
     // ─── 0. 파이프라인 시작 (자동 진행) ──────────────────────
@@ -238,11 +241,12 @@ public class QaController {
     // ─── 시나리오 검토/편집 (Redis qa:scenarios:{reportId} 직접 조작) ─
 
     @Operation(summary = "시나리오 검토 — 생성된 시나리오 목록 조회",
-            description = "Redis 에 저장된 생성 시나리오 조회. 검토 화면에서 사용. DB 저장 전 상태.")
+            description = "Redis qa:scenarios:{reportId}:scenarios + :meta 두 키를 합쳐 반환. "
+                    + "검토 화면에서 사용. DB 저장 전 상태.")
     @GetMapping("/reports/{reportId}/scenarios-preview")
-    public ResponseEntity<ApiResponse<ScenarioPreviewResponse>> listScenarioPreview(
+    public ResponseEntity<ApiResponse<ScenarioListResponse>> listScenarioPreview(
             @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId) {
-        return ResponseEntity.ok(ApiResponse.ok(scenarioEditService.listScenarios(reportId)));
+        return ResponseEntity.ok(ApiResponse.ok(scenarioQueryService.getScenarios(reportId)));
     }
 
     @Operation(summary = "시나리오 추가 (검토 단계, Redis 직접 추가)")

@@ -29,7 +29,7 @@ public class QaCancelService {
     private final QaCancelFlagStore cancelFlagStore;
     private final QaRedisPublisher redisPublisher;
 
-    public void cancel(String reportId, String reason) {
+    public void cancel(String reportId) {
         QaPipelineState state = redisStateService.getOrThrow(reportId);
 
         if (isTerminal(state.getStatus())) {
@@ -38,16 +38,13 @@ public class QaCancelService {
         }
 
         cancelFlagStore.set(reportId);
-        log.info("Cancel flag set: reportId={}, currentStatus={}, reason={}",
-                reportId, state.getStatus(), reason);
+        log.info("Cancel flag set: reportId={}, currentStatus={}", reportId, state.getStatus());
 
         QaEvent event = QaEvent.builder()
                 .eventType("PIPELINE_CANCEL_REQUESTED")
                 .reportId(reportId)
                 .message("취소 요청 접수 — 현재 단계 종료 후 중단됩니다")
-                .data(Map.of(
-                        "currentStatus", state.getStatus(),
-                        "reason", reason != null ? reason : ""))
+                .data(Map.of("currentStatus", state.getStatus()))
                 .build();
         publishToCurrentChannel(reportId, state.getStatus(), event);
     }

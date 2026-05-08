@@ -145,9 +145,8 @@ public class QaController {
                     + "이미 종료된(COMPLETED/FAILED/CANCELLED) 파이프라인은 취소 불가.")
     @PostMapping("/cancel")
     public ResponseEntity<ApiResponse<Void>> cancel(@Valid @RequestBody CancelRequest request) {
-        log.info("POST /api/qa/cancel - reportId={}, reason={}",
-                request.getReportId(), request.getReason());
-        cancelService.cancel(request.getReportId(), request.getReason());
+        log.info("POST /api/qa/cancel - reportId={}", request.getReportId());
+        cancelService.cancel(request.getReportId());
         return ResponseEntity.ok(ApiResponse.ok(null));
     }
 

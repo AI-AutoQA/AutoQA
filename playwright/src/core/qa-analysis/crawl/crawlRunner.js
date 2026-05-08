@@ -216,6 +216,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   let robotsDisallowedCount = 0;
   let pageIndex            = 0;  // monotonic counter used for directory naming
   let stopReason           = 'queue_exhausted';
+  const pageGraphIndex     = new Map();
 
   const emit = async (event) => {
     if (typeof onEvent !== 'function') return;
@@ -265,6 +266,20 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           pageSlug,
           pageDir:  path.join(pagesDir, pageSlug),
           pageIndex,
+          parentPageIndex: null,
+          parentDedupKey:  null,
+          parentUrl:       null,
+        });
+        recordRealtimePageGraphIndex(pageGraphIndex, {
+          pageIndex,
+          url: startUrl,
+          depth: 0,
+          dedupKey: startIdentity.dedupKey,
+          artifactSafeName: pageSlug,
+          status: 'queued',
+          parentPageIndex: null,
+          parentDedupKey: null,
+          parentUrl: null,
         });
         totalQueueEnqueued = 1;
       }
@@ -436,7 +451,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
 
       // ── Aggregate depth-level results ──────────────────────────────────────
       for (const { item, result, error, workerSlot, startedAt, finishedAt, durationMs } of levelResults) {
-        const { url, depth, identity, pageSlug, pageIndex: bIdx } = item;
+        const { url, depth, identity, pageSlug, pageIndex: bIdx, parentPageIndex, parentDedupKey, parentUrl } = item;
         visited.add(identity.dedupKey);
 
         if (error) {
@@ -449,6 +464,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             depth,
             status:          'failed',
             dedupKey:        identity.dedupKey,
+            parentPageIndex,
+            parentDedupKey,
+            parentUrl,
             // internalPageId / artifactSafeName: machine-oriented identifiers.
             // Not intended for display in graph labels or UI — use node.displayPath instead.
             internalPageId:  pageSlug,
@@ -462,6 +480,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             page: pageUpdate,
             progress: buildAnalysisProgress(),
             graph,
+            pageGraphIndex,
           });
           continue;
         }
@@ -485,6 +504,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               pageIndex: bIdx, url, depth,
               status:     'skipped_prior_run',
               dedupKey:   identity.dedupKey,
+              parentPageIndex,
+              parentDedupKey,
+              parentUrl,
               internalPageId:  pageSlug,
               artifactSafeName: pageSlug,
               artifactDir: toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
@@ -495,6 +517,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               page: skippedUpdate,
               progress: buildAnalysisProgress(),
               graph,
+              pageGraphIndex,
             });
             console.log(`[crawl] page ${bIdx} already analyzed in a prior run — skipping`);
             continue;
@@ -505,6 +528,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               pageIndex: bIdx, url, depth,
               status:     result.currentPageStatus,
               dedupKey:   identity.dedupKey,
+              parentPageIndex,
+              parentDedupKey,
+              parentUrl,
               internalPageId:  pageSlug,
               artifactSafeName: pageSlug,
               reason:     result.reason ?? null,
@@ -516,6 +542,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               page: outOfScopeUpdate,
               progress: buildAnalysisProgress(),
               graph,
+              pageGraphIndex,
             });
             continue;
           case 'manual_verification_required':
@@ -524,6 +551,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               pageIndex: bIdx, url, depth,
               status:     result.currentPageStatus,
               dedupKey:   identity.dedupKey,
+              parentPageIndex,
+              parentDedupKey,
+              parentUrl,
               internalPageId:  pageSlug,
               artifactSafeName: pageSlug,
               reason:     result.reason ?? 'automation challenge detected; manual verification required',
@@ -535,6 +565,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               page: manualUpdate,
               progress: buildAnalysisProgress(),
               graph,
+              pageGraphIndex,
             });
             continue;
           default:
@@ -585,6 +616,20 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             pageSlug: pg2Slug,
             pageDir:  path.join(pagesDir, pg2Slug),
             pageIndex,
+            parentPageIndex: bIdx,
+            parentDedupKey:  identity.dedupKey,
+            parentUrl:       url,
+          });
+          recordRealtimePageGraphIndex(pageGraphIndex, {
+            pageIndex,
+            url: nextUrl,
+            depth: depth + 1,
+            dedupKey: nextId.dedupKey,
+            artifactSafeName: pg2Slug,
+            status: 'queued',
+            parentPageIndex: bIdx,
+            parentDedupKey: identity.dedupKey,
+            parentUrl: url,
           });
           totalQueueEnqueued++;
           enqueuedThis++;
@@ -639,6 +684,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           depth,
           status:          result.currentPageStatus,  // analyzed_successfully | analyzed_partially | screenshot_only_no_dom | context_destroyed_mid_analysis | post_auth_unstable | failed_analysis
           dedupKey:        identity.dedupKey,
+          parentPageIndex,
+          parentDedupKey,
+          parentUrl,
           nodeId:          result.inputPage?.nodeId ?? null,
           // internalPageId / artifactSafeName: machine-oriented artifact directory
           // identifiers.  Not intended as display labels — use node.displayPath.
@@ -659,6 +707,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           pageElements,
           progress: buildAnalysisProgress(),
           graph,
+          pageGraphIndex,
         });
 
         console.log(`[crawl] page ${bIdx} analyzed — next frontier: +${enqueuedThis}  total: ${nextFrontier.length}`);
@@ -869,8 +918,10 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   };
 }
 
-async function emitAnalysisPageUpdated(emit, { page, pageReport = null, pageNodes = [], pageElements = [], progress, graph }) {
-  const pageSummary = buildRealtimePageSummary({ page, pageReport, pageNodes, pageElements });
+async function emitAnalysisPageUpdated(emit, { page, pageReport = null, pageNodes = [], pageElements = [], progress, graph, pageGraphIndex = null }) {
+  recordRealtimePageGraphIndex(pageGraphIndex, page);
+  const graphDelta = buildRealtimeGraphDelta({ graph, page, pageGraphIndex });
+  const pageSummary = buildRealtimePageSummary({ page, pageReport, pageNodes, pageElements, graphDelta });
   const log = buildAnalysisPageLog(pageSummary);
 
   await emit({
@@ -881,18 +932,22 @@ async function emitAnalysisPageUpdated(emit, { page, pageReport = null, pageNode
     message: log,
     progress,
     analysis: {
-      graph: {
-        nodeCount: Object.keys(graph?.nodes ?? {}).length,
-        edgeCount: Object.keys(graph?.edges ?? {}).length,
-      },
       page: pageSummary,
+      graph: graphDelta,
     },
   });
 }
 
-function buildRealtimePageSummary({ page, pageReport, pageNodes, pageElements }) {
+function buildRealtimePageSummary({ page, pageReport, pageNodes, pageElements, graphDelta = null }) {
   const status = page?.status ?? null;
-  return {
+  const pageIndex = page?.pageIndex ?? null;
+  const connectedPageIndexes = uniqueNumbers(
+    (graphDelta?.edges ?? [])
+      .flatMap((edge) => [edge.fromPageIndex, edge.toPageIndex])
+      .concat(page?.parentPageIndex)
+      .filter((index) => index !== pageIndex),
+  );
+  return compactRealtimeObject({
     pageIndex: page?.pageIndex ?? null,
     url: pageReport?.page?.finalUrl ?? pageReport?.url ?? page?.url ?? null,
     title: pageReport?.page?.title ?? pageReport?.title ?? null,
@@ -900,15 +955,126 @@ function buildRealtimePageSummary({ page, pageReport, pageNodes, pageElements })
     status,
     statusLabel: analysisStatusLabel(status),
     failureReason: page?.error ?? page?.reason ?? null,
-    artifactSafeName: page?.artifactSafeName ?? null,
+    parentPageIndex: page?.parentPageIndex ?? null,
+    connectedPageIndexes,
     elements: {
-      nodeCount: pageReport?.nodeCount ?? pageNodes.length ?? 0,
       elementCount: pageReport?.elementCount ?? pageElements.length ?? 0,
       triggerCandidateCount: page?.phase1Summary?.triggerCandidateCount ?? 0,
-      triggerExecutedCount: page?.phase1Summary?.triggerExecutedCount ?? 0,
-      queueReadyCount: page?.queueReadyCount ?? 0,
     },
-  };
+  });
+}
+
+function recordRealtimePageGraphIndex(pageGraphIndex, page) {
+  if (!pageGraphIndex || !page?.dedupKey) return;
+  const previous = pageGraphIndex.get(page.dedupKey) ?? {};
+  pageGraphIndex.set(page.dedupKey, compactRealtimeObject({
+    ...previous,
+    pageIndex: page.pageIndex ?? previous.pageIndex,
+    url: page.url ?? previous.url,
+    depth: page.depth ?? previous.depth,
+    dedupKey: page.dedupKey,
+    status: page.status ?? previous.status,
+    artifactSafeName: page.artifactSafeName ?? previous.artifactSafeName,
+    parentPageIndex: page.parentPageIndex ?? previous.parentPageIndex,
+    parentDedupKey: page.parentDedupKey ?? previous.parentDedupKey,
+    parentUrl: page.parentUrl ?? previous.parentUrl,
+  }));
+}
+
+function buildRealtimeGraphDelta({ graph, page, pageGraphIndex }) {
+  const nodes = graph?.nodes ?? {};
+  const edges = graph?.edges ?? {};
+  const currentDedupKey = page?.dedupKey ?? null;
+  const currentNode = currentDedupKey ? nodes[currentDedupKey] : null;
+  const deltaNodes = new Map();
+  const deltaEdges = new Map();
+
+  addRealtimeGraphNode(deltaNodes, buildRealtimeGraphNodeFromPage(page));
+  addRealtimeGraphNode(deltaNodes, compactRealtimeObject({
+    pageIndex: page?.parentPageIndex,
+    url: page?.parentUrl,
+  }));
+  addRealtimeGraphEdge(deltaEdges, compactRealtimeObject({
+    fromPageIndex: page?.parentPageIndex,
+    toPageIndex: page?.pageIndex,
+    edgeType: 'discovered',
+  }));
+
+  if (!currentNode) {
+    return compactRealtimeObject({
+      nodes: [...deltaNodes.values()],
+      edges: [...deltaEdges.values()],
+    });
+  }
+
+  const nodeIdToDedupKey = new Map(Object.entries(nodes).map(([dedupKey, node]) => [node.nodeId, dedupKey]));
+
+  for (const edge of Object.values(edges)) {
+    if (!edge) continue;
+    if (edge.fromNodeId === currentNode.nodeId) {
+      const targetKey = nodeIdToDedupKey.get(edge.toNodeId);
+      addRealtimeGraphNode(deltaNodes, summarizeRealtimeGraphNode(targetKey, nodes[targetKey], pageGraphIndex));
+      addRealtimeGraphEdge(deltaEdges, summarizeRealtimeGraphEdge(edge, nodeIdToDedupKey, pageGraphIndex));
+    } else if (edge.toNodeId === currentNode.nodeId) {
+      const sourceKey = nodeIdToDedupKey.get(edge.fromNodeId);
+      addRealtimeGraphNode(deltaNodes, summarizeRealtimeGraphNode(sourceKey, nodes[sourceKey], pageGraphIndex));
+      addRealtimeGraphEdge(deltaEdges, summarizeRealtimeGraphEdge(edge, nodeIdToDedupKey, pageGraphIndex));
+    }
+  }
+
+  return compactRealtimeObject({
+    nodes: [...deltaNodes.values()],
+    edges: [...deltaEdges.values()].slice(0, 60),
+  });
+}
+
+function uniqueNumbers(values) {
+  return [...new Set(values.filter((value) => Number.isFinite(Number(value))).map(Number))].sort((a, b) => a - b);
+}
+
+function addRealtimeGraphNode(nodeMap, node) {
+  if (!node?.pageIndex) return;
+  nodeMap.set(node.pageIndex, node);
+}
+
+function addRealtimeGraphEdge(edgeMap, edge) {
+  if (!edge?.fromPageIndex || !edge?.toPageIndex) return;
+  edgeMap.set(`${edge.fromPageIndex}->${edge.toPageIndex}`, edge);
+}
+
+function buildRealtimeGraphNodeFromPage(page) {
+  return compactRealtimeObject({
+    pageIndex: page?.pageIndex,
+    url: page?.url,
+    status: page?.status,
+  });
+}
+
+function summarizeRealtimeGraphNode(dedupKey, node, pageGraphIndex) {
+  if (!dedupKey || !node) return null;
+  const pageMeta = pageGraphIndex?.get(dedupKey) ?? {};
+  return compactRealtimeObject({
+    pageIndex: pageMeta.pageIndex,
+    url: pageMeta.url ?? node.representativeUrl,
+    status: pageMeta.status ?? node.analysisStatus,
+  });
+}
+
+function summarizeRealtimeGraphEdge(edge, nodeIdToDedupKey, pageGraphIndex) {
+  const fromDedupKey = nodeIdToDedupKey.get(edge.fromNodeId);
+  const toDedupKey = nodeIdToDedupKey.get(edge.toNodeId);
+  const fromMeta = fromDedupKey ? pageGraphIndex?.get(fromDedupKey) ?? {} : {};
+  const toMeta = toDedupKey ? pageGraphIndex?.get(toDedupKey) ?? {} : {};
+  return compactRealtimeObject({
+    fromPageIndex: fromMeta.pageIndex,
+    toPageIndex: toMeta.pageIndex,
+    edgeType: edge.edgeType,
+  });
+}
+
+function compactRealtimeObject(value) {
+  if (!value || typeof value !== 'object') return {};
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
 }
 
 function buildAnalysisPageLog(page) {

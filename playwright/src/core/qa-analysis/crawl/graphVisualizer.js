@@ -257,6 +257,7 @@ export function buildGraphData(graph, finalReport, originalUrl) {
     nodes.push({
       id:               dk,
       nodeId:           gNode.nodeId,
+      pageIndex:        pageResult?.pageIndex ?? null,
       hostname:         gNode.hostname,
       normalizedPath:   gNode.normalizedPath ?? '/',
       displayPath:      p,             // human-readable label — decoded, never an internal id
@@ -291,6 +292,8 @@ export function buildGraphData(graph, finalReport, originalUrl) {
       id:              edge.edgeId ?? edgeKey,
       from,
       to,
+      fromPageIndex:   pageResultMap.get(from)?.pageIndex ?? null,
+      toPageIndex:     pageResultMap.get(to)?.pageIndex ?? null,
       edgeType:        edge.edgeType        ?? 'normal_discovery',
       discoverySource: edge.discoverySource ?? '',
       label:           resolveEdgeLabel(edge),
@@ -1323,5 +1326,38 @@ export async function writeCrawlGraphArtifacts({ graph, finalReport, originalUrl
     graphMermaidPath: rel('crawl-graph.mmd'),
     graphHtmlPath:    rel('crawl-graph.html'),
     graphStats:       graphData.stats,
+    graphPreview:     buildGraphPreview(graphData),
   };
+}
+
+function buildGraphPreview(graphData) {
+  return {
+    nodes: graphData.nodes.map((node) => compactGraphPreviewObject({
+      pageIndex: node.pageIndex,
+      nodeId: node.nodeId,
+      dedupKey: node.dedupKey,
+      url: node.representativeUrl,
+      path: node.displayPath,
+      depth: node.depth,
+      status: node.status,
+      authGated: node.authGated ? true : null,
+    })),
+    edges: graphData.edges.map((edge) => compactGraphPreviewObject({
+      edgeId: edge.id,
+      fromPageIndex: edge.fromPageIndex,
+      toPageIndex: edge.toPageIndex,
+      fromDedupKey: edge.from,
+      toDedupKey: edge.to,
+      edgeType: edge.edgeType,
+      edgeCategory: edge.edgeCategory,
+      discoverySource: edge.discoverySource,
+      isBoilerplateNav: edge.isBoilerplateNav ? true : null,
+      requiresAuth: edge.requiresAuth ? true : null,
+      authDetected: edge.authDetected ? true : null,
+    })),
+  };
+}
+
+function compactGraphPreviewObject(value) {
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
 }

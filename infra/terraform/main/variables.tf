@@ -185,6 +185,12 @@ variable "ai_gpu_worker_max_count" {
   default     = 1
 }
 
+variable "ai_worker_idle_timeout_seconds" {
+  description = "일반 SQS 콜드스타트 AI worker의 idle 종료 fallback timeout. SQS scale-in 알람보다 충분히 길게 둡니다."
+  type        = number
+  default     = 900
+}
+
 variable "ai_gpu_task_cpu" {
   description = "AI GPU ECS task CPU units"
   type        = number

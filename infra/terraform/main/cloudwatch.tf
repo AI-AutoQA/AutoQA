@@ -270,8 +270,8 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
           markdown = <<-MD
           # AutoQA Server Debug Dashboard
 
-          운영 디버그 순서: SQS 적체 확인 → ECS Worker 상태 확인 → Worker/Backend/AI 로그 확인 → RDS/NAT/EC2 호스트 지표 확인.
-          SQS 수동 검증 시 `jobId`, `reportId`, `traceId`로 `/autoqa/ecs/worker`, `/autoqa/ecs/ai-worker`, `/autoqa/ec2/backend` 로그를 먼저 검색한다.
+          운영 디버그 순서: 단계별 SQS 평균 대기 시간 확인 → 현재 backlog 확인 → Worker/RDS/GPU 상태 확인 → Worker/AI 로그에서 `jobId`, `reportId`, `traceId` 검색.
+          SQS 평균 대기 시간은 CloudWatch SQS `ApproximateAgeOfOldestMessage`의 선택 시간 범위 평균을 분 단위 single value로 표시한다.
           MD
         }
       },
@@ -299,81 +299,100 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
         type   = "metric"
         x      = 0
         y      = 3
-        width  = 12
-        height = 6
-        properties = {
-          title   = "SQS Backlog by Queue"
-          region  = var.aws_region
-          view    = "timeSeries"
-          stacked = false
-          period  = 60
-          stat    = "Sum"
-          metrics = [
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze in-flight" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute in-flight" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.ai.name, { label = "ai visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.page_analysis_result.name, { label = "page result visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.scenario_result.name, { label = "scenario result visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute_result.name, { label = "execute result visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.dlq.name, { label = "dlq visible" }],
-          ]
-        }
-      },
-      {
-        type   = "metric"
-        x      = 12
-        y      = 3
-        width  = 12
-        height = 6
-        properties = {
-          title   = "SQS Oldest Message Age"
-          region  = var.aws_region
-          view    = "timeSeries"
-          stacked = false
-          period  = 60
-          stat    = "Maximum"
-          metrics = [
-            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze age sec" }],
-            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.execute.name, { label = "execute age sec" }],
-            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.ai.name, { label = "ai age sec" }],
-            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.page_analysis_result.name, { label = "page result age sec" }],
-            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.scenario_result.name, { label = "scenario result age sec" }],
-            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.execute_result.name, { label = "execute result age sec" }],
-            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.dlq.name, { label = "dlq age sec" }],
-          ]
-        }
-      },
-      {
-        type   = "metric"
-        x      = 0
-        y      = 9
         width  = 8
-        height = 6
+        height = 4
         properties = {
-          title   = "ECS Worker Scale Trigger (SQS)"
-          region  = var.aws_region
-          view    = "timeSeries"
-          stacked = false
-          period  = 60
-          stat    = "Sum"
+          title                = "QA Analysis SQS Avg Wait"
+          region               = var.aws_region
+          view                 = "singleValue"
+          sparkline            = false
+          period               = 300
+          stat                 = "Average"
+          setPeriodToTimeRange = true
           metrics = [
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "analyze in-flight" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.execute.name, { label = "execute in-flight" }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.analyze.name, { id = "qa_request_sec", label = "request oldest age sec", visible = false }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.page_analysis_result.name, { id = "qa_result_sec", label = "result oldest age sec", visible = false }],
+            [{ expression = "qa_request_sec/60", id = "qa_request_min", label = "request avg wait min" }],
+            [{ expression = "qa_result_sec/60", id = "qa_result_min", label = "result avg wait min" }],
           ]
         }
       },
       {
         type   = "metric"
         x      = 8
-        y      = 9
+        y      = 3
         width  = 8
-        height = 6
+        height = 4
         properties = {
-          title   = "ECS Worker CPU / Memory"
+          title                = "AI Scenario SQS Avg Wait"
+          region               = var.aws_region
+          view                 = "singleValue"
+          sparkline            = false
+          period               = 300
+          stat                 = "Average"
+          setPeriodToTimeRange = true
+          metrics = [
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.ai.name, { id = "ai_request_sec", label = "request oldest age sec", visible = false }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.scenario_result.name, { id = "ai_result_sec", label = "result oldest age sec", visible = false }],
+            [{ expression = "ai_request_sec/60", id = "ai_request_min", label = "request avg wait min" }],
+            [{ expression = "ai_result_sec/60", id = "ai_result_min", label = "result avg wait min" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 16
+        y      = 3
+        width  = 8
+        height = 4
+        properties = {
+          title                = "QA Execution SQS Avg Wait"
+          region               = var.aws_region
+          view                 = "singleValue"
+          sparkline            = false
+          period               = 300
+          stat                 = "Average"
+          setPeriodToTimeRange = true
+          metrics = [
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.execute.name, { id = "exec_request_sec", label = "request oldest age sec", visible = false }],
+            ["AWS/SQS", "ApproximateAgeOfOldestMessage", "QueueName", aws_sqs_queue.execute_result.name, { id = "exec_result_sec", label = "result oldest age sec", visible = false }],
+            [{ expression = "exec_request_sec/60", id = "exec_request_min", label = "request avg wait min" }],
+            [{ expression = "exec_result_sec/60", id = "exec_result_min", label = "result avg wait min" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 0
+        y      = 7
+        width  = 12
+        height = 5
+        properties = {
+          title     = "SQS Current Backlog"
+          region    = var.aws_region
+          view      = "singleValue"
+          sparkline = true
+          period    = 60
+          stat      = "Sum"
+          metrics = [
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "QA analysis request visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.analyze.name, { label = "QA analysis request in-flight" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.ai.name, { label = "AI scenario request visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.ai.name, { label = "AI scenario request in-flight" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute.name, { label = "QA execution request visible" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.execute.name, { label = "QA execution request in-flight" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.dlq.name, { label = "DLQ visible" }],
+          ]
+        }
+      },
+      {
+        type   = "metric"
+        x      = 12
+        y      = 7
+        width  = 6
+        height = 5
+        properties = {
+          title   = "Playwright Worker CPU / Memory"
           region  = var.aws_region
           view    = "timeSeries"
           stacked = false
@@ -388,10 +407,10 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
       },
       {
         type   = "metric"
-        x      = 16
-        y      = 9
-        width  = 8
-        height = 6
+        x      = 18
+        y      = 7
+        width  = 6
+        height = 5
         properties = {
           title   = "RDS PostgreSQL"
           region  = var.aws_region
@@ -410,9 +429,9 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
       {
         type   = "metric"
         x      = 0
-        y      = 15
+        y      = 12
         width  = 8
-        height = 6
+        height = 5
         properties = {
           title   = "AI GPU ASG Instance Count"
           region  = var.aws_region
@@ -430,32 +449,32 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
       {
         type   = "metric"
         x      = 8
-        y      = 15
+        y      = 12
         width  = 8
-        height = 6
+        height = 5
         properties = {
-          title   = "AI Queue Cold Start"
+          title   = "AI ECS Worker State"
           region  = var.aws_region
           view    = "timeSeries"
           stacked = false
           period  = 60
-          stat    = "Sum"
+          stat    = "Average"
           metrics = [
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.ai.name, { label = "ai queue visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.ai.name, { label = "ai queue in-flight" }],
-            ["AWS/ECS", "CPUUtilization", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "ai cpu %", yAxis = "right" }],
-            ["AWS/ECS", "MemoryUtilization", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "ai memory %", yAxis = "right" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.ai.name, { label = "AI request visible", stat = "Sum" }],
+            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.ai.name, { label = "AI request in-flight", stat = "Sum" }],
+            ["AWS/ECS", "CPUUtilization", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker.name, { label = "normal cpu %", yAxis = "right" }],
+            ["AWS/ECS", "CPUUtilization", "ClusterName", aws_ecs_cluster.ai_gpu.name, "ServiceName", aws_ecs_service.ai_gpu_worker_pinned.name, { label = "pinned cpu %", yAxis = "right" }],
           ]
         }
       },
       {
         type   = "metric"
-        x      = 0
-        y      = 21
-        width  = 12
-        height = 6
+        x      = 16
+        y      = 12
+        width  = 8
+        height = 5
         properties = {
-          title   = "External EC2 Host Metrics from CloudWatch Agent"
+          title   = "External EC2 Host Metrics"
           region  = var.aws_region
           view    = "timeSeries"
           stacked = false
@@ -471,126 +490,10 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
       },
       {
         type   = "metric"
-        x      = 12
-        y      = 21
-        width  = 12
-        height = 6
-        properties = {
-          title   = "Result Queues and DLQ"
-          region  = var.aws_region
-          view    = "timeSeries"
-          stacked = false
-          period  = 60
-          stat    = "Sum"
-          metrics = [
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.page_analysis_result.name, { label = "page result visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.page_analysis_result.name, { label = "page result in-flight" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.scenario_result.name, { label = "scenario result visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.scenario_result.name, { label = "scenario result in-flight" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.execute_result.name, { label = "execute result visible" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesNotVisible", "QueueName", aws_sqs_queue.execute_result.name, { label = "execute result in-flight" }],
-            ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", aws_sqs_queue.dlq.name, { label = "dlq visible", yAxis = "right" }],
-          ]
-        }
-      },
-      {
-        type   = "log"
         x      = 0
-        y      = 27
-        width  = 12
-        height = 6
-        properties = {
-          title  = "Playwright Worker Errors / Job Events"
-          region = var.aws_region
-          view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.worker.name}' | fields @timestamp, @message\n| filter @message like /ERROR|Error|error|FAILED|failed|Exception|PAGE_ANALYSIS|QA_EXECUTE|jobId|traceId/\n| sort @timestamp desc\n| limit 80"
-        }
-      },
-      {
-        type   = "log"
-        x      = 12
-        y      = 27
-        width  = 12
-        height = 6
-        properties = {
-          title  = "Backend Container Errors / Pipeline Events"
-          region = var.aws_region
-          view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_backend.name}' | fields @timestamp, @logStream, @message\n| filter @logStream like /backend/\n| filter @message like /ERROR|Error|error|WARN|Exception|PAGE_ANALYSIS|SCENARIO_GENERATE|QA_EXECUTE|SQS|Redis|reportId|jobId/\n| sort @timestamp desc\n| limit 80"
-        }
-      },
-      {
-        type   = "log"
-        x      = 0
-        y      = 33
-        width  = 12
-        height = 6
-        properties = {
-          title  = "Nginx 4xx / 5xx"
-          region = var.aws_region
-          view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_nginx.name}' | fields @timestamp, @message\n| filter @message like / 4\\d\\d / or @message like / 5\\d\\d /\n| sort @timestamp desc\n| limit 80"
-        }
-      },
-      {
-        type   = "log"
-        x      = 12
-        y      = 33
-        width  = 12
-        height = 6
-        properties = {
-          title  = "External EC2 System Errors"
-          region = var.aws_region
-          view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_system.name}' | fields @timestamp, @message\n| filter @message like /error|ERROR|failed|FAILED|oom|Out of memory|docker|nginx|redis/\n| sort @timestamp desc\n| limit 80"
-        }
-      },
-      {
-        type   = "log"
-        x      = 0
-        y      = 39
-        width  = 12
-        height = 6
-        properties = {
-          title  = "AI Worker Logs"
-          region = var.aws_region
-          view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| filter @message like /AutoQA AI Worker|모델|SQS|job_id|Redis|S3|ERROR|Error|error|WARNING|RuntimeError|JSON|SCENARIO/\n| sort @timestamp desc\n| limit 120"
-        }
-      },
-      {
-        type   = "log"
-        x      = 12
-        y      = 39
-        width  = 12
-        height = 6
-        properties = {
-          title  = "AI GPU Worker Errors"
-          region = var.aws_region
-          view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| filter @message like /ERROR|Error|error|FAILED|failed|Exception|OOM|MODEL_LOAD_FAILED|S3_FETCH_FAILED|S3_UPLOAD_FAILED/\n| sort @timestamp desc\n| limit 80"
-        }
-      },
-      # ── AI ECS 컨테이너 로그 + GPU 사용량 ───────────────────────────────
-      {
-        type   = "log"
-        x      = 0
-        y      = 45
-        width  = 12
-        height = 6
-        properties = {
-          title  = "AI Cold Start Timeline"
-          region = var.aws_region
-          view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| filter @message like /configuring ECS|model cache|AutoQA AI Worker|모델 로드|vLLM 모델 로드 완료|Loading safetensors|SQS receive|job_id|S3 GET|S3 업로드|Redis publish|ERROR|WARNING/\n| sort @timestamp desc\n| limit 120"
-        }
-      },
-      {
-        type   = "metric"
-        x      = 12
-        y      = 45
-        width  = 12
-        height = 6
+        y      = 17
+        width  = 8
+        height = 5
         properties = {
           title   = "AI GPU Utilization %"
           region  = var.aws_region
@@ -609,10 +512,10 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
       },
       {
         type   = "metric"
-        x      = 0
-        y      = 51
-        width  = 12
-        height = 6
+        x      = 8
+        y      = 17
+        width  = 8
+        height = 5
         properties = {
           title   = "AI GPU Memory"
           region  = var.aws_region
@@ -635,10 +538,10 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
       },
       {
         type   = "metric"
-        x      = 12
-        y      = 51
-        width  = 12
-        height = 6
+        x      = 16
+        y      = 17
+        width  = 8
+        height = 5
         properties = {
           title     = "AI GPU Current Snapshot"
           region    = var.aws_region
@@ -659,35 +562,53 @@ resource "aws_cloudwatch_dashboard" "server_debug" {
       {
         type   = "log"
         x      = 0
-        y      = 57
-        width  = 24
+        y      = 22
+        width  = 12
         height = 6
         properties = {
-          title  = "AI ECS Container Logs (All)"
+          title  = "Playwright Worker Job Events"
           region = var.aws_region
           view   = "table"
-          query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| sort @timestamp desc\n| limit 120"
+          query  = "SOURCE '${aws_cloudwatch_log_group.worker.name}' | fields @timestamp, @message\n| filter @message like /ERROR|Error|error|FAILED|failed|Exception|PAGE_ANALYSIS|QA_EXECUTE|jobId|traceId/\n| sort @timestamp desc\n| limit 80"
         }
       },
       {
-        type   = "metric"
-        x      = 0
-        y      = 63
-        width  = 24
+        type   = "log"
+        x      = 12
+        y      = 22
+        width  = 12
         height = 6
         properties = {
-          title   = "AI GPU Temperature"
-          region  = var.aws_region
-          view    = "timeSeries"
-          stacked = false
-          period  = 60
-          stat    = "Maximum"
-          metrics = [
-            ["AutoQA/AIGpu", "nvidia_smi_temperature_gpu", "AutoScalingGroupName", aws_autoscaling_group.ai_gpu.name, { label = "temperature C" }],
-          ]
-          yAxis = {
-            left = { min = 0, label = "C" }
-          }
+          title  = "AI Worker Lifecycle Logs"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ai_gpu_worker.name}' | fields @timestamp, @logStream, @message\n| filter @message like /AutoQA AI Worker|WORKER_MODE|pinned|모델|vLLM|SQS|job_id|Redis|S3|ERROR|Error|error|WARNING|RuntimeError|JSON|SCENARIO/\n| sort @timestamp desc\n| limit 120"
+        }
+      },
+      {
+        type   = "log"
+        x      = 0
+        y      = 28
+        width  = 12
+        height = 6
+        properties = {
+          title  = "Nginx 4xx / 5xx"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_nginx.name}' | fields @timestamp, @message\n| filter @message like / 4\\d\\d / or @message like / 5\\d\\d /\n| sort @timestamp desc\n| limit 80"
+        }
+      },
+      {
+        type   = "log"
+        x      = 12
+        y      = 28
+        width  = 12
+        height = 6
+        properties = {
+          title  = "External EC2 System Errors"
+          region = var.aws_region
+          view   = "table"
+          query  = "SOURCE '${aws_cloudwatch_log_group.ec2_system.name}' | fields @timestamp, @message\n| filter @message like /error|ERROR|failed|FAILED|oom|Out of memory|docker|nginx|redis/\n| sort @timestamp desc\n| limit 80"
         }
       },
     ]

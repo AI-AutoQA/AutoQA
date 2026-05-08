@@ -264,6 +264,11 @@ export const qaApi = {
       .post<ApiResponse<QaExecuteResponse>>('/execute', body)
       .then((r) => r.data.data),
 
+  cancel: (reportId: string) =>
+    qaClient
+      .post<ApiResponse<null>>('/cancel', { report_id: reportId })
+      .then((r) => r.data),
+
   getReports: () =>
     qaClient.get<ApiResponse<QaReport[]>>('/reports').then((r) => r.data.data),
 

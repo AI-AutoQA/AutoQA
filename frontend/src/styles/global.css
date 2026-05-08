@@ -1283,6 +1283,17 @@
     color: var(--accent);
     margin-right: 6px;
   }
+  .scen-step-count {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    color: rgba(200, 225, 255, 0.55);
+    font-weight: 600;
+  }
+  .scen-item.deleting {
+    opacity: 0.5;
+    pointer-events: none;
+  }
   .scen-detail-name {
     font-family: var(--font-display);
     font-weight: 700;

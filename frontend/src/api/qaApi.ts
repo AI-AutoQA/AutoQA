@@ -101,108 +101,50 @@ export interface QaCredentials {
   loginUrl?: string
 }
 
-// ============ AI-generated scenario suite (Redis) ============
+// ============ Scenario review (Redis) ============
 
-export type ScenarioStepType =
+export type StepViewType =
   | 'goto'
   | 'click'
   | 'fill'
   | 'press'
+  | 'select'
+  | 'check'
+  | 'uncheck'
+  | 'waitFor'
+  | 'scrollToElement'
+  | 'scroll'
   | 'expect'
   | 'capture'
-  | 'select'
   | string
 
-export interface ScenarioTargetRef {
-  nodeId: string
-}
-
-export interface ScenarioResolution {
-  preferred: string
-  strict: boolean
-}
-
-export interface ScenarioExpectedSignal {
-  type: string
-  required?: boolean
-  urlContains?: string
-}
-
-export interface ScenarioAssertion {
-  matcher: string
-  value: unknown
-}
-
-export interface ScenarioCapture {
-  kind: string
-  saveAs: string
-}
-
-export interface ScenarioStepInput {
-  value?: string
-  valueTemplate?: string
-}
-
-export interface ScenarioStep {
-  type: ScenarioStepType
-  stepId: string
-  name: string
-  targetRef?: ScenarioTargetRef
-  resolution?: ScenarioResolution
-  timeoutMs?: number
-  expectedSignals?: ScenarioExpectedSignal[]
+export interface StepView {
+  type: StepViewType
   url?: string
-  input?: ScenarioStepInput
+  value?: string
   key?: string
-  assertion?: ScenarioAssertion
-  capture?: ScenarioCapture
+  matcher?: string
+  kind?: string
 }
 
-export interface GeneratedScenario {
+export interface ScenarioItem {
   scenarioId: string
   title: string
-  priority: string
-  tags: string[]
-  data: Record<string, unknown>
-  preconditions: ScenarioStep[]
-  steps: ScenarioStep[]
+  stepCount: number
+  steps: StepView[]
 }
 
-export interface ScenarioSuiteEnvironment {
-  baseURL: string
-  locale: string
-  viewport: { width: number; height: number }
+export interface ScenarioListResponse {
+  reportId: string
+  status: string
+  scenarioCount: number
+  scenarios: ScenarioItem[]
 }
 
-export interface ScenarioSuiteAnalysisContext {
-  analysisJobId: string
-  finalUrl: string
-  pageTitle: string
-}
-
-export interface ScenarioSuiteMeta {
-  suiteId: string
-  title: string
-  description: string
-  analysisContext: ScenarioSuiteAnalysisContext
-  environment: ScenarioSuiteEnvironment
-  defaults: {
-    executionPolicy?: Record<string, unknown>
-    safety?: Record<string, unknown>
-  }
-  job_id: string
-  model_used: string
-  fallback: boolean
-  scenario_count: number
-}
-
-// Redis hash key: qa:scenarios:{reportId}
-//   - field "meta"      → ScenarioSuiteMeta (suite metadata)
-//   - field "scenarios" → GeneratedScenario[]
-// Backend returns them combined as { meta, scenarios }.
-export interface GeneratedScenarioSuite {
-  meta: ScenarioSuiteMeta
-  scenarios: GeneratedScenario[]
+export interface ScenarioDeleteResponse {
+  scenarioId: string
+  status: 'DELETED' | string
+  remainingCount: number
 }
 
 export interface QaStartRequest {
@@ -313,8 +255,16 @@ export const qaApi = {
   // 검토 단계 — Redis에 보관된 AI 생성 시나리오 목록 조회
   getScenariosPreview: (reportId: string | number) =>
     qaClient
-      .get<ApiResponse<GeneratedScenarioSuite>>(
+      .get<ApiResponse<ScenarioListResponse>>(
         `/reports/${reportId}/scenarios-preview`,
+      )
+      .then((r) => r.data.data),
+
+  // 검토 단계 — 시나리오 1건 삭제
+  deleteScenario: (reportId: string | number, scenarioId: string) =>
+    qaClient
+      .delete<ApiResponse<ScenarioDeleteResponse>>(
+        `/reports/${reportId}/scenarios/${encodeURIComponent(scenarioId)}`,
       )
       .then((r) => r.data.data),
 }

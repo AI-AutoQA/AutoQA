@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.autoqa.backend.common.ApiResponse;
 import com.autoqa.backend.domain.qa.dto.request.AnalyzeRequest;
+import com.autoqa.backend.domain.qa.dto.request.CancelRequest;
 import com.autoqa.backend.domain.qa.dto.request.ExecuteRequest;
 import com.autoqa.backend.domain.qa.dto.request.PageDiscoverRequest;
 import com.autoqa.backend.domain.qa.dto.request.ScenarioAddRequest;
@@ -33,6 +34,7 @@ import com.autoqa.backend.domain.qa.dto.response.ScenarioPreviewResponse;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioResponse;
 import com.autoqa.backend.domain.qa.dto.response.StepResponse;
 import com.autoqa.backend.domain.qa.service.QaAnalyzeService;
+import com.autoqa.backend.domain.qa.service.QaCancelService;
 import com.autoqa.backend.domain.qa.service.QaExecuteService;
 import com.autoqa.backend.domain.qa.service.QaPageAnalysisService;
 import com.autoqa.backend.domain.qa.service.QaQueryService;
@@ -62,6 +64,7 @@ public class QaController {
     private final QaQueryService queryService;
     private final QaScenarioEditService scenarioEditService;
     private final QaScenarioPromptService scenarioPromptService;
+    private final QaCancelService cancelService;
 
     // ─── 0. 파이프라인 시작 (자동 진행) ──────────────────────
 
@@ -132,6 +135,20 @@ public class QaController {
         log.info("POST /api/qa/execute - reportId={}, browser={}", request.getReportId(), request.getTestBrowser());
         ExecuteResponse result = executeService.execute(request.getReportId(), request.getTestBrowser());
         return ResponseEntity.ok(ApiResponse.ok(result));
+    }
+
+    // ─── 2-1. QA 취소 ───────────────────────────────────────
+
+    @Operation(summary = "QA 파이프라인 취소",
+            description = "취소 플래그를 SET 하여 result queue 도착 시 다음 단계 트리거를 차단한다. "
+                    + "in-flight 외부 워커(AI/Playwright)는 자연 종료될 때까지 그대로 진행. "
+                    + "이미 종료된(COMPLETED/FAILED/CANCELLED) 파이프라인은 취소 불가.")
+    @PostMapping("/cancel")
+    public ResponseEntity<ApiResponse<Void>> cancel(@Valid @RequestBody CancelRequest request) {
+        log.info("POST /api/qa/cancel - reportId={}, reason={}",
+                request.getReportId(), request.getReason());
+        cancelService.cancel(request.getReportId(), request.getReason());
+        return ResponseEntity.ok(ApiResponse.ok(null));
     }
 
     // ─── 3. 보고서 목록 ──────────────────────────────────────

@@ -4,9 +4,8 @@ import Card from '@/components/common/Card'
 import Button from '@/components/common/Button'
 import {
   qaApi,
-  type GeneratedScenario,
-  type GeneratedScenarioSuite,
-  type ScenarioStep,
+  type ScenarioListResponse,
+  type StepView,
 } from '@/api/qaApi'
 import { REPORT_ID_KEY } from '@/api/qaWs'
 
@@ -20,57 +19,48 @@ const STEP_TYPE_LABELS: Record<string, string> = {
   click: 'CLICK',
   fill: 'FILL',
   press: 'PRESS',
+  select: 'SELECT',
+  check: 'CHECK',
+  uncheck: 'UNCHECK',
+  waitFor: 'WAIT',
+  scrollToElement: 'SCROLL→',
+  scroll: 'SCROLL',
   expect: 'EXPECT',
   capture: 'CAPTURE',
-  select: 'SELECT',
 }
 
 function stepTypeLabel(type: string): string {
   return STEP_TYPE_LABELS[type] ?? type.toUpperCase()
 }
 
-function formatStepDetail(step: ScenarioStep): string {
+function formatStepDetail(step: StepView): string {
   switch (step.type) {
     case 'goto':
       return step.url ?? '—'
-    case 'click':
-      return step.targetRef?.nodeId ?? '—'
     case 'fill':
-      return `${step.targetRef?.nodeId ?? '—'} ← ${
-        step.input?.valueTemplate ?? step.input?.value ?? ''
-      }`
-    case 'press':
-      return `${step.targetRef?.nodeId ?? '—'} · key=${step.key ?? ''}`
-    case 'expect':
-      if (step.assertion) {
-        const v =
-          typeof step.assertion.value === 'object'
-            ? JSON.stringify(step.assertion.value)
-            : String(step.assertion.value)
-        return `${step.assertion.matcher} → ${v}`
-      }
-      return '—'
-    case 'capture':
-      return `${step.targetRef?.nodeId ?? '—'} · ${
-        step.capture?.kind ?? ''
-      } → ${step.capture?.saveAs ?? ''}`
     case 'select':
-      return `${step.targetRef?.nodeId ?? '—'} ← ${
-        step.input?.value ?? step.input?.valueTemplate ?? ''
-      }`
+      return step.value ?? '—'
+    case 'press':
+      return step.key ? `key=${step.key}` : '—'
+    case 'expect':
+      if (!step.matcher) return '—'
+      return step.value != null ? `${step.matcher} → ${step.value}` : step.matcher
+    case 'capture':
+    case 'waitFor':
+      return step.kind ?? '—'
+    case 'click':
+    case 'check':
+    case 'uncheck':
+    case 'scroll':
+    case 'scrollToElement':
+      return ''
     default:
-      return step.targetRef?.nodeId ?? '—'
+      return ''
   }
 }
 
-function shortScenarioId(id: string): string {
-  const m = id.match(/(\d+)$/)
-  if (m) return m[1].padStart(2, '0')
-  return id.slice(-3)
-}
-
-function getEntryUrl(s: GeneratedScenario): string {
-  return s.preconditions[0]?.url ?? '—'
+function shortIndex(idx: number): string {
+  return String(idx + 1).padStart(2, '0')
 }
 
 export default function QAScenarioPage() {
@@ -81,15 +71,31 @@ export default function QAScenarioPage() {
     locState.reportId ??
     (typeof window !== 'undefined' ? sessionStorage.getItem(REPORT_ID_KEY) : null)
 
-  const [suite, setSuite] = useState<GeneratedScenarioSuite | null>(null)
+  const [response, setResponse] = useState<ScenarioListResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
   const [executing, setExecuting] = useState(false)
   const [executeError, setExecuteError] = useState<string | null>(null)
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
   const [aborting, setAborting] = useState(false)
   const [abortError, setAbortError] = useState<string | null>(null)
+
+  const refetchScenarios = async (
+    rid: string,
+  ): Promise<ScenarioListResponse | null> => {
+    try {
+      const data = await qaApi.getScenariosPreview(rid)
+      setResponse(data)
+      return data
+    } catch (e: unknown) {
+      setLoadError(
+        e instanceof Error ? e.message : '시나리오를 불러오지 못했습니다.',
+      )
+      return null
+    }
+  }
 
   useEffect(() => {
     if (!reportId) {
@@ -104,7 +110,7 @@ export default function QAScenarioPage() {
       .getScenariosPreview(reportId)
       .then((data) => {
         if (cancelled) return
-        setSuite(data)
+        setResponse(data)
         if (data.scenarios.length > 0) {
           setActiveId(data.scenarios[0].scenarioId)
         }
@@ -123,27 +129,42 @@ export default function QAScenarioPage() {
     }
   }, [reportId])
 
-  const scenarios = suite?.scenarios ?? []
+  const scenarios = response?.scenarios ?? []
   const activeScenario = useMemo(
     () => scenarios.find((s) => s.scenarioId === activeId) ?? null,
     [scenarios, activeId],
   )
 
-  const groupedScenarios = useMemo(() => {
-    const groups: { url: string; items: GeneratedScenario[] }[] = []
-    const indexByUrl = new Map<string, number>()
-    for (const s of scenarios) {
-      const url = getEntryUrl(s)
-      const idx = indexByUrl.get(url)
-      if (idx == null) {
-        indexByUrl.set(url, groups.length)
-        groups.push({ url, items: [s] })
-      } else {
-        groups[idx].items.push(s)
-      }
+  const handleDelete = async (scenarioId: string) => {
+    if (!reportId || deletingId) return
+    setDeletingId(scenarioId)
+    const prev = response
+    // Optimistic update
+    setResponse((r) =>
+      r
+        ? {
+            ...r,
+            scenarios: r.scenarios.filter((s) => s.scenarioId !== scenarioId),
+            scenarioCount: Math.max(0, r.scenarioCount - 1),
+          }
+        : r,
+    )
+    if (activeId === scenarioId) {
+      const next = scenarios.find((s) => s.scenarioId !== scenarioId) ?? null
+      setActiveId(next ? next.scenarioId : null)
     }
-    return groups
-  }, [scenarios])
+    try {
+      await qaApi.deleteScenario(reportId, scenarioId)
+    } catch (e: unknown) {
+      // 실패 시 서버 상태로 복구
+      setResponse(prev)
+      await refetchScenarios(reportId)
+      // eslint-disable-next-line no-console
+      console.error('[scenario-delete] failed', e)
+    } finally {
+      setDeletingId(null)
+    }
+  }
 
   const handleExecute = async () => {
     if (!reportId) {
@@ -173,14 +194,14 @@ export default function QAScenarioPage() {
           <div className="section-head">
             <div>
               <div className="section-title">생성된 QA 시나리오</div>
-              {suite?.meta && (
-                <div className="scen-suite-sub" title={suite.meta.description}>
-                  {suite.meta.title}
+              {response && (
+                <div className="scen-suite-sub">
+                  {response.status} · {response.scenarioCount}건
                 </div>
               )}
             </div>
             <div className="section-meta">
-              {scenarios.length} SCENARIOS · {groupedScenarios.length} PAGES
+              {scenarios.length} SCENARIOS
             </div>
           </div>
 
@@ -199,57 +220,59 @@ export default function QAScenarioPage() {
             </div>
           ) : (
             <div className="scen-items">
-              {groupedScenarios.map((group) => (
-                <div key={group.url} className="scen-group">
-                  <div className="scen-group-head">
-                    <div className="scen-group-name">{group.url}</div>
-                    <div className="scen-group-meta">
-                      {group.items.length} SCENARIOS
+              {scenarios.map((s, i) => {
+                const firstType = s.steps[0]?.type ?? 'goto'
+                const isDeleting = deletingId === s.scenarioId
+                return (
+                  <div
+                    key={s.scenarioId}
+                    className={[
+                      'scen-item',
+                      activeId === s.scenarioId ? 'active' : '',
+                      isDeleting ? 'deleting' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    onClick={() => setActiveId(s.scenarioId)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setActiveId(s.scenarioId)
+                      }
+                    }}
+                  >
+                    <div className="scen-num">{shortIndex(i)}</div>
+                    <div className="scen-body">
+                      <div className="scen-row-top">
+                        <span className="scen-action">
+                          {stepTypeLabel(firstType)}
+                        </span>
+                        <span className="scen-step-count">
+                          {s.stepCount} STEPS
+                        </span>
+                      </div>
+                      <div className="scen-desc">{s.title}</div>
+                    </div>
+                    <div className="scen-controls">
+                      <button
+                        type="button"
+                        className="scen-icon-btn del"
+                        title="삭제"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void handleDelete(s.scenarioId)
+                        }}
+                        disabled={isDeleting}
+                        aria-label="시나리오 삭제"
+                      >
+                        ×
+                      </button>
                     </div>
                   </div>
-                  {group.items.map((s) => {
-                    const firstType = s.steps[0]?.type ?? 'goto'
-                    return (
-                      <div
-                        key={s.scenarioId}
-                        className={[
-                          'scen-item',
-                          activeId === s.scenarioId ? 'active' : '',
-                        ].join(' ')}
-                        onClick={() => setActiveId(s.scenarioId)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault()
-                            setActiveId(s.scenarioId)
-                          }
-                        }}
-                      >
-                        <div className="scen-num">{shortScenarioId(s.scenarioId)}</div>
-                        <div className="scen-body">
-                          <div className="scen-row-top">
-                            <span className="scen-action">{stepTypeLabel(firstType)}</span>
-                            <span className={`scen-priority p-${s.priority}`}>
-                              {s.priority}
-                            </span>
-                          </div>
-                          <div className="scen-desc">{s.title}</div>
-                          {s.tags.length > 0 && (
-                            <div className="scen-tags">
-                              {s.tags.map((t) => (
-                                <span key={t} className="scen-tag">
-                                  {t}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </Card>
@@ -307,86 +330,47 @@ export default function QAScenarioPage() {
                 <div className="scen-detail-empty-sub">
                   왼쪽 목록에서 시나리오를 클릭하면
                   <br />
-                  상세 동작 정보를 볼 수 있어요
+                  단계별 동작을 볼 수 있어요
                 </div>
               </div>
             ) : (
               <div className="scen-detail-content">
                 <div className="scen-detail-head">
                   <div className="scen-detail-num">
-                    {shortScenarioId(activeScenario.scenarioId)}
+                    {shortIndex(
+                      scenarios.findIndex(
+                        (s) => s.scenarioId === activeScenario.scenarioId,
+                      ),
+                    )}
                   </div>
                   <div className="scen-detail-titles">
-                    <div className={`scen-detail-action p-${activeScenario.priority}`}>
-                      {activeScenario.priority}
+                    <div className="scen-detail-action">
+                      {activeScenario.stepCount} STEPS
                     </div>
                     <div className="scen-detail-name">{activeScenario.title}</div>
                   </div>
                 </div>
 
-                {activeScenario.tags.length > 0 && (
-                  <div className="scen-detail-tags">
-                    {activeScenario.tags.map((t) => (
-                      <span key={t} className="scen-tag">
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
                 <div className="scen-detail-scroll">
-                  {activeScenario.preconditions.length > 0 && (
-                    <div className="sd-section">
-                      <div className="sd-label">사전 조건</div>
-                      <div className="sd-actions">
-                        {activeScenario.preconditions.map((p) => (
-                          <div key={p.stepId} className="sd-action-step">
-                            <div className="sd-step-dot" />
-                            <div className="sd-step-text">
-                              <span className="sd-step-type">
-                                {stepTypeLabel(p.type)}
-                              </span>{' '}
-                              {formatStepDetail(p)}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
                   <div className="sd-section">
                     <div className="sd-label">실행 단계</div>
                     <div className="sd-actions">
-                      {activeScenario.steps.map((s) => (
-                        <div key={s.stepId} className="sd-action-step">
-                          <div className="sd-step-dot" />
-                          <div className="sd-step-text">
-                            <span className="sd-step-type">
-                              {stepTypeLabel(s.type)}
-                            </span>{' '}
-                            {formatStepDetail(s)}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {Object.keys(activeScenario.data).length > 0 && (
-                    <div className="sd-section">
-                      <div className="sd-label">변수 데이터</div>
-                      <div className="sd-actions">
-                        {Object.entries(activeScenario.data).map(([k, v]) => (
-                          <div key={k} className="sd-action-step">
+                      {activeScenario.steps.map((s, i) => {
+                        const detail = formatStepDetail(s)
+                        return (
+                          <div key={i} className="sd-action-step">
                             <div className="sd-step-dot" />
                             <div className="sd-step-text">
-                              <span className="sd-step-type">{k}</span>{' '}
-                              {String(v)}
+                              <span className="sd-step-type">
+                                {stepTypeLabel(s.type)}
+                              </span>{' '}
+                              {detail}
                             </div>
                           </div>
-                        ))}
-                      </div>
+                        )
+                      })}
                     </div>
-                  )}
+                  </div>
                 </div>
               </div>
             )}
@@ -573,3 +557,4 @@ function AbortConfirmModal({
     </div>
   )
 }
+

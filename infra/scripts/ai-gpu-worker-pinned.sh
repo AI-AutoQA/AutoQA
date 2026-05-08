@@ -6,7 +6,10 @@ AWS_REGION="${AWS_REGION:-ap-northeast-2}"
 PROJECT="${PROJECT:-autoqa}"
 CLUSTER="${CLUSTER:-${PROJECT}-gpu-cluster}"
 SERVICE="${SERVICE:-${PROJECT}-gemma-gpu-worker-pinned}"
+AUTO_SERVICE="${AUTO_SERVICE:-${PROJECT}-gemma-gpu-worker}"
 LOG_GROUP="${LOG_GROUP:-/${PROJECT}/ecs/ai-worker}"
+AUTO_SERVICE_MIN="${AUTO_SERVICE_MIN:-0}"
+AUTO_SERVICE_MAX="${AUTO_SERVICE_MAX:-1}"
 
 aws_cli() {
   AWS_PAGER="" aws --profile "$AWS_PROFILE" --region "$AWS_REGION" "$@"
@@ -14,7 +17,11 @@ aws_cli() {
 
 show_usage() {
   cat <<USAGE
-Usage: $0 <start|stop|status|logs>
+Usage: $0 <start|stop|status|logs|restart>
+
+Modes:
+  start   Enable pinned warm mode: $SERVICE desired=1, $AUTO_SERVICE autoscaling suspended
+  stop    Enable autoscaling mode: $SERVICE desired=0, $AUTO_SERVICE autoscaling resumed
 
 Environment overrides:
   AWS_PROFILE=$AWS_PROFILE
@@ -22,33 +29,77 @@ Environment overrides:
   PROJECT=$PROJECT
   CLUSTER=$CLUSTER
   SERVICE=$SERVICE
+  AUTO_SERVICE=$AUTO_SERVICE
+  LOG_GROUP=$LOG_GROUP
+  AUTO_SERVICE_MIN=$AUTO_SERVICE_MIN
+  AUTO_SERVICE_MAX=$AUTO_SERVICE_MAX
 USAGE
+}
+
+autoscaling_resource_id() {
+  echo "service/${CLUSTER}/${AUTO_SERVICE}"
 }
 
 describe_service() {
   aws_cli ecs describe-services \
     --cluster "$CLUSTER" \
-    --services "$SERVICE" \
-    --query 'services[0].{service:serviceName,status:status,desired:desiredCount,running:runningCount,pending:pendingCount,taskDefinition:taskDefinition}' \
+    --services "$SERVICE" "$AUTO_SERVICE" \
+    --query 'services[].{service:serviceName,status:status,desired:desiredCount,running:runningCount,pending:pendingCount,taskDefinition:taskDefinition}' \
     --output table
+
+  aws_cli application-autoscaling describe-scalable-targets \
+    --service-namespace ecs \
+    --resource-ids "$(autoscaling_resource_id)" \
+    --query 'ScalableTargets[].{resourceId:ResourceId,min:MinCapacity,max:MaxCapacity,dynamicInSuspended:SuspendedState.DynamicScalingInSuspended,dynamicOutSuspended:SuspendedState.DynamicScalingOutSuspended,scheduledSuspended:SuspendedState.ScheduledScalingSuspended}' \
+    --output table
+}
+
+set_autoscaling_suspended() {
+  local suspended="$1"
+  aws_cli application-autoscaling register-scalable-target \
+    --service-namespace ecs \
+    --resource-id "$(autoscaling_resource_id)" \
+    --scalable-dimension ecs:service:DesiredCount \
+    --min-capacity "$AUTO_SERVICE_MIN" \
+    --max-capacity "$AUTO_SERVICE_MAX" \
+    --suspended-state "DynamicScalingInSuspended=${suspended},DynamicScalingOutSuspended=${suspended},ScheduledScalingSuspended=${suspended}" \
+    >/dev/null
+}
+
+set_service_desired_count() {
+  local service="$1"
+  local desired_count="$2"
+
+  aws_cli ecs update-service \
+    --cluster "$CLUSTER" \
+    --service "$service" \
+    --desired-count "$desired_count" \
+    --query 'service.{service:serviceName,status:status,desired:desiredCount,running:runningCount,pending:pendingCount,taskDefinition:taskDefinition}' \
+    --output table
+}
+
+start_service() {
+  set_autoscaling_suspended true
+  set_service_desired_count "$AUTO_SERVICE" 0
+  set_service_desired_count "$SERVICE" 1
 }
 
 case "${1:-}" in
   start)
+    start_service
+    ;;
+  restart)
+    start_service
     aws_cli ecs update-service \
       --cluster "$CLUSTER" \
       --service "$SERVICE" \
-      --desired-count 1 \
+      --force-new-deployment \
       --query 'service.{service:serviceName,status:status,desired:desiredCount,running:runningCount,pending:pendingCount,taskDefinition:taskDefinition}' \
       --output table
     ;;
   stop)
-    aws_cli ecs update-service \
-      --cluster "$CLUSTER" \
-      --service "$SERVICE" \
-      --desired-count 0 \
-      --query 'service.{service:serviceName,status:status,desired:desiredCount,running:runningCount,pending:pendingCount,taskDefinition:taskDefinition}' \
-      --output table
+    set_service_desired_count "$SERVICE" 0
+    set_autoscaling_suspended false
     ;;
   status)
     describe_service

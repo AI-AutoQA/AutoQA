@@ -8,6 +8,7 @@ import { useAuthStore } from '@/store/authStore'
 export default function LoginPage() {
   const navigate = useNavigate()
   const setAccessToken = useAuthStore((s) => s.setAccessToken)
+  const setUsername = useAuthStore((s) => s.setUsername)
   const [form, setForm] = useState({ username: '', password: '' })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -19,6 +20,7 @@ export default function LoginPage() {
     try {
       const data = await authApi.login(form.username, form.password)
       setAccessToken(data.accessToken)
+      setUsername(form.username)
       navigate('/main')
     } catch (err) {
       setError(

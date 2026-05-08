@@ -3,7 +3,12 @@ import { useNavigate } from 'react-router-dom'
 import Card from '@/components/common/Card'
 import Button from '@/components/common/Button'
 import { qaApi, type QaReport } from '@/api/qaApi'
-import { REPORT_ID_KEY } from '@/api/qaWs'
+import {
+  REPORT_ID_KEY,
+  connectQaSocket,
+  type QaWsEvent,
+  type PipelineDetailStageData,
+} from '@/api/qaWs'
 
 interface HistoryEntry {
   id: string
@@ -31,10 +36,11 @@ function isoMonth(iso: string): string {
 }
 
 function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '--:--'
-  const m = Math.floor(seconds / 60)
-  const s = Math.floor(seconds % 60)
-  return `${pad2(m)}:${pad2(s)}`
+  if (!Number.isFinite(seconds) || seconds < 0) return '--'
+  const totalMinutes = Math.round(seconds / 60)
+  const h = Math.floor(totalMinutes / 60)
+  const m = totalMinutes % 60
+  return h > 0 ? `${h}시간 ${m}분` : `${m}분`
 }
 
 function reportToEntry(r: QaReport): HistoryEntry {
@@ -77,12 +83,13 @@ export default function MainPage() {
   const [authModalOpen, setAuthModalOpen] = useState(false)
   const [authId, setAuthId] = useState('')
   const [authPw, setAuthPw] = useState('')
-  const [authSkip, setAuthSkip] = useState(false)
   const [authMsg, setAuthMsg] = useState<string | null>(null)
   const [authPrompt, setAuthPrompt] = useState('')
   const [activeReportId, setActiveReportId] = useState<string | null>(() =>
     typeof window !== 'undefined' ? localStorage.getItem(REPORT_ID_KEY) : null,
   )
+  const [stageMessage, setStageMessage] = useState<string>('분석 시작 중')
+  const [stagePercent, setStagePercent] = useState<number>(0)
   const [now, setNow] = useState(() => Date.now())
   const datePickerRef = useRef<HTMLDivElement | null>(null)
 
@@ -121,6 +128,32 @@ export default function MainPage() {
     return () => window.clearInterval(id)
   }, [isRunning])
 
+  // Subscribe to QA pipeline events to display current stage + progress
+  useEffect(() => {
+    if (!isRunning || !activeReportId) return
+    setStageMessage('분석 시작 중')
+    setStagePercent(0)
+    const handleEvent = (event: QaWsEvent) => {
+      if (event.eventType !== 'PIPELINE_DETAIL_STAGE_CHANGED') return
+      const detail = event.data as PipelineDetailStageData | null
+      if (!detail) return
+      if (typeof detail.detailMessage === 'string' && detail.detailMessage) {
+        setStageMessage(detail.detailMessage)
+      }
+      if (typeof detail.detailOrder === 'number' && detail.detailOrder !== 900) {
+        setStagePercent(Math.max(0, Math.min(100, detail.detailOrder)))
+      }
+    }
+    const client = connectQaSocket(activeReportId, {
+      onPageDiscover: handleEvent,
+      onScenarioGenerate: handleEvent,
+      onExecute: handleEvent,
+    })
+    return () => {
+      client.deactivate()
+    }
+  }, [isRunning, activeReportId])
+
   // Resync from localStorage when window regains focus (covers AnalysisPage clearing the key)
   useEffect(() => {
     const sync = () => setActiveReportId(localStorage.getItem(REPORT_ID_KEY))
@@ -153,11 +186,13 @@ export default function MainPage() {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return entries.filter((e) => {
-      const matchSearch = !q || e.url.toLowerCase().includes(q)
-      const matchMonth = !monthFilter || e.isoMonth === monthFilter
-      return matchSearch && matchMonth
-    })
+    return entries
+      .filter((e) => {
+        const matchSearch = !q || e.url.toLowerCase().includes(q)
+        const matchMonth = !monthFilter || e.isoMonth === monthFilter
+        return matchSearch && matchMonth
+      })
+      .sort((a, b) => b.createdAtMs - a.createdAtMs)
   }, [entries, search, monthFilter])
 
   const counterText =
@@ -182,7 +217,6 @@ export default function MainPage() {
     setStartError(null)
     setAuthId('')
     setAuthPw('')
-    setAuthSkip(false)
     setAuthMsg(null)
     setAuthPrompt('')
     setAuthModalOpen(true)
@@ -195,16 +229,6 @@ export default function MainPage() {
 
   const onSubmitAuth = async () => {
     if (starting) return
-    if (!authSkip) {
-      if (!authId.trim()) {
-        setAuthMsg('아이디를 입력하거나, 입력 없이 이용을 체크하세요')
-        return
-      }
-      if (!authPw) {
-        setAuthMsg('비밀번호를 입력하거나, 입력 없이 이용을 체크하세요')
-        return
-      }
-    }
     const trimmed = url.trim()
     setStarting(true)
     setStartError(null)
@@ -259,10 +283,10 @@ export default function MainPage() {
   const curM = today.getMonth() + 1
 
   return (
-    <div className="page-container max-w-[1620px] !pt-4 !pb-8 flex flex-col h-[calc(100vh-128px)] overflow-hidden">
+    <div className="page-container max-w-[1920px] !pt-4 !pb-8">
       {/* HERO — 진행 중일 땐 진행 카드, 아니면 URL 입력 */}
       {isRunning ? (
-        <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8 flex-shrink-0">
+        <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8">
           <h1 className="mb-4 text-4xl font-bold leading-snug tracking-[-0.02em] text-white max-md:text-2xl">
             <span className="text-accent">QA 진행 중</span>입니다
           </h1>
@@ -301,11 +325,13 @@ export default function MainPage() {
                   </span>
                 </div>
                 <div className="qa-running-progress">
-                  <span className="qa-running-stage">분석 진행 중</span>
+                  <span className="qa-running-stage">{stageMessage}</span>
                   <span className="qa-running-sep">·</span>
                   <span>
                     경과 {activeEntry ? formatElapsed(now - activeEntry.createdAtMs) : '00:00'}
                   </span>
+                  <span className="qa-running-sep">·</span>
+                  <span>{stagePercent}%</span>
                 </div>
               </div>
             </div>
@@ -328,11 +354,14 @@ export default function MainPage() {
           </div>
 
           <div className="qa-running-bar">
-            <div className="qa-running-bar-fill" style={{ width: '42%' }} />
+            <div
+              className="qa-running-bar-fill"
+              style={{ width: `${stagePercent}%`, transition: 'width 0.4s ease' }}
+            />
           </div>
         </Card>
       ) : (
-        <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8 flex-shrink-0">
+        <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8">
           <h1 className="mb-4 text-4xl font-bold leading-snug tracking-[-0.02em] text-white max-md:text-2xl">
             URL을 지정하면 <span className="text-accent">AutoQA</span>가 나머지를 맡습니다
           </h1>
@@ -395,11 +424,11 @@ export default function MainPage() {
       )}
 
       {/* HISTORY SECTION */}
-      <section className="mt-2 flex flex-1 flex-col min-h-0">
-        <div className="mb-5 flex flex-wrap items-start justify-between gap-6 flex-shrink-0">
+      <section className="mt-2">
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-6">
           <div className="flex flex-col gap-1">
             <h2 className="text-2xl font-extrabold tracking-[-0.01em] text-white max-md:text-xl">
-              QA 진행 내역
+              QA 완료 내역
             </h2>
             <span className="font-mono text-sm font-semibold tracking-[0.06em] text-ink-soft">
               {counterText}
@@ -543,8 +572,8 @@ export default function MainPage() {
           </div>
         </div>
 
-        {/* CARD GRID — internal scroll only */}
-        <div className="flex-1 min-h-0 overflow-y-auto pr-1 -mr-1">
+        {/* CARD GRID */}
+        <div>
         {loading ? (
           <div className="flex items-center justify-center gap-3.5 py-16 font-mono text-sm font-medium tracking-wider text-ink-mute">
             <span className="h-4 w-4 animate-spin rounded-full border-2 border-[rgba(200,225,255,0.2)] border-t-accent" />
@@ -556,7 +585,7 @@ export default function MainPage() {
             <p className="text-sm font-medium text-ink-mute">{error}</p>
           </div>
         ) : filtered.length > 0 ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 pb-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 pb-2">
             {filtered.map((e) => {
               const issueClass = e.issues > 0 ? 'err' : 'ok'
               return (
@@ -650,17 +679,12 @@ export default function MainPage() {
         <TargetSiteAuthModal
           authId={authId}
           authPw={authPw}
-          authSkip={authSkip}
           authMsg={authMsg}
           authPrompt={authPrompt}
           submitting={starting}
           onChangeId={setAuthId}
           onChangePw={setAuthPw}
           onChangePrompt={setAuthPrompt}
-          onToggleSkip={() => {
-            setAuthSkip((v) => !v)
-            setAuthMsg(null)
-          }}
           onClose={onCloseAuthModal}
           onSubmit={onSubmitAuth}
         />
@@ -672,14 +696,12 @@ export default function MainPage() {
 interface TargetSiteAuthModalProps {
   authId: string
   authPw: string
-  authSkip: boolean
   authMsg: string | null
   authPrompt: string
   submitting: boolean
   onChangeId: (v: string) => void
   onChangePw: (v: string) => void
   onChangePrompt: (v: string) => void
-  onToggleSkip: () => void
   onClose: () => void
   onSubmit: () => void
 }
@@ -689,14 +711,12 @@ const PROMPT_MAX = 100
 function TargetSiteAuthModal({
   authId,
   authPw,
-  authSkip,
   authMsg,
   authPrompt,
   submitting,
   onChangeId,
   onChangePw,
   onChangePrompt,
-  onToggleSkip,
   onClose,
   onSubmit,
 }: TargetSiteAuthModalProps) {
@@ -718,9 +738,9 @@ function TargetSiteAuthModal({
       <div className="glass modal pw-modal" role="dialog" aria-modal>
         <div className="modal-head">
           <div>
-            <div className="modal-title">대상 사이트 인증</div>
+            <div className="modal-title">추가 정보 입력</div>
             <div className="pw-modal-sub">
-              로그인이 필요한 페이지가 있다면 인증 정보를 입력해주세요
+              계정 정보나 추가 프롬프트가 있다면 입력해주세요
             </div>
           </div>
           <button
@@ -734,52 +754,35 @@ function TargetSiteAuthModal({
           </button>
         </div>
 
-        <div className={['pw-form', authSkip ? 'skip-mode' : ''].filter(Boolean).join(' ')}>
-          <div className="field">
-            <label>아이디</label>
-            <input
-              className="input"
-              type="text"
-              value={authId}
-              onChange={(e) => onChangeId(e.target.value)}
-              placeholder="대상 사이트 아이디"
-              disabled={authSkip || submitting}
-            />
+        <div className="pw-form">
+          <div className="auth-account-group">
+            <div className="auth-account-head">
+              <span className="auth-account-title">계정</span>
+              <span className="auth-prompt-optional">선택</span>
+            </div>
+            <div className="field">
+              <label>아이디</label>
+              <input
+                className="input"
+                type="text"
+                value={authId}
+                onChange={(e) => onChangeId(e.target.value)}
+                placeholder="대상 사이트 아이디"
+                disabled={submitting}
+              />
+            </div>
+            <div className="field">
+              <label>비밀번호</label>
+              <input
+                className="input"
+                type="password"
+                value={authPw}
+                onChange={(e) => onChangePw(e.target.value)}
+                placeholder="대상 사이트 비밀번호"
+                disabled={submitting}
+              />
+            </div>
           </div>
-          <div className="field">
-            <label>비밀번호</label>
-            <input
-              className="input"
-              type="password"
-              value={authPw}
-              onChange={(e) => onChangePw(e.target.value)}
-              placeholder="대상 사이트 비밀번호"
-              disabled={authSkip || submitting}
-            />
-          </div>
-
-          <label className="auth-skip">
-            <input
-              type="checkbox"
-              checked={authSkip}
-              onChange={onToggleSkip}
-              disabled={submitting}
-            />
-            <span className="auth-skip-box" aria-hidden>
-              <svg viewBox="0 0 24 24" fill="none">
-                <path
-                  d="M5 12L10 17L19 7"
-                  stroke="currentColor"
-                  strokeWidth="2.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </span>
-            <span className="auth-skip-text">
-              아이디 / 비밀번호 입력 없이 이용하시겠습니까?
-            </span>
-          </label>
 
           <div className="field auth-prompt-field">
             <label>

@@ -464,7 +464,7 @@ export default function QAProgressPage() {
   }
 
   return (
-    <div className="page-container max-w-[1620px] !pt-4 !pb-8">
+    <div className="page-container max-w-[1920px] !pt-4 !pb-8">
       <div className="qalive-wrap">
         {/* Top status bar */}
         <Card padding="none" className="qalive-status">

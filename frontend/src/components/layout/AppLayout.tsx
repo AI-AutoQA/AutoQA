@@ -8,6 +8,7 @@ import PasswordChangeModal from '@/components/PasswordChangeModal'
 export default function AppLayout() {
   const navigate = useNavigate()
   const clearAuth = useAuthStore((s) => s.clearAuth)
+  const username = useAuthStore((s) => s.username)
   const [loggingOut, setLoggingOut] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [passwordModalOpen, setPasswordModalOpen] = useState(false)
@@ -102,7 +103,9 @@ export default function AppLayout() {
         >
           <div className="px-3.5 pb-3 pt-3.5">
             <div className="font-display text-lg font-bold tracking-[-0.01em] text-white">계정</div>
-            <div className="mt-0.5 text-[13px] font-medium text-ink-mute">로그인 사용자</div>
+            <div className="mt-0.5 truncate text-[13px] font-medium text-ink-mute" title={username ?? ''}>
+              {username ?? '로그인 사용자'}
+            </div>
           </div>
           <div className="my-1 h-px bg-white/[0.08]" />
           <button
@@ -159,7 +162,7 @@ export default function AppLayout() {
       </div>
 
       {/* Page content — leave room for fixed top bar */}
-      <main className="relative z-10 min-h-screen pt-20">
+      <main className="relative z-10 min-h-screen px-36 pt-20 max-md:px-6">
         <Outlet />
       </main>
 

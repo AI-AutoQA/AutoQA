@@ -15,7 +15,7 @@ function log(msg) { console.log(`[qa] ${msg}`); }
  * @param {object} params
  * @param {string} [params.outputDir]  – per-scenario output directory for screenshots
  */
-export async function runScenario({ suite, scenario, analysisReport, defaults, credentials, page, validationWarnings = [], outputDir, telemetry = null, onEvent = null, scenarioIndex = null, scenarioTotal = null }) {
+export async function runScenario({ suite, scenario, analysisReport, defaults, credentials, page, validationWarnings = [], outputDir, telemetry = null, onEvent = null, scenarioIndex = null }) {
   const startedAt    = new Date().toISOString();
   const elementMap   = buildAnalysisElementMap(analysisReport);
   const state        = new RuntimeState({ data: scenario.data ?? {}, credentials: credentials ?? {} });
@@ -46,7 +46,6 @@ export async function runScenario({ suite, scenario, analysisReport, defaults, c
       telemetry,
       scenario,
       scenarioIndex,
-      scenarioTotal,
       totalSteps,
       stepOffset: 0,
     });
@@ -55,7 +54,6 @@ export async function runScenario({ suite, scenario, analysisReport, defaults, c
       telemetry,
       scenario,
       scenarioIndex,
-      scenarioTotal,
       totalSteps,
       stepOffset: preconditions.length,
     });
@@ -349,9 +347,7 @@ async function emitStepRealtime(realtime, { eventType, phase, step, result = nul
     },
     scenario: {
       scenarioId: realtime.scenario?.scenarioId ?? null,
-      scenarioName: realtime.scenario?.name ?? realtime.scenario?.title ?? null,
       scenarioIndex: realtime.scenarioIndex,
-      scenarioTotal: realtime.scenarioTotal,
     },
     step: stepSummary,
   }).catch(() => {});
@@ -360,22 +356,18 @@ async function emitStepRealtime(realtime, { eventType, phase, step, result = nul
 function summarizeStepForRealtime(step, result, { phase, stepIndex, retryCount, maxRetries }) {
   const status = result?.status ?? 'running';
   const failure = buildFailureForRealtime(step, result);
-  return {
-    phase,
+  const effectiveRetryCount = result?.retryCount ?? retryCount ?? 0;
+  return compactObject({
+    phase: phase === 'pre' ? phase : null,
     stepIndex,
     stepId: step?.stepId ?? null,
     name: step?.name ?? step?.type ?? null,
-    type: step?.type ?? null,
-    required: step?.required ?? true,
     status,
-    statusLabel: stepStatusLabel(status),
     durationMs: result?.durationMs ?? null,
-    retryCount: result?.retryCount ?? retryCount ?? 0,
+    retryCount: effectiveRetryCount > 0 ? effectiveRetryCount : null,
     maxRetries,
-    consoleErrorCount: result?.consoleErrors?.length ?? 0,
-    networkErrorCount: result?.networkErrors?.length ?? 0,
     failure,
-  };
+  });
 }
 
 function buildFailureForRealtime(step, result) {
@@ -384,22 +376,7 @@ function buildFailureForRealtime(step, result) {
   return {
     reason: result.error ?? result.assertionResult?.message ?? '스텝 실행에 실패했습니다.',
     errorCode: result.errorCode ?? null,
-    selector: buildFailedSelectorForRealtime(step, result),
     screenshotAvailable: Boolean(screenshot),
-    consoleErrors: summarizeErrors(result.consoleErrors),
-    networkErrors: summarizeErrors(result.networkErrors),
-  };
-}
-
-function buildFailedSelectorForRealtime(step, result) {
-  const r = result.resolutionResult ?? {};
-  return {
-    nodeId: r.nodeId ?? step?.targetRef?.nodeId ?? null,
-    method: r.method ?? null,
-    locatorKind: r.locatorKind ?? null,
-    locatorValue: r.locatorValue ?? null,
-    wasFallbackUsed: r.wasFallbackUsed ?? false,
-    resolvedElementCount: r.resolvedElementCount ?? null,
   };
 }
 
@@ -416,7 +393,7 @@ function buildStepLog(eventType, scenario, step) {
     const screenshot = step.failure.screenshotAvailable ? ' 실패 화면을 저장했습니다.' : '';
     return `${scenarioName} - ${step.stepIndex}번 스텝 실패: ${stepName}. 이유: ${step.failure.reason}.${screenshot}`;
   }
-  return `${scenarioName} - ${step.stepIndex}번 스텝 ${step.statusLabel}: ${stepName}`;
+  return `${scenarioName} - ${step.stepIndex}번 스텝 ${stepStatusLabel(step.status)}: ${stepName}`;
 }
 
 function stepStatusLabel(status) {
@@ -438,17 +415,6 @@ function stepStatusLabel(status) {
   }
 }
 
-function summarizeErrors(errors, limit = 3) {
-  return (errors ?? []).slice(-limit).map((error) => ({
-    type: error.type ?? null,
-    text: error.text ?? error.errorText ?? error.statusText ?? null,
-    url: error.url ?? null,
-    status: error.status ?? null,
-    method: error.method ?? null,
-    ts: error.ts ?? null,
-  }));
-}
-
 function normalizeRealtimeStatus(status) {
   switch (String(status ?? '').toLowerCase()) {
     case 'passed':
@@ -468,6 +434,11 @@ function normalizeRealtimeStatus(status) {
 function percent(current, total) {
   if (!total || total <= 0) return 0;
   return Math.max(0, Math.min(100, Math.round((current / total) * 100)));
+}
+
+function compactObject(value) {
+  if (!value || typeof value !== 'object') return {};
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
 }
 
 async function waitBeforeRetry(page) {

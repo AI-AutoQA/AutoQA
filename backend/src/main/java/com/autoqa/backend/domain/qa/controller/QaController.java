@@ -27,6 +27,7 @@ import com.autoqa.backend.domain.qa.dto.response.AnalyzeResponse;
 import com.autoqa.backend.domain.qa.dto.response.ExecuteResponse;
 import com.autoqa.backend.domain.qa.dto.response.PageDiscoverResponse;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioAddResponse;
+import com.autoqa.backend.domain.qa.dto.response.ScenarioDeleteResponse;
 import com.autoqa.backend.domain.qa.dto.response.PageItem;
 import com.autoqa.backend.domain.qa.dto.response.ReportDetailResponse;
 import com.autoqa.backend.domain.qa.dto.response.ReportListResponse;
@@ -38,6 +39,7 @@ import com.autoqa.backend.domain.qa.service.QaCancelService;
 import com.autoqa.backend.domain.qa.service.QaExecuteService;
 import com.autoqa.backend.domain.qa.service.QaPageAnalysisService;
 import com.autoqa.backend.domain.qa.service.QaQueryService;
+import com.autoqa.backend.domain.qa.service.QaScenarioDeleteService;
 import com.autoqa.backend.domain.qa.service.QaScenarioEditService;
 import com.autoqa.backend.domain.qa.service.QaScenarioPromptService;
 
@@ -64,6 +66,7 @@ public class QaController {
     private final QaQueryService queryService;
     private final QaScenarioEditService scenarioEditService;
     private final QaScenarioPromptService scenarioPromptService;
+    private final QaScenarioDeleteService scenarioDeleteService;
     private final QaCancelService cancelService;
 
     // ─── 0. 파이프라인 시작 (자동 진행) ──────────────────────
@@ -269,5 +272,16 @@ public class QaController {
             @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId,
             @Parameter(description = "시나리오 인덱스") @PathVariable int scenarioIndex) {
         return ResponseEntity.ok(ApiResponse.ok(scenarioEditService.deleteScenario(reportId, scenarioIndex)));
+    }
+
+    @Operation(summary = "시나리오 삭제",
+            description = "Redis qa:scenarios:{reportId}:scenarios 에서 해당 시나리오를 제거하고 "
+                    + "qa:scenarios:{reportId}:meta.scenario_count 를 갱신한다.")
+    @DeleteMapping("/reports/{reportId}/scenarios/{scenarioId}")
+    public ResponseEntity<ApiResponse<ScenarioDeleteResponse>> deleteReportScenario(
+            @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId,
+            @Parameter(description = "시나리오 ID (예: 4INSURE-2026-001)") @PathVariable String scenarioId) {
+        log.info("DELETE /api/qa/reports/{}/scenarios/{}", reportId, scenarioId);
+        return ResponseEntity.ok(ApiResponse.ok(scenarioDeleteService.deleteScenario(reportId, scenarioId)));
     }
 }

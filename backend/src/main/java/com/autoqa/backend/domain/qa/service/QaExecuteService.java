@@ -3,6 +3,7 @@ package com.autoqa.backend.domain.qa.service;
 import java.time.Instant;
 import java.util.Map;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.autoqa.backend.domain.qa.dto.event.QaEvent;
@@ -30,22 +31,25 @@ public class QaExecuteService {
     private final QaRedisStateService redisStateService;
     private final QaSqsPublisher sqsPublisher;
     private final QaRedisPublisher redisPublisher;
-    private final GmsScenarioBufferService gmsScenarioBufferService;
+    private final QaSuiteAssembleService suiteAssembleService;
+
+    @Value("${aws.s3.artifacts-bucket}")
+    private String artifactsBucket;
 
     public ExecuteResponse execute(String reportId, String testBrowser) {
         QaPipelineState state = redisStateService.getOrThrow(reportId);
 
         String analysisS3Url = state.getAnalysisS3Url();
-        String suiteS3Url    = state.getSuiteS3Url();
+        String suiteS3Url = String.format("s3://%s/jobs/%s/result/scenarios.json",
+                artifactsBucket, reportId);
 
-        if (analysisS3Url == null || analysisS3Url.isBlank()
-                || suiteS3Url == null || suiteS3Url.isBlank()) {
+        if (analysisS3Url == null || analysisS3Url.isBlank()) {
             throw new IllegalStateException(
-                    "Pipeline not ready for execution: analysisS3Url or suiteS3Url missing for reportId=" + reportId);
+                    "Pipeline not ready for execution: analysisS3Url missing for reportId=" + reportId);
         }
 
-        // 사용자가 GMS 로 추가해둔 시나리오들을 S3 suite 에 일괄 반영
-        gmsScenarioBufferService.flushToS3(reportId, suiteS3Url);
+        // Redis 의 meta + scenarios 를 합쳐 S3 suite.json 으로 업로드
+        suiteAssembleService.assembleAndUpload(reportId, suiteS3Url);
 
         state.setStatus("EXECUTING");
         boolean detailChanged = redisStateService.applyDetailStage(

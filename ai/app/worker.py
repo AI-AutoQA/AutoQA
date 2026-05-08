@@ -151,7 +151,6 @@ def process_message(msg: dict[str, Any]) -> None:
         or data.get("report_id")
         or ""
     )
-
     summary_url = (
         body.get("summary_s3_url")
         or body.get("summaryS3Url")
@@ -256,15 +255,27 @@ def process_message(msg: dict[str, Any]) -> None:
         sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
         return
 
+    user_prompt = redis_service.get_user_prompt(job_id)
+    if user_prompt:
+        logger.info(
+            "Redis 사용자 요청사항 로드 완료: key=%s chars=%d",
+            redis_service.user_prompt_key(job_id),
+            len(user_prompt),
+        )
+
     # 3. 모델 추론
     redis_service.publish_progress(
         job_id,
         message="모델이 시나리오를 생성하는 중입니다",
         stage=redis_service.STAGE_INFERENCING,
-        extra={"model": model_service.get_model_label()},
+        extra={"model": model_service.get_model_label(), "hasUserPrompt": bool(user_prompt)},
     )
     try:
-        suite, model_used, stats = model_service.generate_scenarios(summary, brief)
+        suite, model_used, stats = model_service.generate_scenarios(
+            summary,
+            brief,
+            user_prompt=user_prompt,
+        )
     except RuntimeError as e:
         # 일시 실패 (모델 미적재/타임아웃/OOM 추정) → 재시도 가능
         msg_str = str(e)

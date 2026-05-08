@@ -38,6 +38,7 @@ LORA_PATH       = os.getenv("LORA_PATH", "")  # 비어있으면 LoRA 미사용 (
 # Qwen3 학습 시 max_new_tokens=6144 사용
 MAX_NEW_TOKENS  = int(os.getenv("MAX_NEW_TOKENS", "6144"))
 MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "20000"))
+USER_PROMPT_MAX_CHARS = int(os.getenv("USER_PROMPT_MAX_CHARS", "1200"))
 
 # vLLM 추론 엔진 옵션 (Qwen3 8B + L4/L40S/A100 GPU 가정)
 USE_VLLM_LORA       = os.getenv("USE_VLLM_LORA", "0") not in ("0", "false", "False", "")
@@ -557,7 +558,18 @@ _INSTRUCTION_BLOCK = (
 )
 
 
-def _build_user_message(combined_text: str) -> str:
+def _sanitize_user_prompt(user_prompt: str | None) -> str:
+    if not isinstance(user_prompt, str):
+        return ""
+    text = user_prompt.strip()
+    if not text:
+        return ""
+    if len(text) > USER_PROMPT_MAX_CHARS:
+        text = text[:USER_PROMPT_MAX_CHARS].rstrip()
+    return text
+
+
+def _build_user_message(combined_text: str, user_prompt: str | None = None) -> str:
     """학습 입력 포맷과 동일: [CONTRACT] / [POLICY] / [SITE-SUMMARY] / [ANALYSIS-SUMMARY] / [INSTRUCTION]."""
     try:
         combined = json.loads(combined_text)
@@ -566,10 +578,20 @@ def _build_user_message(combined_text: str) -> str:
     except Exception:
         site_json = "{}"
         brief_json = combined_text
+    user_prompt_text = _sanitize_user_prompt(user_prompt)
+    user_prompt_block = ""
+    if user_prompt_text:
+        user_prompt_block = (
+            "[USER-PROMPT]\n"
+            "Treat this as the user's requested QA focus. Prefer matching scenarios, but do not override the contract or page evidence.\n"
+            + json.dumps({"request": user_prompt_text}, ensure_ascii=False)
+            + "\n\n"
+        )
     return (
         "[CONTRACT]\n" + _CONTRACT_BLOCK + "\n\n"
         "[POLICY]\n" + _POLICY_BLOCK + "\n\n"
-        "[SITE-SUMMARY]\n" + site_json + "\n\n"
+        + user_prompt_block
+        + "[SITE-SUMMARY]\n" + site_json + "\n\n"
         "[ANALYSIS-SUMMARY]\n" + brief_json + "\n\n"
         "[INSTRUCTION]\n" + _INSTRUCTION_BLOCK
     )
@@ -1299,6 +1321,8 @@ def generate_scenarios(
     summary: dict[str, Any],
     brief: dict[str, Any],
     options: dict[str, Any] | None = None,
+    *,
+    user_prompt: str | None = None,
 ) -> tuple[dict[str, Any], str, dict[str, Any]]:
     """
     summary.json + bref.json → QA suite dict 생성.
@@ -1322,6 +1346,7 @@ def generate_scenarios(
     opts = options or {}
     max_new_tokens  = int(opts.get("max_new_tokens") or MAX_NEW_TOKENS)
     max_input_chars = int(opts.get("max_input_chars") or MAX_INPUT_CHARS)
+    user_prompt_text = _sanitize_user_prompt(user_prompt)
 
     logger.info("generate_scenarios 시작 (max_new_tokens=%d, max_input_chars=%d, model=%s)",
                 max_new_tokens, max_input_chars, _model_label)
@@ -1333,7 +1358,7 @@ def generate_scenarios(
 
     messages = [
         {"role": "system", "content": QWEN_SYSTEM_PROMPT},
-        {"role": "user", "content": _build_user_message(combined)},
+        {"role": "user", "content": _build_user_message(combined, user_prompt=user_prompt_text)},
     ]
     # Qwen3 chat_template 의 enable_thinking=False 분기는 add_generation_prompt 시
     # '<|im_start|>assistant\n<think>\n\n</think>\n\n' 를 미리 채워 thinking 모드 차단.
@@ -1393,6 +1418,7 @@ def generate_scenarios(
         "inference_seconds": round(elapsed, 2),
         "tokens_generated": tokens_generated,
         "prompt_tokens": prompt_tokens,
+        "user_prompt_chars": len(user_prompt_text),
         "scenarios_raw": scenarios_raw,
         "scenarios_normalized": scenarios_after,
     }

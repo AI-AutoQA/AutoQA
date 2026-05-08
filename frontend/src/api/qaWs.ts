@@ -19,7 +19,22 @@ export type ExecuteEventType =
   | 'QA_EXECUTE_DONE'
   | 'QA_EXECUTE_FAILED'
 
-export type PipelineDetailEventType = 'PIPELINE_DETAIL_STAGE_CHANGED'
+export type PipelineDetailEventType =
+  | 'PIPELINE_DETAIL_STAGE_CHANGED'
+  // New backend emits the detailStage name directly as the eventType.
+  | 'PAGE_ANALYSIS_REQUESTED'
+  | 'ANALYSIS_SERVER_STARTING'
+  | 'SITE_ANALYZING'
+  | 'ANALYSIS_RESULT_CHECKING'
+  | 'AI_SERVER_REQUESTED'
+  | 'AI_SERVER_STARTING'
+  | 'AI_SERVER_LOADING'
+  | 'SCENARIO_GENERATING'
+  | 'VALIDATING_AND_PREPARING'
+  | 'EXECUTE_REQUESTED'
+  | 'EXECUTE_SERVER_STARTING'
+  | 'EXECUTING'
+  | 'FAILED'
 
 export type PipelineDetailSource =
   | 'backend'
@@ -103,11 +118,103 @@ export interface QaExecuteFailedData {
   errorMessage: string
 }
 
+// ============ Playwright realtime events (eventVersion 2.4) ============
+//
+// Channel: /topic/jobs/{reportId}/logs
+// Carries both legacy log/status entries and the new structured
+// kind: "realtime-event" envelopes. Frontend dispatches based on `kind`.
+
+export type PlaywrightStage = 'analysis' | 'execute' | string
+export type PlaywrightStatus =
+  | 'RUNNING'
+  | 'PASSED'
+  | 'PARTIAL'
+  | 'FAILED'
+  | 'ERROR'
+  | 'SKIPPED'
+  | 'BLOCKED'
+  | string
+
+export interface PlaywrightProgress {
+  scope: string
+  unit: string
+  current: number
+  total: number
+  percent: number
+}
+
+export interface AnalysisPageRealtimeData {
+  pageIndex: number
+  url: string
+  path?: string
+  title?: string
+  status: 'analyzed_successfully' | 'manual_verification_required' | string
+  failureReason?: string
+  discoveredFrom?: {
+    pageIndex: number
+    url: string
+    path?: string
+  }
+}
+
+export interface ExecutionStepData {
+  stepIndex: number
+  stepId: string
+  name: string
+  status: string
+  durationMs?: number
+  retryCount?: number
+  maxRetries?: number
+  failure?: {
+    reason: string
+    errorCode?: string
+    screenshotAvailable?: boolean
+  }
+}
+
+export interface ExecutionScenarioData {
+  scenarioId: string
+  scenarioName?: string
+  scenarioIndex: number
+  status?: string
+  durationMs?: number
+}
+
+export interface PlaywrightRealtimeEvent {
+  eventVersion?: string
+  producer?: string
+  kind: 'realtime-event' | string
+  eventType: string
+  timestamp?: string
+  sequence?: number
+  jobId?: string
+  projectId?: number
+  jobType?: string
+  testType?: string
+  stage?: PlaywrightStage
+  status?: PlaywrightStatus
+  message?: string
+  log?: string
+  progress?: PlaywrightProgress
+  target?: { url?: string }
+  analysis?: {
+    page?: AnalysisPageRealtimeData
+    summary?: Record<string, unknown>
+    graph?: { nodeCount?: number; edgeCount?: number }
+    failures?: unknown[]
+  }
+  scenario?: ExecutionScenarioData
+  step?: ExecutionStepData
+  execution?: Record<string, unknown>
+  artifacts?: Record<string, unknown>
+}
+
 export interface QaWsHandlers {
   onPageDiscover?: (event: QaWsEvent) => void
   onScenarioGenerate?: (event: QaWsEvent) => void
   onExecute?: (event: QaWsEvent) => void
   onLog?: (entry: QaLogEntry) => void
+  onPlaywrightEvent?: (event: PlaywrightRealtimeEvent) => void
   onConnect?: () => void
   onSubscribe?: (destination: string) => void
   onError?: (error: unknown) => void
@@ -223,6 +330,25 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
             }
           },
           buildSubscribeHeaders(`qa-logs-${reportId}`),
+        )
+        handlers.onSubscribe?.(destination)
+      }
+      if (handlers.onPlaywrightEvent) {
+        const destination = `/topic/jobs/${reportId}/logs`
+        client.subscribe(
+          destination,
+          (msg: IMessage) => {
+            logIncoming('jobs-logs', reportId, msg)
+            try {
+              const parsed = JSON.parse(msg.body) as PlaywrightRealtimeEvent
+              if (parsed && parsed.kind === 'realtime-event') {
+                handlers.onPlaywrightEvent?.(parsed)
+              }
+            } catch (e) {
+              handlers.onError?.(e)
+            }
+          },
+          buildSubscribeHeaders(`qa-jobs-logs-${reportId}`),
         )
         handlers.onSubscribe?.(destination)
       }

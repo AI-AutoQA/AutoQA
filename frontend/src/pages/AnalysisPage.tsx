@@ -151,7 +151,7 @@ function makeLabelSprite(
   ctx.shadowColor = 'rgba(0,0,0,0.9)'
   ctx.shadowBlur = 22
   ctx.shadowOffsetY = 4
-  ctx.fillStyle = 'rgba(8, 14, 30, 0.92)'
+  ctx.fillStyle = '#080e1e'
   roundRect(ctx, boxX, boxY, boxW, boxH, 20)
   ctx.fill()
 
@@ -178,18 +178,6 @@ function makeLabelSprite(
   ctx.fillStyle = 'rgba(220, 235, 255, 0.78)'
   ctx.font = '500 26px "Pretendard Variable", Pretendard, sans-serif'
   ctx.fillText(data.url, boxX + 22, boxY + 96)
-
-  if (data.isError) {
-    const badgeText = data.status || 'ERR'
-    ctx.font = '800 18px "Pretendard Variable", Pretendard, sans-serif'
-    const bw = ctx.measureText(badgeText).width + 22
-    ctx.fillStyle = '#ff4d6d'
-    roundRect(ctx, boxX + boxW - bw - 12, boxY + 12, bw, 30, 8)
-    ctx.fill()
-    ctx.fillStyle = '#ffffff'
-    ctx.textAlign = 'center'
-    ctx.fillText(badgeText, boxX + boxW - bw / 2 - 12, boxY + 28)
-  }
 
   const tex = new THREE.CanvasTexture(canvas)
   tex.minFilter = THREE.LinearFilter
@@ -490,25 +478,7 @@ export default function AnalysisPage() {
   const [steps, setSteps] = useState<InitialStep[]>(INITIAL_STEPS)
   const [eta, setEta] = useState('대기 중')
   const [detailStartMs, setDetailStartMs] = useState<number | null>(null)
-  const [detailElapsed, setDetailElapsed] = useState(0)
   const [scenarioReady, setScenarioReady] = useState(false)
-
-  // detailUpdatedAt이 갱신되면 1Hz로 경과시간 카운트 (콜드스타트 체감 개선)
-  // 완료(scenarioReady=true) 이후엔 마지막 값에서 멈춘다.
-  useEffect(() => {
-    if (detailStartMs == null) {
-      if (!scenarioReady) setDetailElapsed(0)
-      return
-    }
-    if (scenarioReady) return
-    const tick = () => {
-      const sec = Math.max(0, Math.floor((Date.now() - detailStartMs) / 1000))
-      setDetailElapsed(sec)
-    }
-    tick()
-    const id = window.setInterval(tick, 1000)
-    return () => window.clearInterval(id)
-  }, [detailStartMs, scenarioReady])
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
   const [aborting, setAborting] = useState(false)
   const [abortError, setAbortError] = useState<string | null>(null)
@@ -554,6 +524,15 @@ export default function AnalysisPage() {
         setDetailStartMs(data.detailStartMs)
       }
       if (typeof data.scenarioReady === 'boolean') setScenarioReady(data.scenarioReady)
+      // 다른 탭/페이지에서 완료 이벤트를 받고 돌아온 경우: WS가 지나간 이벤트를
+      // replay하지 않으니, 캐시에서 완료 플래그를 보면 step/percent/eta를
+      // 완료 상태로 강제 설정한다.
+      if (data.scenarioReady === true) {
+        setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
+        setPercent(100)
+        setEta('완료')
+        progressRestoredRef.current = true
+      }
     } catch {
       // ignore corrupt cache
     }
@@ -714,12 +693,25 @@ export default function AnalysisPage() {
     const mergeScreenshotsFromRest = async (reason: string) => {
       try {
         const { pages } = await qaApi.getReportPages(reportId)
+        // eslint-disable-next-line no-console
+        console.log('[QA SCREENSHOTS] REST /pages response:', { reason, pages })
         if (!pages.length) return
         const urlToShot = new Map<string, string | null>()
         pages.forEach((p) => {
+          // eslint-disable-next-line no-console
+          console.log('[QA SCREENSHOTS] page entry:', {
+            pageId: p.pageId,
+            pageUrl: p.pageUrl,
+            parseStatus: p.parseStatus,
+            screenshotUrl: p.screenshotUrl,
+          })
           if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
         })
-        if (!urlToShot.size) return
+        if (!urlToShot.size) {
+          // eslint-disable-next-line no-console
+          console.warn('[QA SCREENSHOTS] no screenshotUrl found on any page', pages)
+          return
+        }
         let merged = 0
         setGraphNodes((prev) =>
           prev.map((n) => {
@@ -733,6 +725,8 @@ export default function AnalysisPage() {
         )
         pushLog('ok', `SCREENSHOTS ${reason} · ${merged} merged`)
       } catch (error) {
+        // eslint-disable-next-line no-console
+        console.error('[QA SCREENSHOTS] REST /pages failed:', error)
         pushLog(
           'warn',
           `SCREENSHOTS load failed · ${error instanceof Error ? error.message : 'unknown error'}`,
@@ -862,6 +856,46 @@ export default function AnalysisPage() {
 
       if (event.eventType === 'ANALYSIS_PAGE_COMPLETED' && event.analysis?.page) {
         const page = event.analysis.page
+        // eslint-disable-next-line no-console
+        console.log('[QA SCREENSHOTS] ANALYSIS_PAGE_COMPLETED event:', event)
+        // eslint-disable-next-line no-console
+        console.log('[QA SCREENSHOTS] page payload:', page)
+        // eslint-disable-next-line no-console
+        console.log('[QA SCREENSHOTS] artifacts payload:', event.artifacts)
+
+        // Search the event for any screenshot-shaped field (Playwright pushes
+        // the S3 URL under varying keys depending on producer version).
+        const pageRec = page as unknown as Record<string, unknown>
+        const artifactsRec = (event.artifacts ?? {}) as Record<string, unknown>
+        const pickStr = (obj: Record<string, unknown>, keys: string[]) => {
+          for (const k of keys) {
+            const v = obj[k]
+            if (typeof v === 'string' && v.trim()) return v
+          }
+          return null
+        }
+        const rtShot =
+          pickStr(pageRec, [
+            'screenshotUrl',
+            'screenshot_url',
+            'screenshot',
+            's3Url',
+            's3_url',
+            'imageUrl',
+            'image_url',
+          ]) ??
+          pickStr(artifactsRec, [
+            'screenshotUrl',
+            'screenshot_url',
+            'screenshot',
+            's3Url',
+            's3_url',
+            'pageScreenshot',
+            'page_screenshot',
+          ])
+        // eslint-disable-next-line no-console
+        console.log('[QA SCREENSHOTS] extracted realtime URL:', rtShot)
+
         const isError = page.status !== 'analyzed_successfully'
         const nodeId = `page-${page.pageIndex}`
         const parentId =
@@ -881,7 +915,7 @@ export default function AnalysisPage() {
             status: isError ? page.failureReason ?? 'ERROR' : 'ANALYZED',
             url: page.url,
             isError,
-            screenshotUrl: prevShot,
+            screenshotUrl: rtShot ?? prevShot,
           }
           if (idx >= 0) {
             const updated = prev.slice()
@@ -1491,12 +1525,7 @@ export default function AnalysisPage() {
               <div className="section-title">분석 진행 상황</div>
               <div className="feed-total-elapsed">총 경과 {totalElapsedText}</div>
             </div>
-            <div className="section-meta">
-              {eta}
-              {detailStartMs != null && (
-                <span style={{ marginLeft: 8, opacity: 0.7 }}>· {detailElapsed}s</span>
-              )}
-            </div>
+            <div className="section-meta">{eta}</div>
           </div>
 
           <div className="log-steps">
@@ -1712,6 +1741,15 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
   }, [onClose])
 
   const { data } = node
+  // eslint-disable-next-line no-console
+  console.log('[QA SCREENSHOTS] node clicked:', {
+    url: data.url,
+    name: data.name,
+    type: data.type,
+    status: data.status,
+    isError: data.isError,
+    screenshotUrl: data.screenshotUrl,
+  })
 
   return (
     <div

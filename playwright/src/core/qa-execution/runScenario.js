@@ -117,7 +117,7 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     try { await quickDismissPopups(page, { silent: true }); } catch { /* ignore */ }
 
     const telemetryMark = realtime.telemetry?.snapshot?.() ?? null;
-    let result = await executeStep(page, step, state, elementMap, policy, { outputDir });
+    let result = await executeStep(page, step, state, elementMap, policy, { outputDir, telemetry: realtime.telemetry ?? null });
 
     // ── Retry logic ──────────────────────────────────────────────────────────
     // If the step failed and the policy allows retries, attempt the step again
@@ -140,7 +140,7 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
         });
         await waitBeforeRetry(page);
         try { await quickDismissPopups(page, { silent: true }); } catch { /* ignore */ }
-        const retried = await executeStep(page, step, state, elementMap, policy, { outputDir });
+        const retried = await executeStep(page, step, state, elementMap, policy, { outputDir, telemetry: realtime.telemetry ?? null });
         stepRetryCount = attempt;
         result = retried;
         if (retried.status !== 'failed') break;

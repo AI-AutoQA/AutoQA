@@ -39,14 +39,22 @@ function isoMonth(iso: string): string {
 
 function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '--'
-  const totalMinutes = Math.round(seconds / 60)
-  const h = Math.floor(totalMinutes / 60)
-  const m = totalMinutes % 60
-  return h > 0 ? `${h}시간 ${m}분` : `${m}분`
+  const totalSeconds = Math.round(seconds)
+  const h = Math.floor(totalSeconds / 3600)
+  const m = Math.floor((totalSeconds % 3600) / 60)
+  const s = totalSeconds % 60
+  if (h > 0) return `${h}시간 ${m}분`
+  if (m > 0) return `${m}분 ${s}초`
+  return `${s}초`
 }
 
 function reportToEntry(r: QaReport): HistoryEntry {
   const ts = new Date(r.created_at).getTime()
+  // 백엔드가 r.duration을 어떤 단위로 내려주는지 확인용. "2시간 12분"이 나오는데
+  // 실제로는 2분 12초여야 한다면 BE가 ms 같은 단위로 주거나, 60배 부풀려서 주는
+  // 것일 수 있다. 이 로그 보고 정확한 변환 결정.
+  // eslint-disable-next-line no-console
+  console.log('[QA duration]', r.report_id, 'raw=', r.duration)
   return {
     id: r.report_id,
     date: formatCreatedAt(r.created_at),

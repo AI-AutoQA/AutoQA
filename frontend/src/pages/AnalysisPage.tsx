@@ -24,6 +24,7 @@ interface PageType {
   status: string
   url: string
   isError?: boolean
+  screenshotUrl?: string | null
 }
 
 const DEPTH_COLORS = [
@@ -34,6 +35,11 @@ const DEPTH_COLORS = [
   { hex: 0x7eeed8, css: '#7eeed8' },
   { hex: 0xfdba74, css: '#fdba74' },
 ]
+
+const STATUS_COLORS = {
+  ok: { hex: 0x4ade80, css: '#4ade80' },
+  err: { hex: 0xff4d6d, css: '#ff4d6d' },
+}
 
 interface NodeRec {
   group: THREE.Group
@@ -280,6 +286,7 @@ function buildAnalysisGraph(
         status,
         url,
         isError: node.isError ?? matchedPage?.parseStatus === 'FAILED',
+        screenshotUrl: matchedPage?.screenshotUrl ?? null,
       }
     })
   }
@@ -296,6 +303,7 @@ function buildAnalysisGraph(
         status: '200',
         url: rootUrl,
         isError: false,
+        screenshotUrl: null,
       },
       ...pages.map((page) => ({
         id: String(page.pageId),
@@ -305,6 +313,7 @@ function buildAnalysisGraph(
         status: page.parseStatus === 'DONE' ? '200' : page.parseStatus,
         url: page.pageUrl,
         isError: page.parseStatus === 'FAILED',
+        screenshotUrl: page.screenshotUrl ?? null,
       })),
     ]
   }
@@ -482,13 +491,16 @@ export default function AnalysisPage() {
   const [eta, setEta] = useState('대기 중')
   const [detailStartMs, setDetailStartMs] = useState<number | null>(null)
   const [detailElapsed, setDetailElapsed] = useState(0)
+  const [scenarioReady, setScenarioReady] = useState(false)
 
   // detailUpdatedAt이 갱신되면 1Hz로 경과시간 카운트 (콜드스타트 체감 개선)
+  // 완료(scenarioReady=true) 이후엔 마지막 값에서 멈춘다.
   useEffect(() => {
     if (detailStartMs == null) {
-      setDetailElapsed(0)
+      if (!scenarioReady) setDetailElapsed(0)
       return
     }
+    if (scenarioReady) return
     const tick = () => {
       const sec = Math.max(0, Math.floor((Date.now() - detailStartMs) / 1000))
       setDetailElapsed(sec)
@@ -496,8 +508,7 @@ export default function AnalysisPage() {
     tick()
     const id = window.setInterval(tick, 1000)
     return () => window.clearInterval(id)
-  }, [detailStartMs])
-  const [scenarioReady, setScenarioReady] = useState(false)
+  }, [detailStartMs, scenarioReady])
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
   const [aborting, setAborting] = useState(false)
   const [abortError, setAbortError] = useState<string | null>(null)
@@ -518,6 +529,7 @@ export default function AnalysisPage() {
   const readyNotifiedRef = useRef(false)
   const progressRestoredRef = useRef(false)
   const incrementalActiveRef = useRef(false)
+  const lastDetailStageRef = useRef<string | null>(null)
 
   // Restore prior progress state from sessionStorage on mount / reportId change
   useEffect(() => {
@@ -560,6 +572,17 @@ export default function AnalysisPage() {
     }
   }, [reportId, steps, percent, eta, detailStartMs, scenarioReady])
 
+  // Persist the rendered graph so refresh/re-entry keeps the visualization.
+  useEffect(() => {
+    if (!reportId || typeof window === 'undefined') return
+    if (!graphNodes.length) return
+    try {
+      sessionStorage.setItem(`autoqa.graph.${reportId}`, JSON.stringify(graphNodes))
+    } catch {
+      // ignore quota
+    }
+  }, [reportId, graphNodes])
+
   // Fire desktop notification whenever scenarioReady transitions to true
   useEffect(() => {
     if (!scenarioReady) return
@@ -585,7 +608,28 @@ export default function AnalysisPage() {
     pageAnalysisDoneRef.current = false
     readyNotifiedRef.current = false
     incrementalActiveRef.current = false
-    setGraphNodes([])
+    lastDetailStageRef.current = null
+
+    // Restore the previously rendered graph from session cache so that a
+    // refresh or re-entry doesn't blank out the visualization (the WebSocket
+    // doesn't replay past ANALYSIS_PAGE_COMPLETED events).
+    let restoredFromCache = false
+    try {
+      const raw = sessionStorage.getItem(`autoqa.graph.${reportId}`)
+      if (raw) {
+        const cached = JSON.parse(raw) as AnalysisGraphNode[]
+        if (Array.isArray(cached) && cached.length) {
+          setGraphNodes(cached)
+          setNodeCount(cached.length)
+          graphLoadedRef.current = true
+          incrementalActiveRef.current = true
+          restoredFromCache = true
+        }
+      }
+    } catch {
+      // ignore corrupt cache
+    }
+    if (!restoredFromCache) setGraphNodes([])
     const padNum = (n: number) => String(n).padStart(2, '0')
     const startedAt = Date.now()
     const stamp = () => {
@@ -662,13 +706,48 @@ export default function AnalysisPage() {
       return true
     }
 
+    const mergeScreenshotsFromRest = async (reason: string) => {
+      try {
+        const { pages } = await qaApi.getReportPages(reportId)
+        if (!pages.length) return
+        const urlToShot = new Map<string, string | null>()
+        pages.forEach((p) => {
+          if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
+        })
+        if (!urlToShot.size) return
+        let merged = 0
+        setGraphNodes((prev) =>
+          prev.map((n) => {
+            const ss = urlToShot.get(n.url)
+            if (ss && n.screenshotUrl !== ss) {
+              merged++
+              return { ...n, screenshotUrl: ss }
+            }
+            return n
+          }),
+        )
+        pushLog('ok', `SCREENSHOTS ${reason} · ${merged} merged`)
+      } catch (error) {
+        pushLog(
+          'warn',
+          `SCREENSHOTS load failed · ${error instanceof Error ? error.message : 'unknown error'}`,
+        )
+      }
+    }
+
     // 13단계 디테일 진행률 + 콜드스타트 메시지 처리 (모든 토픽 공통)
     const handleDetailStage = (event: QaWsEvent) => {
       const detail = event.data as PipelineDetailStageData | null
       if (!detail || typeof detail.detailMessage !== 'string') return
 
-      const ts = new Date(detail.detailUpdatedAt).getTime()
-      setDetailStartMs(Number.isFinite(ts) ? ts : Date.now())
+      // 동일 스테이지의 반복(메시지 갱신/하트비트) 이벤트는 경과 타이머를
+      // 리셋하지 않도록 한다. 스테이지가 실제로 바뀔 때만 detailStartMs를 갱신.
+      const stageChanged = detail.detailStage !== lastDetailStageRef.current
+      lastDetailStageRef.current = detail.detailStage
+      if (stageChanged) {
+        const ts = new Date(detail.detailUpdatedAt).getTime()
+        setDetailStartMs(Number.isFinite(ts) ? ts : Date.now())
+      }
 
       if (detail.detailOrder !== 900) {
         setPercent(detail.detailOrder)
@@ -723,6 +802,10 @@ export default function AnalysisPage() {
               applyGraph(buildSingleUrlGraph(state.url), 'PAGE_ANALYSIS_DONE url fallback')
             }
             void loadAnalysisGraph('PAGE_ANALYSIS_DONE', { force: true })
+          } else {
+            // Realtime path doesn't carry screenshot URLs — fetch them from REST
+            // and merge into the existing graph without disturbing its structure.
+            void mergeScreenshotsFromRest('PAGE_ANALYSIS_DONE')
           }
           pushLog('ok', `✓ 페이지 분석 완료 · ${event.message ?? ''}`)
           break
@@ -780,19 +863,21 @@ export default function AnalysisPage() {
           page.discoveredFrom?.pageIndex != null
             ? `page-${page.discoveredFrom.pageIndex}`
             : null
-        const nextNode: AnalysisGraphNode = {
-          id: nodeId,
-          parent: parentId,
-          name: page.title || page.url,
-          type: derivePageType(page.url),
-          status: isError ? page.failureReason ?? 'ERROR' : 'ANALYZED',
-          url: page.url,
-          isError,
-        }
         incrementalActiveRef.current = true
         graphLoadedRef.current = true
         setGraphNodes((prev) => {
           const idx = prev.findIndex((n) => n.id === nodeId)
+          const prevShot = idx >= 0 ? prev[idx].screenshotUrl ?? null : null
+          const nextNode: AnalysisGraphNode = {
+            id: nodeId,
+            parent: parentId,
+            name: page.title || page.url,
+            type: derivePageType(page.url),
+            status: isError ? page.failureReason ?? 'ERROR' : 'ANALYZED',
+            url: page.url,
+            isError,
+            screenshotUrl: prevShot,
+          }
           if (idx >= 0) {
             const updated = prev.slice()
             updated[idx] = nextNode
@@ -925,7 +1010,11 @@ export default function AnalysisPage() {
         depth++
         c = c.parent
       }
-      const palette = DEPTH_COLORS[Math.min(depth, DEPTH_COLORS.length - 1)]
+      const palette = isRoot
+        ? DEPTH_COLORS[Math.min(depth, DEPTH_COLORS.length - 1)]
+        : isErr
+          ? STATUS_COLORS.err
+          : STATUS_COLORS.ok
 
       const group = new THREE.Group()
       group.position.copy(pos)
@@ -1429,6 +1518,7 @@ export default function AnalysisPage() {
                     if (reportId) {
                       sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
                       sessionStorage.removeItem(`autoqa.progress.${reportId}`)
+                      sessionStorage.removeItem(`autoqa.graph.${reportId}`)
                     }
                   }
                   navigate('/qa/scenario', {
@@ -1469,6 +1559,7 @@ export default function AnalysisPage() {
                 if (reportId) {
                   sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
                   sessionStorage.removeItem(`autoqa.progress.${reportId}`)
+                  sessionStorage.removeItem(`autoqa.graph.${reportId}`)
                 }
               }
               setAbortConfirmOpen(false)
@@ -1615,7 +1706,7 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const { data, depth } = node
+  const { data } = node
 
   return (
     <div
@@ -1643,12 +1734,25 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
         <div className="modal-tags">
           <span className="tag type">페이지 · {data.type}</span>
           <span className="tag">상태 · {data.status}</span>
-          <span className="tag">깊이 · {depth}</span>
         </div>
 
         <div className="modal-panel" style={{ marginTop: 14 }}>
           <div className="mp-title">페이지 상세</div>
-          <div className="m-summary">분석 완료 후 표시됩니다</div>
+          {data.screenshotUrl ? (
+            <img
+              src={data.screenshotUrl}
+              alt={`${data.name} 스크린샷`}
+              style={{
+                width: '100%',
+                display: 'block',
+                borderRadius: 10,
+                boxShadow: 'inset 0 0 0 1px rgba(180, 220, 255, 0.18)',
+                background: 'rgba(8, 14, 30, 0.6)',
+              }}
+            />
+          ) : (
+            <div className="m-summary">분석 완료 후 표시됩니다</div>
+          )}
         </div>
       </div>
     </div>

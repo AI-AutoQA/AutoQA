@@ -90,6 +90,8 @@ export default function MainPage() {
   )
   const [stageMessage, setStageMessage] = useState<string>('분석 시작 중')
   const [stagePercent, setStagePercent] = useState<number>(0)
+  const [fallbackUrl, setFallbackUrl] = useState<string | null>(null)
+  const [fallbackStartMs, setFallbackStartMs] = useState<number | null>(null)
   const [analysisDone, setAnalysisDone] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const datePickerRef = useRef<HTMLDivElement | null>(null)
@@ -158,30 +160,56 @@ export default function MainPage() {
   useEffect(() => {
     if (!isRunning || !activeReportId) return
     const cacheKey = `autoqa.progress.${activeReportId}`
-    let restored = false
+    let bestMessage = '분석 시작 중'
+    let bestPercent = 0
+    let bestUrl: string | null = null
+    let bestStartMs: number | null = null
     try {
       const raw = sessionStorage.getItem(cacheKey)
       if (raw) {
         const data = JSON.parse(raw) as {
           stageMessage?: string
           stagePercent?: number
+          url?: string
+          startedAtMs?: number
         }
         if (typeof data.stageMessage === 'string' && data.stageMessage) {
-          setStageMessage(data.stageMessage)
-          restored = true
+          bestMessage = data.stageMessage
         }
         if (typeof data.stagePercent === 'number') {
-          setStagePercent(Math.max(0, Math.min(100, data.stagePercent)))
-          restored = true
+          bestPercent = Math.max(0, Math.min(100, data.stagePercent))
         }
+        if (typeof data.url === 'string' && data.url) bestUrl = data.url
+        if (typeof data.startedAtMs === 'number') bestStartMs = data.startedAtMs
       }
     } catch {
       // ignore corrupt cache
     }
-    if (!restored) {
-      setStageMessage('분석 시작 중')
-      setStagePercent(0)
+    // AnalysisPage maintains a richer progress cache — fall back to it when
+    // it carries newer percent/stage than our own cache.
+    try {
+      const analysisRaw = sessionStorage.getItem(`autoqa.analysis.${activeReportId}`)
+      if (analysisRaw) {
+        const data = JSON.parse(analysisRaw) as { eta?: string; percent?: number }
+        if (typeof data.percent === 'number' && data.percent > bestPercent) {
+          bestPercent = Math.max(0, Math.min(100, data.percent))
+        }
+        if (
+          typeof data.eta === 'string' &&
+          data.eta &&
+          data.eta !== '대기 중' &&
+          bestMessage === '분석 시작 중'
+        ) {
+          bestMessage = data.eta
+        }
+      }
+    } catch {
+      // ignore
     }
+    setStageMessage(bestMessage)
+    setStagePercent(bestPercent)
+    setFallbackUrl(bestUrl)
+    setFallbackStartMs(bestStartMs)
     const handleEvent = (event: QaWsEvent) => {
       if (event.eventType === 'SCENARIO_GENERATE_DONE') {
         setAnalysisDone(true)
@@ -211,12 +239,25 @@ export default function MainPage() {
     try {
       sessionStorage.setItem(
         `autoqa.progress.${activeReportId}`,
-        JSON.stringify({ stageMessage, stagePercent }),
+        JSON.stringify({
+          stageMessage,
+          stagePercent,
+          url: activeEntry?.url ?? fallbackUrl ?? undefined,
+          startedAtMs: activeEntry?.createdAtMs ?? fallbackStartMs ?? undefined,
+        }),
       )
     } catch {
       // ignore quota errors
     }
-  }, [isRunning, activeReportId, stageMessage, stagePercent])
+  }, [
+    isRunning,
+    activeReportId,
+    stageMessage,
+    stagePercent,
+    activeEntry,
+    fallbackUrl,
+    fallbackStartMs,
+  ])
 
   // Resync from sessionStorage when window regains focus (covers AnalysisPage clearing the key)
   useEffect(() => {
@@ -309,6 +350,23 @@ export default function MainPage() {
           : {}),
       })
       sessionStorage.setItem(REPORT_ID_KEY, res.report_id)
+      // Seed progress cache so the hero card shows URL + elapsed even before
+      // the report appears in the /reports list.
+      try {
+        sessionStorage.setItem(
+          `autoqa.progress.${res.report_id}`,
+          JSON.stringify({
+            stageMessage: '분석 시작 중',
+            stagePercent: 0,
+            url: trimmed,
+            startedAtMs: Date.now(),
+          }),
+        )
+      } catch {
+        // ignore quota errors
+      }
+      setFallbackUrl(trimmed)
+      setFallbackStartMs(Date.now())
       setActiveReportId(res.report_id)
       setAuthModalOpen(false)
       navigate('/analysis', {
@@ -389,15 +447,22 @@ export default function MainPage() {
                       strokeLinejoin="round"
                     />
                   </svg>
-                  <span className="qa-running-url-text" title={activeEntry?.url ?? ''}>
-                    {activeEntry?.url ?? '대상 주소 확인 중...'}
+                  <span
+                    className="qa-running-url-text"
+                    title={activeEntry?.url ?? fallbackUrl ?? ''}
+                  >
+                    {activeEntry?.url ?? fallbackUrl ?? '대상 주소 확인 중...'}
                   </span>
                 </div>
                 <div className="qa-running-progress">
                   <span className="qa-running-stage">{stageMessage}</span>
                   <span className="qa-running-sep">·</span>
                   <span>
-                    경과 {activeEntry ? formatElapsed(now - activeEntry.createdAtMs) : '00:00'}
+                    경과{' '}
+                    {(() => {
+                      const start = activeEntry?.createdAtMs ?? fallbackStartMs
+                      return start ? formatElapsed(now - start) : '00:00'
+                    })()}
                   </span>
                   <span className="qa-running-sep">·</span>
                   <span>{stagePercent}%</span>

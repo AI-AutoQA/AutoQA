@@ -141,6 +141,37 @@ export interface ScenarioListResponse {
   scenarios: ScenarioItem[]
 }
 
+// ============ Pipeline state snapshot (Redis) ============
+
+export type PipelineStatus =
+  | 'PAGE_ANALYZING'
+  | 'SCENARIO_GENERATING'
+  | 'READY_TO_EXECUTE'
+  | 'EXECUTING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | string
+
+export interface PipelineStateResponse {
+  report_id: string
+  user_id: number
+  page_url: string
+  brief_s3_url?: string | null
+  summary_s3_url?: string | null
+  analysis_s3_url?: string | null
+  suite_s3_url?: string | null
+  result_s3_url?: string | null
+  status: PipelineStatus
+  detail_stage?: string | null
+  detail_message?: string | null
+  detail_source?: 'backend' | 'backend-execute' | 'ai' | 'playwright' | string
+  detail_order?: number | null
+  failure_reason?: string | null
+  created_at: string
+  detail_updated_at?: string | null
+}
+
 export interface ScenarioDeleteResponse {
   scenarioId: string
   status: 'DELETED' | string
@@ -265,6 +296,14 @@ export const qaApi = {
     qaClient
       .delete<ApiResponse<ScenarioDeleteResponse>>(
         `/reports/${reportId}/scenarios/${encodeURIComponent(scenarioId)}`,
+      )
+      .then((r) => r.data.data),
+
+  // WS로 놓친 초기/이전 진행 상태를 Redis 스냅샷에서 복구 (읽기 전용)
+  getPipelineState: (reportId: string | number) =>
+    qaClient
+      .get<ApiResponse<PipelineStateResponse>>(
+        `/reports/${reportId}/pipeline-state`,
       )
       .then((r) => r.data.data),
 }

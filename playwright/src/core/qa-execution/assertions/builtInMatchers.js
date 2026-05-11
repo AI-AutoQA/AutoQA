@@ -96,6 +96,28 @@ const MATCHERS = {
       `None of the ${conditions.length} condition(s) satisfied`, { conditions });
   },
 
+  async toHaveNoConsoleErrors(_page, _locator, _assertion, _state, _map, _timeout, telemetry) {
+    const errors = telemetry?.since?.(0)?.consoleErrors ?? telemetry?.summary?.()?.recentConsoleErrors ?? [];
+    const count  = telemetry?.summary?.()?.consoleErrorCount ?? errors.length;
+    if (count === 0) return ok({ actual: 0 });
+    return fail(
+      ERROR_CODES.ASSERTION_FAILED,
+      `console error ${count}건 발생`,
+      { actual: count, recentErrors: errors.slice(-5) },
+    );
+  },
+
+  async toHaveNoNetworkErrors(_page, _locator, _assertion, _state, _map, _timeout, telemetry) {
+    const errors = telemetry?.since?.(0)?.networkErrors ?? telemetry?.summary?.()?.recentNetworkErrors ?? [];
+    const count  = telemetry?.summary?.()?.networkErrorCount ?? errors.length;
+    if (count === 0) return ok({ actual: 0 });
+    return fail(
+      ERROR_CODES.ASSERTION_FAILED,
+      `network error ${count}건 발생 (4xx/5xx 또는 요청 실패)`,
+      { actual: count, recentErrors: errors.slice(-5) },
+    );
+  },
+
   // ── Element-scope matchers ────────────────────────────────────────────────
 
   async toBeVisible(_p, locator, _a, _s, _m, timeout) {
@@ -483,7 +505,7 @@ export async function autoCapturePre(locator, nodeId, runtimeState, timeout = 50
  * @param {number} defaultTimeoutMs
  * @returns {Promise<{ passed, errorCode?, error?, actual?, expected? }>}
  */
-export async function runAssertion(page, assertion, runtimeState, elementMap, defaultTimeoutMs) {
+export async function runAssertion(page, assertion, runtimeState, elementMap, defaultTimeoutMs, telemetry = null) {
   const { matcher } = assertion;
   const timeout = assertion.timeoutMs ?? defaultTimeoutMs ?? 5000;
 
@@ -515,7 +537,7 @@ export async function runAssertion(page, assertion, runtimeState, elementMap, de
     }
   }
 
-  return impl(page, locator, assertion, runtimeState, elementMap, timeout);
+  return impl(page, locator, assertion, runtimeState, elementMap, timeout, telemetry);
 }
 
 function matchRecentPopupUrl(state, expected) {

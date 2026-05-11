@@ -122,6 +122,24 @@
         "urlContains": { "requiredFields": ["value"] },
         "textVisible": { "requiredFields": ["value"] }
       }
+    },
+    "toHaveNoConsoleErrors": {
+      "scope": "page",
+      "description": "No console error or pageerror events have been collected since the telemetry mark (or from start if no mark). Fails if any console error or uncaught JS exception was recorded.",
+      "requiredFields": [],
+      "optionalFields": [],
+      "comparisonMode": "zero",
+      "playwrightExecution": "telemetry.since(mark).consoleErrors.length === 0",
+      "failureMessageTemplate": "Expected no console errors but found {count} error(s)"
+    },
+    "toHaveNoNetworkErrors": {
+      "scope": "page",
+      "description": "No HTTP 4xx/5xx responses or failed network requests have been collected since the telemetry mark (or from start if no mark). Fails if any network error was recorded.",
+      "requiredFields": [],
+      "optionalFields": [],
+      "comparisonMode": "zero",
+      "playwrightExecution": "telemetry.since(mark).networkErrors.length === 0",
+      "failureMessageTemplate": "Expected no network errors but found {count} error(s)"
     }
   }
 }

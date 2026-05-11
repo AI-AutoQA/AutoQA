@@ -1,9 +1,10 @@
 import { runAssertion } from '../assertions/builtInMatchers.js';
 import { ERROR_CODES }  from '../errors/errorCodes.js';
 
-export async function executeExpectStep(page, step, state, elementMap, _policy, _locator) {
+export async function executeExpectStep(page, step, state, elementMap, _policy, _locator, ctx = {}) {
   const assertion      = step.assertion;
   const defaultTimeout = step.timeoutMs ?? 10000;
+  const telemetry      = ctx.telemetry ?? null;
 
   if (!assertion) {
     return {
@@ -14,7 +15,7 @@ export async function executeExpectStep(page, step, state, elementMap, _policy, 
     };
   }
 
-  const result = await runAssertion(page, assertion, state, elementMap, defaultTimeout);
+  const result = await runAssertion(page, assertion, state, elementMap, defaultTimeout, telemetry);
 
   // Soft pass (partial) — matcher accepted the assertion under a relaxed
   // interpretation (substring match, surrounding-region change, etc.). We map

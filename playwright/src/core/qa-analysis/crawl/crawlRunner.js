@@ -60,6 +60,7 @@ import { buildSiteAnalysisSummary }      from './siteAnalysisSummary.js';
 import { buildSiteSummary }              from './siteSummary.js';
 import { createRobotsTxtPolicy }         from './robotsTxt.js';
 import { processWithConcurrency }        from '../../shared/concurrencyPool.js';
+import { isS3Configured, uploadPageScreenshotImmediate } from '../../../infra/s3Artifacts.js';
 
 // ── Defaults ──────────────────────────────────────────────────────────────────
 //
@@ -668,6 +669,19 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           startedAt, finishedAt, durationMs, workerSlot,
         };
         pageResults.push(analyzedUpdate);
+
+        if (isS3Configured()) {
+          const localImagePath = path.join(
+            jobOutputDir(jobId), 'pages', pageSlug, 'baseline-annotated.png',
+          );
+          const s3Result = await uploadPageScreenshotImmediate({
+            jobId,
+            artifactSafeName: pageSlug,
+            localImagePath,
+          }).catch(() => null);
+          if (s3Result) analyzedUpdate.screenshotPresignedUrl = s3Result.presignedUrl;
+        }
+
         await emitAnalysisPageUpdated(emit, {
           page: analyzedUpdate,
           pageReport,
@@ -910,6 +924,7 @@ function buildRealtimePageSummary({ page, pageReport }) {
     status,
     failureReason: page?.error ?? page?.reason ?? null,
     discoveredFrom: buildRealtimeDiscoveredFrom(page),
+    screenshotPresignedUrl: page?.screenshotPresignedUrl ?? null,
   });
 }
 

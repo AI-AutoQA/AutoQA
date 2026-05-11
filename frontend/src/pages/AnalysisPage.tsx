@@ -227,6 +227,32 @@ interface AnalysisLocationState {
   reportId?: string
 }
 
+// 객체 트리를 훑어서 'screenshot' / 'thumbnail' / 'preview' / 'image' 등의 키에
+// 매핑된 첫 번째 URL 문자열을 반환한다. 백엔드가 어떤 키로 내려주는지 모를 때
+// 광범위하게 잡아내기 위한 fallback.
+function findScreenshotUrl(obj: unknown, depth = 0): string | null {
+  if (depth > 6 || obj == null || typeof obj !== 'object') return null
+  for (const [rawKey, value] of Object.entries(obj as Record<string, unknown>)) {
+    const key = rawKey.toLowerCase()
+    if (
+      typeof value === 'string' &&
+      value.trim().length > 0 &&
+      (key.includes('screenshot') ||
+        key.includes('thumbnail') ||
+        key.includes('preview') ||
+        (key.includes('image') && key.includes('url')) ||
+        (key.endsWith('_url') && key.includes('shot')))
+    ) {
+      return value
+    }
+    if (value && typeof value === 'object') {
+      const nested = findScreenshotUrl(value, depth + 1)
+      if (nested) return nested
+    }
+  }
+  return null
+}
+
 function derivePageType(pageUrl: string): string {
   const path = (() => {
     try {
@@ -655,33 +681,45 @@ export default function AnalysisPage() {
       })
 
     // 노드 상세 모달의 스크린샷 복원:
-    // - 진행 중 흐름에선 PAGE_ANALYSIS_DONE WS 이벤트가 mergeScreenshotsFromRest를
-    //   호출하지만, 완료 이후 돌아온 마운트에선 그 이벤트가 다시 오지 않는다.
-    // - 따라서 마운트 시 한 번 REST /reports/{id}/pages를 직접 조회해 URL로 매칭해
-    //   graphNodes에 screenshotUrl을 머지한다.
-    qaApi
-      .getReportPages(reportId)
-      .then(({ pages }) => {
-        if (cancelled) return
-        // eslint-disable-next-line no-console
-        console.log('[QA SCREENSHOTS] mount /pages response:', pages)
-        const urlToShot = new Map<string, string>()
-        pages.forEach((p) => {
-          if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
+    // - 진행 중 흐름에선 PAGE_ANALYSIS_DONE/SCENARIO_GENERATE_DONE WS 이벤트가
+    //   머지를 호출하지만, 완료 이후 새로 마운트했을 땐 그 이벤트가 다시 오지 않는다.
+    // - QaReport 엔티티가 아직 커밋되지 않아 404가 자주 나므로, 5초 간격으로
+    //   최대 6회까지 재시도해 받을 수 있을 때까지 끌어온다.
+    const tryMergeShotsOnMount = (retriesLeft: number) => {
+      if (cancelled) return
+      qaApi
+        .getReportPages(reportId)
+        .then(({ pages }) => {
+          if (cancelled) return
+          // eslint-disable-next-line no-console
+          console.log('[QA SCREENSHOTS] mount /pages response:', pages)
+          const urlToShot = new Map<string, string>()
+          pages.forEach((p) => {
+            if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
+          })
+          if (!urlToShot.size) {
+            if (retriesLeft > 0) {
+              window.setTimeout(() => tryMergeShotsOnMount(retriesLeft - 1), 5000)
+            }
+            return
+          }
+          setGraphNodes((prev) =>
+            prev.map((n) => {
+              const ss = urlToShot.get(n.url)
+              return ss && n.screenshotUrl !== ss ? { ...n, screenshotUrl: ss } : n
+            }),
+          )
         })
-        if (!urlToShot.size) return
-        setGraphNodes((prev) =>
-          prev.map((n) => {
-            const ss = urlToShot.get(n.url)
-            return ss && n.screenshotUrl !== ss ? { ...n, screenshotUrl: ss } : n
-          }),
-        )
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        // eslint-disable-next-line no-console
-        console.warn('[QA SCREENSHOTS] mount merge 실패', err)
-      })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          // eslint-disable-next-line no-console
+          console.warn('[QA SCREENSHOTS] mount merge 실패', err)
+          if (retriesLeft > 0) {
+            window.setTimeout(() => tryMergeShotsOnMount(retriesLeft - 1), 5000)
+          }
+        })
+    }
+    tryMergeShotsOnMount(6)
 
     return () => {
       cancelled = true
@@ -816,26 +854,32 @@ export default function AnalysisPage() {
       return true
     }
 
-    const mergeScreenshotsFromRest = async (reason: string) => {
+    // QaReport 엔티티는 분석 직후가 아니라 시나리오 생성 완료쯤에야 DB에 커밋되는
+    // 듯해서, /pages 호출이 404를 자주 낸다. 실패하거나 screenshotUrl이 비어있으면
+    // 일정 간격으로 재시도해 받을 수 있을 때까지 끌어온다.
+    const mergeScreenshotsFromRest = async (reason: string, retriesLeft = 6) => {
+      const scheduleRetry = (label: string) => {
+        if (retriesLeft <= 0) return
+        window.setTimeout(() => {
+          void mergeScreenshotsFromRest(`${reason} (${label})`, retriesLeft - 1)
+        }, 5000)
+      }
       try {
         const { pages } = await qaApi.getReportPages(reportId)
         // eslint-disable-next-line no-console
         console.log('[QA SCREENSHOTS] REST /pages response:', { reason, pages })
-        if (!pages.length) return
+        if (!pages.length) {
+          scheduleRetry('empty pages')
+          return
+        }
         const urlToShot = new Map<string, string | null>()
         pages.forEach((p) => {
-          // eslint-disable-next-line no-console
-          console.log('[QA SCREENSHOTS] page entry:', {
-            pageId: p.pageId,
-            pageUrl: p.pageUrl,
-            parseStatus: p.parseStatus,
-            screenshotUrl: p.screenshotUrl,
-          })
           if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
         })
         if (!urlToShot.size) {
           // eslint-disable-next-line no-console
           console.warn('[QA SCREENSHOTS] no screenshotUrl found on any page', pages)
+          scheduleRetry('no screenshot urls yet')
           return
         }
         let merged = 0
@@ -857,6 +901,8 @@ export default function AnalysisPage() {
           'warn',
           `SCREENSHOTS load failed · ${error instanceof Error ? error.message : 'unknown error'}`,
         )
+        // 404 (QaReport not found) 또는 일시적 네트워크 오류 — 재시도.
+        scheduleRetry('after error')
       }
     }
 
@@ -957,6 +1003,9 @@ export default function AnalysisPage() {
           setEta('완료')
           setScenarioReady(true)
           pushLog('ok', `✓ 시나리오 생성 완료 · ${event.message ?? ''}`)
+          // 이 시점에야 QaReport 엔티티가 DB에 안정적으로 저장되어 있으므로
+          // /pages 재호출로 스크린샷 URL을 확실히 끌어온다.
+          void mergeScreenshotsFromRest('SCENARIO_GENERATE_DONE')
           break
         case 'SCENARIO_GENERATE_FAILED':
           setEta('실패')
@@ -982,15 +1031,9 @@ export default function AnalysisPage() {
 
       if (event.eventType === 'ANALYSIS_PAGE_COMPLETED' && event.analysis?.page) {
         const page = event.analysis.page
-        // eslint-disable-next-line no-console
-        console.log('[QA SCREENSHOTS] ANALYSIS_PAGE_COMPLETED event:', event)
-        // eslint-disable-next-line no-console
-        console.log('[QA SCREENSHOTS] page payload:', page)
-        // eslint-disable-next-line no-console
-        console.log('[QA SCREENSHOTS] artifacts payload:', event.artifacts)
 
-        // Search the event for any screenshot-shaped field (Playwright pushes
-        // the S3 URL under varying keys depending on producer version).
+        // Playwright 이벤트의 page.screenshotPresignedUrl 이 실제 키.
+        // 다른 키로 내려오는 경우 대비해 후보 리스트 + 재귀 탐색 fallback도 둔다.
         const pageRec = page as unknown as Record<string, unknown>
         const artifactsRec = (event.artifacts ?? {}) as Record<string, unknown>
         const pickStr = (obj: Record<string, unknown>, keys: string[]) => {
@@ -1002,6 +1045,8 @@ export default function AnalysisPage() {
         }
         const rtShot =
           pickStr(pageRec, [
+            'screenshotPresignedUrl',
+            'screenshot_presigned_url',
             'screenshotUrl',
             'screenshot_url',
             'screenshot',
@@ -1011,6 +1056,8 @@ export default function AnalysisPage() {
             'image_url',
           ]) ??
           pickStr(artifactsRec, [
+            'screenshotPresignedUrl',
+            'screenshot_presigned_url',
             'screenshotUrl',
             'screenshot_url',
             'screenshot',
@@ -1018,9 +1065,8 @@ export default function AnalysisPage() {
             's3_url',
             'pageScreenshot',
             'page_screenshot',
-          ])
-        // eslint-disable-next-line no-console
-        console.log('[QA SCREENSHOTS] extracted realtime URL:', rtShot)
+          ]) ??
+          findScreenshotUrl(event)
 
         const isError = page.status !== 'analyzed_successfully'
         const nodeId = `page-${page.pageIndex}`

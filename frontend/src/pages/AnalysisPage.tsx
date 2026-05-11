@@ -560,6 +560,24 @@ export default function AnalysisPage() {
     }
   }, [reportId, steps, percent, eta, detailStartMs, scenarioReady])
 
+  // Fire desktop notification whenever scenarioReady transitions to true
+  useEffect(() => {
+    if (!scenarioReady) return
+    if (readyNotifiedRef.current) return
+    if (typeof window === 'undefined' || !('Notification' in window)) return
+    if (Notification.permission !== 'granted') return
+    readyNotifiedRef.current = true
+    try {
+      new Notification('QA 분석 완료', {
+        body: '시나리오 검토 후 다음 단계를 진행하세요.',
+        icon: '/AutoQA_logo.png',
+        tag: `qa-ready-${reportId}`,
+      })
+    } catch {
+      // ignore
+    }
+  }, [scenarioReady, reportId])
+
   // ============ WebSocket subscription driven by reportId ============
   useEffect(() => {
     if (!reportId) return
@@ -666,25 +684,6 @@ export default function AnalysisPage() {
       if (typeof stepIdx === 'number') setStage(stepIdx)
 
       pushLog('info', `▸ ${detail.detailMessage}`)
-
-      if (
-        !readyNotifiedRef.current &&
-        detail.status === 'READY_TO_EXECUTE' &&
-        typeof window !== 'undefined' &&
-        'Notification' in window &&
-        Notification.permission === 'granted'
-      ) {
-        readyNotifiedRef.current = true
-        try {
-          new Notification('QA 분석 완료', {
-            body: '시나리오 검토 후 다음 단계를 진행하세요.',
-            icon: '/AutoQA_logo.png',
-            tag: `qa-ready-${reportId}`,
-          })
-        } catch {
-          // ignore
-        }
-      }
     }
 
     const maybeHandleDetail = (event: QaWsEvent) => {

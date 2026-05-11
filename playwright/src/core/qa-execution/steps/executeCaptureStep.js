@@ -98,7 +98,24 @@ async function captureValue(page, locator, kind, capture, timeout) {
       if (!locator) throw new Error(`capture kind "visible" requires a resolved element`);
       return locator.isVisible().catch(() => false);
     }
+    case 'localStorage': {
+      const lsKey = capture.storageKey;
+      if (!lsKey) throw new Error(`capture kind "localStorage" requires "storageKey"`);
+      return page.evaluate((k) => localStorage.getItem(k), lsKey);
+    }
+    case 'sessionStorage': {
+      const ssKey = capture.storageKey;
+      if (!ssKey) throw new Error(`capture kind "sessionStorage" requires "storageKey"`);
+      return page.evaluate((k) => sessionStorage.getItem(k), ssKey);
+    }
+    case 'cookie': {
+      const cookieName = capture.cookieName;
+      if (!cookieName) throw new Error(`capture kind "cookie" requires "cookieName"`);
+      const cookies = await page.context().cookies();
+      const found = cookies.find((c) => c.name === cookieName);
+      return found?.value ?? null;
+    }
     default:
-      throw new Error(`지원하지 않는 컨처 유형: "${kind}"`);
+      throw new Error(`지원하지 않는 캡처 유형: "${kind}"`);
   }
 }

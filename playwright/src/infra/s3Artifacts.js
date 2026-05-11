@@ -1,4 +1,5 @@
 import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -72,6 +73,36 @@ export async function fetchJsonArtifact(s3Url) {
   const response = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
   const text = await bodyToString(response.Body);
   return JSON.parse(text);
+}
+
+export async function uploadPageScreenshotImmediate({ jobId, artifactSafeName, localImagePath, expiresIn = 3600 }) {
+  if (!isS3Configured()) return null;
+  const bucket = resolveBucket();
+  const key = `${buildArtifactPrefix(jobId, 'analysis')}/pages/${safeKeySegment(artifactSafeName)}/baseline-annotated.png`;
+
+  try {
+    await stat(localImagePath);
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+
+  await uploadFileArtifact({
+    jobId,
+    stage: 'analysis',
+    fileName: 'baseline-annotated.png',
+    filePath: localImagePath,
+    key,
+    contentType: 'image/png',
+  });
+
+  const presignedUrl = await getSignedUrl(
+    s3Client,
+    new GetObjectCommand({ Bucket: bucket, Key: key }),
+    { expiresIn },
+  );
+
+  return { s3Url: buildS3Url(bucket, key), presignedUrl };
 }
 
 export async function uploadPageAnalysisArtifacts({ jobId, outputPath, finalReport }) {

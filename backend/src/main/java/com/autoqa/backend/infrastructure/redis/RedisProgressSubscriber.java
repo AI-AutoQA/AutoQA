@@ -74,9 +74,12 @@ public class RedisProgressSubscriber implements MessageListener {
      * Worker 의 ANALYSIS_PAGE_COMPLETED 이벤트마다 analysis.page 를 누적해
      * Redis pipeline state 의 analysisPages 리스트에 저장. /analysis 페이지 재진입 시
      * GET /pipeline-state 응답으로 그래프 시각화를 복원하기 위함.
+     *
+     * read-modify-write 라 동시 호출 시 lost update 발생 → synchronized 로 직렬화.
+     * (단일 백엔드 인스턴스 가정. 멀티 인스턴스 환경으로 가면 Redis WATCH 또는 별도 LIST 키로 전환 필요.)
      */
     @SuppressWarnings("unchecked")
-    private void appendAnalysisPageIfPresent(String jobId, String body) {
+    private synchronized void appendAnalysisPageIfPresent(String jobId, String body) {
         try {
             JsonNode root = objectMapper.readTree(body);
             if (!"ANALYSIS_PAGE_COMPLETED".equals(text(root, "eventType"))) {

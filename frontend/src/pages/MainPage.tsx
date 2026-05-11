@@ -257,6 +257,21 @@ export default function MainPage() {
     const handleEvent = (event: QaWsEvent) => {
       if (event.eventType === 'SCENARIO_GENERATE_DONE') {
         setAnalysisDone(true)
+        // /analysis로 다시 들어왔을 때도 "완료" 상태로 보이도록 AnalysisPage의
+        // 캐시에 완료 플래그를 머지해둔다. WS는 지나간 이벤트를 replay 안 함.
+        try {
+          const key = `autoqa.analysis.${activeReportId}`
+          const existing = sessionStorage.getItem(key)
+          const merged = {
+            ...(existing ? JSON.parse(existing) : {}),
+            scenarioReady: true,
+            percent: 100,
+            eta: '완료',
+          }
+          sessionStorage.setItem(key, JSON.stringify(merged))
+        } catch {
+          // ignore
+        }
       }
       if (event.eventType === 'QA_EXECUTE_DONE') {
         const data = event.data as QaExecuteDoneData | undefined

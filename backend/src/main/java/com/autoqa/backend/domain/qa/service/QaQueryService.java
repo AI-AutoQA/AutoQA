@@ -23,6 +23,7 @@ import com.autoqa.backend.domain.qa.repository.QaReportRepository;
 import com.autoqa.backend.domain.qa.repository.QaScenarioRepository;
 import com.autoqa.backend.domain.qa.repository.QaStepRepository;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -39,6 +40,7 @@ public class QaQueryService {
     private final QaScenarioRepository scenarioRepository;
     private final QaStepRepository stepRepository;
     private final QaRedisStateService redisStateService;
+    private final ObjectMapper objectMapper;
 
     // ─── Reports ────────────────────────────────────────────
 
@@ -74,7 +76,7 @@ public class QaQueryService {
     // ─── Pages ──────────────────────────────────────────────
 
     public PipelineStateResponse getPipelineState(String reportId) {
-        return PipelineStateResponse.from(redisStateService.getOrThrow(reportId));
+        return PipelineStateResponse.from(redisStateService.getOrThrow(reportId), objectMapper);
     }
 
     public List<PageItem> listPagesByReport(String reportId) {

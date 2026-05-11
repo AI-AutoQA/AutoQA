@@ -43,9 +43,7 @@ public class QaQueryService {
     // ─── Reports ────────────────────────────────────────────
 
     public List<ReportListResponse> listReports() {
-        return reportRepository.findAll().stream()
-                .map(this::toReportListResponse)
-                .collect(Collectors.toList());
+        return reportRepository.findAllAsListResponse();
     }
 
     public ReportDetailResponse getReport(String reportId) {
@@ -172,21 +170,6 @@ public class QaQueryService {
     private QaScenario getScenarioOrThrow(Long scenarioId) {
         return scenarioRepository.findById(scenarioId)
                 .orElseThrow(() -> new EntityNotFoundException("QaScenario not found: " + scenarioId));
-    }
-
-    private ReportListResponse toReportListResponse(QaReport r) {
-        return ReportListResponse.builder()
-                .reportId(r.getId())
-                .userId(r.getUserId())
-                .pageUrl(r.getPageUrl())
-                .summary(r.getSummary())
-                .totalScenarios(r.getTotalScenarios())
-                .successCount(r.getSuccessCount())
-                .failCount(r.getFailCount())
-                .duration(r.getDuration())
-                .testBrowser(r.getTestBrowser())
-                .createdAt(r.getCreatedAt())
-                .build();
     }
 
     private PageItem toPageItem(QaPage p) {

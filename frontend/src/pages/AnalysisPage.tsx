@@ -568,15 +568,20 @@ export default function AnalysisPage() {
     if (Notification.permission !== 'granted') return
     readyNotifiedRef.current = true
     try {
-      new Notification('QA 분석 완료', {
+      const notification = new Notification('QA 분석 완료', {
         body: '시나리오 검토 후 다음 단계를 진행하세요.',
         icon: '/AutoQA_logo.png',
         tag: `qa-ready-${reportId}`,
       })
+      notification.onclick = () => {
+        window.focus()
+        notification.close()
+        navigate('/analysis', { state: { reportId, url: state.url } })
+      }
     } catch {
       // ignore
     }
-  }, [scenarioReady, reportId])
+  }, [scenarioReady, reportId, navigate, state.url])
 
   // ============ WebSocket subscription driven by reportId ============
   useEffect(() => {

@@ -231,6 +231,7 @@ export default function QAProgressPage() {
   const pagesRef = useRef(pages)
   pagesRef.current = pages
   const userSelectedRef = useRef(false)
+  const completedNotifiedRef = useRef(false)
 
   // ============ WebSocket subscription driven by reportId ============
   useEffect(() => {
@@ -428,6 +429,35 @@ export default function QAProgressPage() {
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [completed])
+
+  // Fire desktop notification when QA execution finishes (success or failure)
+  useEffect(() => {
+    if (!completed) return
+    if (completedNotifiedRef.current) return
+    if (typeof window === 'undefined' || !('Notification' in window)) return
+    if (Notification.permission !== 'granted') return
+    completedNotifiedRef.current = true
+    const title = executeError ? 'QA 실행 실패' : 'QA 실행 완료'
+    const body = executeError
+      ? executeError
+      : executeSummary
+        ? `성공 ${executeSummary.passed} · 경고 ${executeSummary.partial} · 실패 ${executeSummary.failed} (총 ${executeSummary.totalScenarios})`
+        : '결과 페이지에서 확인하세요.'
+    try {
+      const notification = new Notification(title, {
+        body,
+        icon: '/AutoQA_logo.png',
+        tag: `qa-complete-${reportId}`,
+      })
+      notification.onclick = () => {
+        window.focus()
+        notification.close()
+        navigate(`/qa/result/${reportId ?? jobId ?? ''}`)
+      }
+    } catch {
+      // ignore
+    }
+  }, [completed, executeError, executeSummary, reportId, jobId, navigate])
 
   // Auto-scroll feed list when selected page logs change
   const feedListRef = useRef<HTMLDivElement | null>(null)

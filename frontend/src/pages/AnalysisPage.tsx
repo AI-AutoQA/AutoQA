@@ -4,6 +4,7 @@ import * as THREE from 'three'
 import Button from '@/components/common/Button'
 import {
   qaApi,
+  type PipelineStateResponse,
   type QaPage,
   type QaPageGraphEdge,
   type QaPageGraphNode,
@@ -191,6 +192,9 @@ function makeLabelSprite(
   const sprite = new THREE.Sprite(mat)
   const s = isRoot ? 0.21 : 0.16
   sprite.scale.set(W * s, H * s, 1)
+  // 다른 노드의 halo/ring(투명 객체)이 라벨 위에 덧칠되지 않도록 가장 마지막에
+  // 그리게 한다. depthTest=false로도 transparent pass의 정렬을 이기지 못함.
+  sprite.renderOrder = 999
   return sprite
 }
 
@@ -561,6 +565,128 @@ export default function AnalysisPage() {
       // ignore quota
     }
   }, [reportId, graphNodes])
+
+  // 마운트/리포트 변경 시 Redis 스냅샷(GET /pipeline-state)으로 진행 상태 복원.
+  // WS는 구독 이후 이벤트만 받기 때문에, /main 등에서 시간을 보내다 돌아온 경우
+  // 지나간 단계가 UI에 반영되지 않는 문제를 이 호출로 해결한다.
+  useEffect(() => {
+    if (!reportId) return
+    let cancelled = false
+
+    const applyPipelineState = (data: PipelineStateResponse) => {
+      // eslint-disable-next-line no-console
+      console.log('[QA pipeline-state]', data)
+
+      const status = data.status
+      // 분석 단계는 끝났다고 볼 수 있는 상태들 — 그래프 폴링 로직이 동작하도록
+      // 플래그를 켜둔다 (WS 이펙트의 setInterval이 REST에서 그래프를 끌어옴).
+      if (
+        status === 'SCENARIO_GENERATING' ||
+        status === 'READY_TO_EXECUTE' ||
+        status === 'COMPLETED' ||
+        status === 'EXECUTING'
+      ) {
+        pageAnalysisDoneRef.current = true
+      }
+      // 시나리오 준비 끝났거나 그 이후 단계면 완료 화면으로.
+      if (
+        status === 'READY_TO_EXECUTE' ||
+        status === 'COMPLETED' ||
+        status === 'EXECUTING'
+      ) {
+        setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
+        setPercent(100)
+        setEta('완료')
+        setScenarioReady(true)
+        progressRestoredRef.current = true
+        return
+      }
+
+      if (status === 'FAILED' || status === 'CANCELLED') {
+        setEta(data.failure_reason || (status === 'CANCELLED' ? '취소됨' : '실패'))
+        progressRestoredRef.current = true
+        return
+      }
+
+      // 진행 중 — detail_stage / detail_order / detail_message로 step·percent·eta 복원
+      if (data.detail_stage) {
+        const stepIdx = DETAIL_STAGE_TO_STEP[data.detail_stage]
+        if (typeof stepIdx === 'number') {
+          const now = Date.now()
+          setSteps((prev) =>
+            prev.map((s, i) => {
+              const newStatus: 'done' | 'active' | 'pending' =
+                i < stepIdx ? 'done' : i === stepIdx ? 'active' : 'pending'
+              const next: InitialStep = { ...s, status: newStatus }
+              if (newStatus !== 'pending' && next.startedAtMs == null) {
+                next.startedAtMs = now
+              }
+              if (newStatus === 'done' && next.endedAtMs == null) {
+                next.endedAtMs = now
+              }
+              return next
+            }),
+          )
+          lastDetailStageRef.current = data.detail_stage
+        }
+      }
+      if (typeof data.detail_order === 'number' && data.detail_order !== 900) {
+        setPercent(Math.max(0, Math.min(100, data.detail_order)))
+      }
+      if (data.detail_message) setEta(data.detail_message)
+      if (data.detail_updated_at) {
+        const ts = new Date(data.detail_updated_at).getTime()
+        if (Number.isFinite(ts)) setDetailStartMs(ts)
+      }
+      progressRestoredRef.current = true
+    }
+
+    qaApi
+      .getPipelineState(reportId)
+      .then((data) => {
+        if (cancelled || !data) return
+        applyPipelineState(data)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        // 404 = TTL 만료, 그 외 = 네트워크 오류. 기존 캐시/WS로 진행.
+        // eslint-disable-next-line no-console
+        console.warn('[QA pipeline-state] 복원 실패', err)
+      })
+
+    // 노드 상세 모달의 스크린샷 복원:
+    // - 진행 중 흐름에선 PAGE_ANALYSIS_DONE WS 이벤트가 mergeScreenshotsFromRest를
+    //   호출하지만, 완료 이후 돌아온 마운트에선 그 이벤트가 다시 오지 않는다.
+    // - 따라서 마운트 시 한 번 REST /reports/{id}/pages를 직접 조회해 URL로 매칭해
+    //   graphNodes에 screenshotUrl을 머지한다.
+    qaApi
+      .getReportPages(reportId)
+      .then(({ pages }) => {
+        if (cancelled) return
+        // eslint-disable-next-line no-console
+        console.log('[QA SCREENSHOTS] mount /pages response:', pages)
+        const urlToShot = new Map<string, string>()
+        pages.forEach((p) => {
+          if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
+        })
+        if (!urlToShot.size) return
+        setGraphNodes((prev) =>
+          prev.map((n) => {
+            const ss = urlToShot.get(n.url)
+            return ss && n.screenshotUrl !== ss ? { ...n, screenshotUrl: ss } : n
+          }),
+        )
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        // eslint-disable-next-line no-console
+        console.warn('[QA SCREENSHOTS] mount merge 실패', err)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [reportId])
 
   // Fire desktop notification whenever scenarioReady transitions to true
   useEffect(() => {

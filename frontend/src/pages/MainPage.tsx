@@ -8,6 +8,8 @@ import {
   connectQaSocket,
   type QaWsEvent,
   type PipelineDetailStageData,
+  type QaExecuteDoneData,
+  type QaExecuteFailedData,
 } from '@/api/qaWs'
 
 interface HistoryEntry {
@@ -93,9 +95,13 @@ export default function MainPage() {
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null)
   const [fallbackStartMs, setFallbackStartMs] = useState<number | null>(null)
   const [analysisDone, setAnalysisDone] = useState(false)
+  const [executeDone, setExecuteDone] = useState(false)
+  const [executeSummary, setExecuteSummary] = useState<QaExecuteDoneData | null>(null)
+  const [executeError, setExecuteError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const datePickerRef = useRef<HTMLDivElement | null>(null)
   const analysisDoneNotifiedRef = useRef(false)
+  const executeDoneNotifiedRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -136,6 +142,10 @@ export default function MainPage() {
   useEffect(() => {
     setAnalysisDone(false)
     analysisDoneNotifiedRef.current = false
+    setExecuteDone(false)
+    setExecuteSummary(null)
+    setExecuteError(null)
+    executeDoneNotifiedRef.current = false
   }, [activeReportId])
 
   // Fire desktop notification whenever analysisDone transitions to true
@@ -146,15 +156,49 @@ export default function MainPage() {
     if (Notification.permission !== 'granted') return
     analysisDoneNotifiedRef.current = true
     try {
-      new Notification('QA 분석 완료', {
+      const notification = new Notification('QA 분석 완료', {
         body: '시나리오 검토 후 다음 단계를 진행하세요.',
         icon: '/AutoQA_logo.png',
         tag: `qa-ready-${activeReportId}`,
       })
+      notification.onclick = () => {
+        window.focus()
+        notification.close()
+        navigate('/analysis', { state: { reportId: activeReportId } })
+      }
     } catch {
       // ignore
     }
-  }, [analysisDone, activeReportId])
+  }, [analysisDone, activeReportId, navigate])
+
+  // Fire desktop notification when QA execution finishes (success or failure)
+  useEffect(() => {
+    if (!executeDone) return
+    if (executeDoneNotifiedRef.current) return
+    if (typeof window === 'undefined' || !('Notification' in window)) return
+    if (Notification.permission !== 'granted') return
+    executeDoneNotifiedRef.current = true
+    const title = executeError ? 'QA 실행 실패' : 'QA 실행 완료'
+    const body = executeError
+      ? executeError
+      : executeSummary
+        ? `성공 ${executeSummary.passed} · 경고 ${executeSummary.partial} · 실패 ${executeSummary.failed} (총 ${executeSummary.totalScenarios})`
+        : '결과 페이지에서 확인하세요.'
+    try {
+      const notification = new Notification(title, {
+        body,
+        icon: '/AutoQA_logo.png',
+        tag: `qa-complete-${activeReportId}`,
+      })
+      notification.onclick = () => {
+        window.focus()
+        notification.close()
+        navigate(`/qa/result/${activeReportId}`)
+      }
+    } catch {
+      // ignore
+    }
+  }, [executeDone, executeError, executeSummary, activeReportId, navigate])
 
   // Subscribe to QA pipeline events to display current stage + progress
   useEffect(() => {
@@ -213,6 +257,16 @@ export default function MainPage() {
     const handleEvent = (event: QaWsEvent) => {
       if (event.eventType === 'SCENARIO_GENERATE_DONE') {
         setAnalysisDone(true)
+      }
+      if (event.eventType === 'QA_EXECUTE_DONE') {
+        const data = event.data as QaExecuteDoneData | undefined
+        if (data) setExecuteSummary(data)
+        setExecuteDone(true)
+      }
+      if (event.eventType === 'QA_EXECUTE_FAILED') {
+        const data = event.data as QaExecuteFailedData | undefined
+        setExecuteError(data?.errorMessage ?? event.message ?? 'QA 실행 실패')
+        setExecuteDone(true)
       }
       const detail = event.data as PipelineDetailStageData | null
       if (!detail || typeof detail.detailStage !== 'string') return

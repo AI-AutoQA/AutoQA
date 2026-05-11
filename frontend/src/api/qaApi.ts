@@ -153,6 +153,23 @@ export type PipelineStatus =
   | 'CANCELLED'
   | string
 
+// /pipeline-state 의 analysis_pages 항목 — Redis에 누적된 분석 페이지.
+// 프론트는 직접 사용하지 않고, 동일 데이터를 WebSocket replay로 받아 처리한다.
+// (디버깅/검증용 타입 정의)
+export interface PipelineAnalysisPage {
+  pageIndex: number
+  url: string
+  path?: string
+  title?: string
+  status?: string
+  screenshotPresignedUrl?: string
+  discoveredFrom?: {
+    pageIndex: number
+    url?: string
+    path?: string
+  }
+}
+
 export interface PipelineStateResponse {
   report_id: string
   user_id: number
@@ -170,6 +187,13 @@ export interface PipelineStateResponse {
   failure_reason?: string | null
   created_at: string
   detail_updated_at?: string | null
+  // 분석 진행 중 그래프 복원용 — 실제 그래프 생성은 WS replay가 담당.
+  analysis_pages?: PipelineAnalysisPage[]
+  page_graph?: {
+    summary?: Record<string, unknown>
+    graph?: Record<string, unknown>
+    failures?: unknown[]
+  }
 }
 
 export interface ScenarioDeleteResponse {

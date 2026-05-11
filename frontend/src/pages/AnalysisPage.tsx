@@ -599,6 +599,34 @@ export default function AnalysisPage() {
     if (!reportId) return
     let cancelled = false
 
+    // /pages는 QaReport 엔티티가 커밋된 뒤에야 200을 주고, 그 전엔 계속 404다.
+    // 분석 중에는 실시간 WS 이벤트(screenshotPresignedUrl)가 이미 노드에 URL을
+    // 채워주니까 호출 자체를 미루고, 시나리오 생성 이후 한 번만 호출한다.
+    const fetchAndMergeShotsOnce = (reason: string) => {
+      if (cancelled) return
+      qaApi
+        .getReportPages(reportId)
+        .then(({ pages }) => {
+          if (cancelled) return
+          const urlToShot = new Map<string, string>()
+          pages.forEach((p) => {
+            if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
+          })
+          if (!urlToShot.size) return
+          setGraphNodes((prev) =>
+            prev.map((n) => {
+              const ss = urlToShot.get(n.url)
+              return ss && n.screenshotUrl !== ss ? { ...n, screenshotUrl: ss } : n
+            }),
+          )
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          // eslint-disable-next-line no-console
+          console.warn(`[QA SCREENSHOTS] ${reason} /pages 실패`, err)
+        })
+    }
+
     const applyPipelineState = (data: PipelineStateResponse) => {
       // eslint-disable-next-line no-console
       console.log('[QA pipeline-state]', data)
@@ -613,6 +641,9 @@ export default function AnalysisPage() {
         status === 'EXECUTING'
       ) {
         pageAnalysisDoneRef.current = true
+        // 분석은 이미 끝난 상태로 들어왔으니 캐시된 그래프에 스크린샷을 한 번
+        // 채워준다. 진행 중 마운트엔 호출 안 함(엔티티 없어서 404남).
+        fetchAndMergeShotsOnce('mount-after-analysis')
       }
       // 시나리오 준비 끝났거나 그 이후 단계면 완료 화면으로.
       if (
@@ -680,46 +711,7 @@ export default function AnalysisPage() {
         console.warn('[QA pipeline-state] 복원 실패', err)
       })
 
-    // 노드 상세 모달의 스크린샷 복원:
-    // - 진행 중 흐름에선 PAGE_ANALYSIS_DONE/SCENARIO_GENERATE_DONE WS 이벤트가
-    //   머지를 호출하지만, 완료 이후 새로 마운트했을 땐 그 이벤트가 다시 오지 않는다.
-    // - QaReport 엔티티가 아직 커밋되지 않아 404가 자주 나므로, 5초 간격으로
-    //   최대 6회까지 재시도해 받을 수 있을 때까지 끌어온다.
-    const tryMergeShotsOnMount = (retriesLeft: number) => {
-      if (cancelled) return
-      qaApi
-        .getReportPages(reportId)
-        .then(({ pages }) => {
-          if (cancelled) return
-          // eslint-disable-next-line no-console
-          console.log('[QA SCREENSHOTS] mount /pages response:', pages)
-          const urlToShot = new Map<string, string>()
-          pages.forEach((p) => {
-            if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
-          })
-          if (!urlToShot.size) {
-            if (retriesLeft > 0) {
-              window.setTimeout(() => tryMergeShotsOnMount(retriesLeft - 1), 5000)
-            }
-            return
-          }
-          setGraphNodes((prev) =>
-            prev.map((n) => {
-              const ss = urlToShot.get(n.url)
-              return ss && n.screenshotUrl !== ss ? { ...n, screenshotUrl: ss } : n
-            }),
-          )
-        })
-        .catch((err: unknown) => {
-          if (cancelled) return
-          // eslint-disable-next-line no-console
-          console.warn('[QA SCREENSHOTS] mount merge 실패', err)
-          if (retriesLeft > 0) {
-            window.setTimeout(() => tryMergeShotsOnMount(retriesLeft - 1), 5000)
-          }
-        })
-    }
-    tryMergeShotsOnMount(6)
+
 
     return () => {
       cancelled = true
@@ -758,9 +750,10 @@ export default function AnalysisPage() {
     incrementalActiveRef.current = false
     lastDetailStageRef.current = null
 
-    // Restore the previously rendered graph from session cache so that a
-    // refresh or re-entry doesn't blank out the visualization (the WebSocket
-    // doesn't replay past ANALYSIS_PAGE_COMPLETED events).
+    // Restore the previously rendered graph from session cache.
+    // 같은 탭 새로고침은 sessionStorage로, 새 탭/다른 브라우저에서의 진입은
+    // 백엔드가 구독 시점에 ANALYSIS_PAGE_COMPLETED 이벤트를 Redis에서 replay해주므로
+    // 두 경로 모두 복원된다. 캐시는 즉시 표시용, replay는 권위 있는 소스.
     let restoredFromCache = false
     try {
       const raw = sessionStorage.getItem(`autoqa.graph.${reportId}`)
@@ -857,7 +850,9 @@ export default function AnalysisPage() {
     // QaReport 엔티티는 분석 직후가 아니라 시나리오 생성 완료쯤에야 DB에 커밋되는
     // 듯해서, /pages 호출이 404를 자주 낸다. 실패하거나 screenshotUrl이 비어있으면
     // 일정 간격으로 재시도해 받을 수 있을 때까지 끌어온다.
-    const mergeScreenshotsFromRest = async (reason: string, retriesLeft = 6) => {
+    // SCENARIO_GENERATE_DONE 시점에만 호출되므로 보통 첫 시도에 성공한다.
+    // 혹시 race로 404가 한 번 나면 2회까지만 재시도.
+    const mergeScreenshotsFromRest = async (reason: string, retriesLeft = 2) => {
       const scheduleRetry = (label: string) => {
         if (retriesLeft <= 0) return
         window.setTimeout(() => {
@@ -963,6 +958,9 @@ export default function AnalysisPage() {
           pageAnalysisDoneRef.current = true
           // If realtime ANALYSIS_PAGE_COMPLETED events have been driving the
           // graph incrementally, don't overwrite it with the bulk payload.
+          // 이 시점엔 QaReport 엔티티가 아직 커밋되지 않아 /pages가 404를 내므로
+          // 머지 호출은 SCENARIO_GENERATE_DONE 때까지 미룬다. 실시간 이벤트의
+          // screenshotPresignedUrl이 이미 노드에 박혀 있어 표시엔 문제 없음.
           if (!incrementalActiveRef.current) {
             if (
               !applyGraph(
@@ -973,10 +971,6 @@ export default function AnalysisPage() {
               applyGraph(buildSingleUrlGraph(state.url), 'PAGE_ANALYSIS_DONE url fallback')
             }
             void loadAnalysisGraph('PAGE_ANALYSIS_DONE', { force: true })
-          } else {
-            // Realtime path doesn't carry screenshot URLs — fetch them from REST
-            // and merge into the existing graph without disturbing its structure.
-            void mergeScreenshotsFromRest('PAGE_ANALYSIS_DONE')
           }
           pushLog('ok', `✓ 페이지 분석 완료 · ${event.message ?? ''}`)
           break
@@ -1348,15 +1342,6 @@ export default function AnalysisPage() {
     // Don't render any nodes until at least one page has been analyzed.
     // The first analyzed page (or graphNodes from REST) becomes the root.
     if (graphNodes.length > 0) {
-      const rootUrl = state.url ?? '—'
-      const rootData: PageType = {
-        name: rootUrl,
-        type: 'ROOT',
-        status: '—',
-        url: rootUrl,
-      }
-      const fallbackRoot = addNode(null, rootData, new THREE.Vector3(0, 0, 0))
-
       const byId = new Map(graphNodes.map((node) => [node.id, node]))
       const childrenByParent = new Map<string | null, AnalysisGraphNode[]>()
       graphNodes.forEach((node) => {
@@ -1370,6 +1355,26 @@ export default function AnalysisPage() {
         childrenByParent.get(null)?.find((node) => node.url === state.url) ??
         childrenByParent.get(null)?.[0] ??
         graphNodes[0]
+
+      // 실제 분석된 루트 페이지가 있으면 그 데이터(스크린샷·상태·타입)를
+      // 가시적 루트에 그대로 사용한다. 없을 때만 synthetic placeholder.
+      const rootUrl = state.url ?? '—'
+      const rootData: PageType = rootFromGraph
+        ? {
+            name: rootFromGraph.name,
+            type: rootFromGraph.type,
+            status: rootFromGraph.status,
+            url: rootFromGraph.url,
+            isError: rootFromGraph.isError,
+            screenshotUrl: rootFromGraph.screenshotUrl,
+          }
+        : {
+            name: rootUrl,
+            type: 'ROOT',
+            status: '—',
+            url: rootUrl,
+          }
+      const fallbackRoot = addNode(null, rootData, new THREE.Vector3(0, 0, 0))
 
       const recById = new Map<string, NodeRec>()
       if (rootFromGraph) recById.set(rootFromGraph.id, fallbackRoot)
@@ -1965,6 +1970,8 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
                 background: 'rgba(8, 14, 30, 0.6)',
               }}
             />
+          ) : data.isError ? (
+            <div className="m-summary">분석할 수 없는 페이지입니다</div>
           ) : (
             <div className="m-summary">분석 완료 후 표시됩니다</div>
           )}

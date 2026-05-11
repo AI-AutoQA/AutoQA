@@ -38,6 +38,8 @@ jwt:
 cors:
   allowed-origins:
     - ${CORS_VALID_URL}
+    - https://www.autoqa.site
+    - https://autoqa.site
   allowed-methods:
     - GET
     - POST

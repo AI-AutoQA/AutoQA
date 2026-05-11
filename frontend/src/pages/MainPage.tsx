@@ -90,8 +90,10 @@ export default function MainPage() {
   )
   const [stageMessage, setStageMessage] = useState<string>('분석 시작 중')
   const [stagePercent, setStagePercent] = useState<number>(0)
+  const [analysisDone, setAnalysisDone] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const datePickerRef = useRef<HTMLDivElement | null>(null)
+  const analysisDoneNotifiedRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -128,6 +130,30 @@ export default function MainPage() {
     return () => window.clearInterval(id)
   }, [isRunning])
 
+  // Reset notification dedup state when a new analysis starts
+  useEffect(() => {
+    setAnalysisDone(false)
+    analysisDoneNotifiedRef.current = false
+  }, [activeReportId])
+
+  // Fire desktop notification whenever analysisDone transitions to true
+  useEffect(() => {
+    if (!analysisDone) return
+    if (analysisDoneNotifiedRef.current) return
+    if (typeof window === 'undefined' || !('Notification' in window)) return
+    if (Notification.permission !== 'granted') return
+    analysisDoneNotifiedRef.current = true
+    try {
+      new Notification('QA 분석 완료', {
+        body: '시나리오 검토 후 다음 단계를 진행하세요.',
+        icon: '/AutoQA_logo.png',
+        tag: `qa-ready-${activeReportId}`,
+      })
+    } catch {
+      // ignore
+    }
+  }, [analysisDone, activeReportId])
+
   // Subscribe to QA pipeline events to display current stage + progress
   useEffect(() => {
     if (!isRunning || !activeReportId) return
@@ -157,6 +183,9 @@ export default function MainPage() {
       setStagePercent(0)
     }
     const handleEvent = (event: QaWsEvent) => {
+      if (event.eventType === 'SCENARIO_GENERATE_DONE') {
+        setAnalysisDone(true)
+      }
       const detail = event.data as PipelineDetailStageData | null
       if (!detail || typeof detail.detailStage !== 'string') return
       if (typeof detail.detailMessage === 'string' && detail.detailMessage) {

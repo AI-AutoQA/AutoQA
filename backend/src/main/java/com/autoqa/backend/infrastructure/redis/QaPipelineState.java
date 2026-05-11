@@ -9,6 +9,8 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 파이프라인 진행 중 상태. Redis 키: qa:pipeline:{reportId}.
@@ -57,6 +59,18 @@ public class QaPipelineState {
     private Integer detailOrder;
 
     private String failureReason;
+
+    /**
+     * Playwright Worker 의 ANALYSIS_ARTIFACTS_READY 이벤트에서 받은 analysis 정보 (JSON string).
+     * `{nodeCount, edgeCount}` 통계 위주. /analysis 페이지 재진입 시 GET /pipeline-state 로 복원.
+     */
+    private String analysisGraph;
+
+    /**
+     * Playwright Worker 의 ANALYSIS_PAGE_COMPLETED 이벤트마다 누적된 페이지 정보.
+     * /analysis 페이지 재진입 시 graph 시각화 복원에 사용.
+     */
+    private List<Map<String, Object>> analysisPages;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime createdAt;

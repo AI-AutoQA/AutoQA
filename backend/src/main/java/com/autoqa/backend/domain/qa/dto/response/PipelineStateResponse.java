@@ -1,11 +1,15 @@
 package com.autoqa.backend.domain.qa.dto.response;
 
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Builder;
@@ -58,6 +62,14 @@ public class PipelineStateResponse {
     @JsonProperty("failure_reason")
     private String failureReason;
 
+    /** Playwright Worker 의 ANALYSIS_ARTIFACTS_READY 이벤트에서 캐싱한 analysis 정보. JSON object 그대로 노출. */
+    @JsonProperty("page_graph")
+    private Map<String, Object> pageGraph;
+
+    /** ANALYSIS_PAGE_COMPLETED 이벤트마다 누적된 페이지 리스트 — /analysis 재진입 시 그래프 노드/엣지 복원용. */
+    @JsonProperty("analysis_pages")
+    private List<Map<String, Object>> analysisPages;
+
     @JsonProperty("created_at")
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime createdAt;
@@ -66,7 +78,7 @@ public class PipelineStateResponse {
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     private LocalDateTime detailUpdatedAt;
 
-    public static PipelineStateResponse from(QaPipelineState state) {
+    public static PipelineStateResponse from(QaPipelineState state, ObjectMapper objectMapper) {
         return PipelineStateResponse.builder()
                 .reportId(state.getReportId())
                 .userId(state.getUserId())
@@ -82,8 +94,21 @@ public class PipelineStateResponse {
                 .detailSource(state.getDetailSource())
                 .detailOrder(state.getDetailOrder())
                 .failureReason(state.getFailureReason())
+                .pageGraph(parseGraph(state.getAnalysisGraph(), objectMapper))
+                .analysisPages(state.getAnalysisPages())
                 .createdAt(state.getCreatedAt())
                 .detailUpdatedAt(state.getDetailUpdatedAt())
                 .build();
+    }
+
+    private static final TypeReference<Map<String, Object>> GRAPH_TYPE = new TypeReference<>() {};
+
+    private static Map<String, Object> parseGraph(String json, ObjectMapper objectMapper) {
+        if (json == null || json.isBlank()) return null;
+        try {
+            return objectMapper.readValue(json, GRAPH_TYPE);
+        } catch (Exception e) {
+            return null;
+        }
     }
 }

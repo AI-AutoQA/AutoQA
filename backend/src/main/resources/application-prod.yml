@@ -47,6 +47,8 @@ cors:
     - OPTIONS
 
 autoqa:
+  swagger:
+    enabled: ${AUTOQA_SWAGGER_ENABLED:false}
   credentials:
     secret-prefix: ${QA_CREDENTIAL_SECRET_PREFIX:autoqa/prod/qa-creds/}
   smoke-test:

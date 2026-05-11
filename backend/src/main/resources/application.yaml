@@ -43,10 +43,16 @@ management:
     health:
       show-details: always
 
+autoqa:
+  swagger:
+    enabled: true              # 단일 토글. application-prod.yml 에서 false 로 덮음.
+
 springdoc:
   api-docs:
+    enabled: ${autoqa.swagger.enabled}
     path: /api/api-docs
   swagger-ui:
+    enabled: ${autoqa.swagger.enabled}
     path: /api/swagger-ui
     operations-sorter: alpha   # 엔드포인트를 알파벳 순서로 정렬
     tags-sorter: alpha

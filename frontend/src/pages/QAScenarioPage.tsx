@@ -63,6 +63,11 @@ function shortIndex(idx: number): string {
   return String(idx + 1).padStart(2, '0')
 }
 
+function scenarioPageUrl(s: { steps: StepView[] }): string {
+  const firstGoto = s.steps.find((step) => step.type === 'goto' && !!step.url)
+  return firstGoto?.url ?? '—'
+}
+
 export default function QAScenarioPage() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -135,6 +140,29 @@ export default function QAScenarioPage() {
     [scenarios, activeId],
   )
 
+  // 페이지 URL 별로 시나리오를 그룹핑한다. 첫 goto step의 url을 페이지 키로 사용.
+  // 시나리오 입력 순서를 유지하면서 URL 단위로 묶고, 전역 번호(01, 02 ...)를
+  // scenarioId → index 맵으로 미리 계산해둔다.
+  const grouped = useMemo(() => {
+    const map = new Map<string, typeof scenarios>()
+    scenarios.forEach((s) => {
+      const url = scenarioPageUrl(s)
+      const list = map.get(url) ?? []
+      list.push(s)
+      map.set(url, list)
+    })
+    return Array.from(map, ([url, items]) => ({
+      url,
+      items,
+      stepCount: items.reduce((sum, it) => sum + it.stepCount, 0),
+    }))
+  }, [scenarios])
+  const globalIndexById = useMemo(() => {
+    const m = new Map<string, number>()
+    scenarios.forEach((s, i) => m.set(s.scenarioId, i))
+    return m
+  }, [scenarios])
+
   const handleDelete = async (scenarioId: string) => {
     if (!reportId || deletingId) return
     setDeletingId(scenarioId)
@@ -201,7 +229,7 @@ export default function QAScenarioPage() {
               )}
             </div>
             <div className="section-meta">
-              {scenarios.length} SCENARIOS
+              {scenarios.length} SCENARIOS · {grouped.length} PAGES
             </div>
           </div>
 
@@ -220,59 +248,72 @@ export default function QAScenarioPage() {
             </div>
           ) : (
             <div className="scen-items">
-              {scenarios.map((s, i) => {
-                const firstType = s.steps[0]?.type ?? 'goto'
-                const isDeleting = deletingId === s.scenarioId
-                return (
-                  <div
-                    key={s.scenarioId}
-                    className={[
-                      'scen-item',
-                      activeId === s.scenarioId ? 'active' : '',
-                      isDeleting ? 'deleting' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                    onClick={() => setActiveId(s.scenarioId)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        setActiveId(s.scenarioId)
-                      }
-                    }}
-                  >
-                    <div className="scen-num">{shortIndex(i)}</div>
-                    <div className="scen-body">
-                      <div className="scen-row-top">
-                        <span className="scen-action">
-                          {stepTypeLabel(firstType)}
-                        </span>
-                        <span className="scen-step-count">
-                          {s.stepCount} STEPS
-                        </span>
-                      </div>
-                      <div className="scen-desc">{s.title}</div>
+              {grouped.map((group) => (
+                <div key={group.url} className="scen-group">
+                  <div className="scen-group-head">
+                    <div className="scen-group-name" title={group.url}>
+                      {group.url}
                     </div>
-                    <div className="scen-controls">
-                      <button
-                        type="button"
-                        className="scen-icon-btn del"
-                        title="삭제"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          void handleDelete(s.scenarioId)
-                        }}
-                        disabled={isDeleting}
-                        aria-label="시나리오 삭제"
-                      >
-                        ×
-                      </button>
+                    <div className="scen-group-meta">
+                      {group.items.length} SCENARIOS · {group.stepCount} STEPS
                     </div>
                   </div>
-                )
-              })}
+                  {group.items.map((s) => {
+                    const firstType = s.steps[0]?.type ?? 'goto'
+                    const isDeleting = deletingId === s.scenarioId
+                    const globalIdx = globalIndexById.get(s.scenarioId) ?? 0
+                    return (
+                      <div
+                        key={s.scenarioId}
+                        className={[
+                          'scen-item',
+                          activeId === s.scenarioId ? 'active' : '',
+                          isDeleting ? 'deleting' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                        onClick={() => setActiveId(s.scenarioId)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            setActiveId(s.scenarioId)
+                          }
+                        }}
+                      >
+                        <div className="scen-num">{shortIndex(globalIdx)}</div>
+                        <div className="scen-body">
+                          <div className="scen-row-top">
+                            <span className="scen-action">
+                              {stepTypeLabel(firstType)}
+                            </span>
+                            <span className="scen-step-count">
+                              {s.stepCount} STEPS
+                            </span>
+                          </div>
+                          <div className="scen-desc">{s.title}</div>
+                        </div>
+                        <div className="scen-controls">
+                          <button
+                            type="button"
+                            className="scen-icon-btn del"
+                            title="삭제"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleDelete(s.scenarioId)
+                            }}
+                            disabled={isDeleting}
+                            aria-label="시나리오 삭제"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ))}
             </div>
           )}
         </Card>

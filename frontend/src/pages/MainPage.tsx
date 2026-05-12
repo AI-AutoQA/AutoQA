@@ -50,17 +50,13 @@ function formatDuration(seconds: number): string {
 
 function reportToEntry(r: QaReport): HistoryEntry {
   const ts = new Date(r.created_at).getTime()
-  // 백엔드가 r.duration을 어떤 단위로 내려주는지 확인용. "2시간 12분"이 나오는데
-  // 실제로는 2분 12초여야 한다면 BE가 ms 같은 단위로 주거나, 60배 부풀려서 주는
-  // 것일 수 있다. 이 로그 보고 정확한 변환 결정.
-  // eslint-disable-next-line no-console
-  console.log('[QA duration]', r.report_id, 'raw=', r.duration)
+  // 백엔드의 r.duration 은 ms 단위. formatDuration 은 초를 받으므로 /1000.
   return {
     id: r.report_id,
     date: formatCreatedAt(r.created_at),
     isoMonth: isoMonth(r.created_at),
     url: r.page_url,
-    duration: formatDuration(r.duration),
+    duration: formatDuration(r.duration / 1000),
     issues: r.fail_count,
     total: r.total_scenarios,
     createdAtMs: Number.isFinite(ts) ? ts : Date.now(),

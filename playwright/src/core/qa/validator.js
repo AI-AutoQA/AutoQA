@@ -314,6 +314,8 @@ function validateStep(step, ctx, dataKeys, capturedKeys, errors, warnings) {
       errors.push(`${ctx} type="expect" requires assertion`);
     } else if (field === 'actionRef' && !step.actionRef) {
       errors.push(`${ctx} type="action" requires actionRef`);
+    } else if (field === 'flowRef' && !step.flowRef) {
+      errors.push(`${ctx} type="flow" requires flowRef`);
     }
   }
 

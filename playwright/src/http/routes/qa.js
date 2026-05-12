@@ -36,6 +36,7 @@ import { readdir, readFile }  from 'node:fs/promises';
 import { join }               from 'node:path';
 import { runScenarioSuite }  from '../../core/qa-execution/index.js';
 import { loadAnalysisReport } from '../../core/qa-execution/scenarioLoader.js';
+import { prepareSuiteForExecution } from '../../core/qa-execution/suitePreprocessor.js';
 import { validateSuite }     from '../../core/qa/validator.js';
 
 const router = express.Router();
@@ -49,14 +50,25 @@ router.post('/qa/validate', async (req, res) => {
   }
 
   try {
-    const effectiveAnalysisReport = analysisReport ?? await loadAnalysisReport(suite);
-    const result = validateSuite(suite, { analysisReport: effectiveAnalysisReport });
+    const prepared = prepareSuiteForExecution(suite);
+    const effectiveAnalysisReport = analysisReport ?? await loadAnalysisReport(prepared.suite);
+    const result = validateSuite(prepared.suite, { analysisReport: effectiveAnalysisReport });
     res.json({
       ...result,
+      warnings: [...(prepared.warnings ?? []), ...(result.warnings ?? [])],
+      preprocessing: prepared.stats,
       analysisReportLoaded: Boolean(effectiveAnalysisReport),
-      analysisJobId: suite?.analysisContext?.analysisJobId ?? suite?.analysisJobId ?? null,
+      analysisJobId: prepared.suite?.analysisContext?.analysisJobId ?? prepared.suite?.analysisJobId ?? null,
     });
   } catch (err) {
+    if (err.preprocessErrors) {
+      return res.status(422).json({
+        status: 'validation_failed',
+        error: err.message,
+        validationErrors: err.preprocessErrors,
+        warnings: [],
+      });
+    }
     console.error('[qa/validate] Unexpected error:', err.message);
     res.status(500).json({ status: 'error', error: err.message });
   }
@@ -103,12 +115,12 @@ router.post('/qa/run', async (req, res) => {
   } catch (err) {
     console.error('[qa/run] Error:', err.message, err.stack);
 
-    // Validation failures return 422 with structured error list
-    if (err.validationErrors) {
+    // Validation/preprocessing failures return 422 with structured error list
+    if (err.validationErrors || err.preprocessErrors) {
       return res.status(422).json({
         status:           'validation_failed',
         error:            err.message,
-        validationErrors: err.validationErrors,
+        validationErrors: err.validationErrors ?? err.preprocessErrors,
         warnings:         err.validationWarnings ?? [],
       });
     }

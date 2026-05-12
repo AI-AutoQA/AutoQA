@@ -9,6 +9,7 @@ import { launchBrowser, createScenarioContext } from './buildExecutionContext.js
 import { runScenario }           from './runScenario.js';
 import { buildSuiteReport }      from './report/buildRunReport.js';
 import { processWithConcurrency } from '../shared/concurrencyPool.js';
+import { prepareSuiteForExecution } from './suitePreprocessor.js';
 
 const QA_RUNS_DIR = 'outputs/qa-runs';
 
@@ -32,17 +33,24 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
   log(`━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━`);
   log(`Suite: ${suite?.suiteId ?? '(unknown)'}  ${suite?.title ?? ''}`);
 
+  const prepared = prepareSuiteForExecution(suite);
+  const executableSuite = prepared.suite;
+  if (prepared.stats.flowExpansionCount > 0 || prepared.stats.dataDrivenScenarioCount > 0) {
+    log(`전처리: flows=${prepared.stats.flowExpansionCount}, data-driven scenarios=${prepared.stats.dataDrivenScenarioCount}, executable=${prepared.stats.executableScenarioCount}`);
+  }
+  for (const warning of prepared.warnings) log(`   ⚠ ${warning}`);
+
   let analysis = analysisReport ?? null;
   let reportSource = '직접 제공';
   if (!analysis) {
-    analysis = await loadAnalysisReport(suite);
-    const jobId = suite?.analysisContext?.analysisJobId ?? suite?.analysisJobId;
+    analysis = await loadAnalysisReport(executableSuite);
+    const jobId = executableSuite?.analysisContext?.analysisJobId ?? executableSuite?.analysisJobId;
     reportSource = analysis ? `자동 로드 (jobId=${jobId})` : '없음';
   }
   log(`분석 리포트: ${analysis ? `로드 완료 [${reportSource}]  요소 수=${analysis.elements?.length ?? 0}` : '없음 — locatorFallback 전용으로 실행'}`);
 
   // 2. Validate
-  const validation = await validateSuite(suite, { analysisReport: analysis });
+  const validation = await validateSuite(executableSuite, { analysisReport: analysis });
   if (!validation.valid) {
     log(`❌ 유효성 검사 실패 (${validation.errors.length}개 오류):`);
     validation.errors.forEach(e => log(`   • ${e}`));
@@ -57,7 +65,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
   log(`✔ 유효성 검사 통과`);
 
   // 3. Load defaults + scenarios
-  const suiteDefaults = resolveDefaults(suite, {
+  const suiteDefaults = resolveDefaults(executableSuite, {
     headless:             headless             ?? undefined,
     stopOnFailure:        stopOnFailure        ?? undefined,
     maxParallelScenarios: maxParallelScenarios ?? undefined,
@@ -66,10 +74,10 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
   // M3: scenarioIds 명시 → 그것만, 아니면 selection / runType 기반 필터
   let scenarios;
   if (Array.isArray(scenarioIds) && scenarioIds.length > 0) {
-    scenarios = loadScenarios(suite, scenarioIds);
+    scenarios = loadScenarios(executableSuite, scenarioIds);
   } else {
-    const all = loadScenarios(suite, null);
-    scenarios = applySelection(all, selection ?? suite?.selection ?? {}, suiteDefaults.runType);
+    const all = loadScenarios(executableSuite, null);
+    scenarios = applySelection(all, selection ?? executableSuite?.selection ?? {}, suiteDefaults.runType);
   }
   if (scenarios.length === 0) throw new Error('스위트에서 매칭되는 시나리오를 찾을 수 없습니다.');
   log(`runType=${suiteDefaults.runType ?? '-'}  실행할 시나리오: ${scenarios.length}개  [${scenarios.map(s => s.scenarioId).join(', ')}]`);
@@ -82,8 +90,8 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     message: suiteStartedLog,
     progress: { scope: 'execute', unit: 'scenario', current: 0, total: scenarios.length, percent: 0 },
     execution: {
-      suiteId: suite?.suiteId ?? null,
-      suiteName: suite?.name ?? suite?.title ?? null,
+      suiteId: executableSuite?.suiteId ?? null,
+      suiteName: executableSuite?.name ?? executableSuite?.title ?? null,
       scenarioCount: scenarios.length,
     },
   });
@@ -111,7 +119,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     const scenarioDir = join(runDir, safeId);
     await mkdir(scenarioDir, { recursive: true });
 
-    const scenarioDefaults = resolveDefaults(suite, {
+    const scenarioDefaults = resolveDefaults(executableSuite, {
       ...(scenario.overrides ?? {}),
       headless,
       stopOnFailure,
@@ -144,11 +152,11 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
       });
       try {
         const result = await runScenario({
-          suite,
+          suite: executableSuite,
           scenario,
           analysisReport:     analysis,
           defaults:           scenarioDefaults,
-          credentials:        credentials ?? suite.credentials ?? {},
+          credentials:        credentials ?? executableSuite.credentials ?? {},
           page:               ctx.page,
           validationWarnings: validation.warnings ?? [],
           outputDir:          scenarioDir,
@@ -239,7 +247,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
   }
 
   // 6. Build + write suite report
-  const suiteReport = buildSuiteReport(suite, scenarioReports, startedAt);
+  const suiteReport = buildSuiteReport(executableSuite, scenarioReports, startedAt);
   suiteReport.runId = runId;   // override with our pre-assigned runId
 
   await writeFile(join(runDir, 'suite-report.json'), JSON.stringify(suiteReport, null, 2));

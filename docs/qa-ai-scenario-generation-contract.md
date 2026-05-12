@@ -66,6 +66,75 @@ Playwright 공식 POM 권장사항처럼 대규모 테스트에서는 selector�
 
 `action` step은 가능하면 `targetRef.nodeId`를 함께 제공한다. 분석 리포트 후보가 없을 때만 `actionRef.selector`를 사용한다. 외부 페이지 본문, 인증 완료, 민원 제출처럼 서비스가 제어하지 않거나 credential 계약이 필요한 결과는 검증하지 않는다.
 
+### 0-1. 여러 시나리오에서 반복되는 step 묶음은 `flows`로 분리한다
+
+검색, 로그인 진입, 공통 메뉴 이동처럼 같은 step 배열이 여러 scenario에서 반복되면 suite 최상위 `flows`에 한 번만 선언하고 scenario에서는 `type: "flow"` step으로 참조한다. Playwright Worker는 실행 전에 `flowRef`를 실제 step으로 펼치므로, 최종 실행기는 기존 `fill`, `click`, `press`, `action` step만 처리한다.
+
+```json
+{
+  "flows": {
+    "search.basic": [
+      {
+        "stepId": "fill",
+        "type": "fill",
+        "targetRef": { "nodeId": "p001_main:node-search" },
+        "input": { "valueTemplate": "${flow.keyword}" }
+      },
+      { "stepId": "submit", "type": "press", "key": "Enter" }
+    ]
+  },
+  "scenarios": [
+    {
+      "scenarioId": "SEARCH-001",
+      "title": "공지사항 검색",
+      "data": { "keyword": "자동화" },
+      "steps": [
+        { "stepId": "search", "type": "flow", "flowRef": "search.basic", "data": { "keyword": "${data.keyword}" } }
+      ]
+    }
+  ]
+}
+```
+
+생성 규칙:
+
+- `flows` 안의 step도 일반 step 계약을 그대로 지켜야 한다.
+- flow 내부에서 호출부 parameter를 참조할 때만 `${flow.xxx}`를 사용한다.
+- scenario별 값은 `${data.xxx}`로 남겨두고, flow 호출부 `data`에서 `${data.xxx}`를 `${flow.xxx}`로 연결한다.
+- flow nesting은 가능하지만 깊게 중첩하지 않는다. 공통 흐름은 1단계 참조를 기본으로 둔다.
+
+### 0-2. 같은 시나리오를 여러 입력값으로 실행할 때는 `dataSets`를 사용한다
+
+검색어, select option, 기관 코드처럼 같은 step 구조에 데이터만 바뀌는 경우 scenario를 복붙하지 말고 suite 최상위 `dataSets`와 scenario의 `dataSetRef`를 사용한다. 실행 전처리는 row마다 scenario를 생성하고, row data를 `scenario.data`에 병합한다.
+
+```json
+{
+  "dataSets": {
+    "searchKeywords": [
+      { "id": "cert", "label": "인증서", "data": { "keyword": "공동인증서" } },
+      { "id": "insurance", "label": "보험", "data": { "keyword": "4대보험" } }
+    ]
+  },
+  "scenarios": [
+    {
+      "scenarioId": "SEARCH-KEYWORD",
+      "title": "검색어별 결과 확인",
+      "dataSetRef": "searchKeywords",
+      "steps": [
+        { "stepId": "search", "type": "flow", "flowRef": "search.basic", "data": { "keyword": "${data.keyword}" } }
+      ]
+    }
+  ]
+}
+```
+
+생성 규칙:
+
+- row에는 사람이 읽을 수 있는 `id` 또는 `label`을 넣는다. 실행 ID는 `SEARCH-KEYWORD__cert`처럼 만들어진다.
+- row별 값은 `data` 객체에 넣는다. 단순 row에서는 `id`, `label`, `name`, `title`, `description`, `tags`를 제외한 필드를 data로 사용할 수 있다.
+- `dataSetRef`를 쓰는 scenario의 step은 반드시 `${data.xxx}` 키가 row data 또는 scenario 기본 `data`에 존재해야 한다.
+- 특정 scenario에만 쓰는 작은 데이터는 `dataRows` inline 배열을 사용할 수 있다. 여러 scenario가 공유하면 `suite.dataSets`를 사용한다.
+
 ### 1. 새 탭/팝업은 current page URL로 검증하지 않는다
 
 `target=_blank`, `window.open()`, 외부기관 링크, 인증서 도움말처럼 새 탭이 열리는 액션은 현재 page의 URL이 바뀌지 않는다.

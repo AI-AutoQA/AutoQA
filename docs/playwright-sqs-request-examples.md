@@ -334,6 +334,53 @@ Playwright Worker는 호환을 위해 `analysisReportS3Url`, `finalReportS3Url`,
 
 현재 AI 샘플 UI는 입력 파일명에서 `.json`을 제거하고 `_qa_scenarios.json`을 붙여 다운로드합니다. `analysis-summary.json`을 입력했다면 `analysis-summary_qa_scenarios.json`이 자연스러운 S3 객체명입니다. 확장자 없이 `analysis-summary_qa_scenarios`로 저장해도 S3 object body가 JSON이면 됩니다. Playwright는 파일명을 고정하지 않고 `suiteS3Url`이 가리키는 JSON을 그대로 읽습니다.
 
+### 데이터드리븐 + 재사용 flow suite 예시
+
+SQS 메시지는 `suiteS3Url`만 전달합니다. 아래처럼 S3에 올리는 suite JSON 내부에 `flows`와 `dataSets`를 넣으면 Worker가 실행 전에 실제 scenario/step으로 확장합니다.
+
+```json
+{
+  "suiteId": "naver-search-data-driven",
+  "title": "NAVER 검색어별 결과 확인",
+  "environment": {
+    "baseURL": "https://www.naver.com"
+  },
+  "flows": {
+    "search.basic": [
+      {
+        "stepId": "fill",
+        "type": "fill",
+        "targetRef": { "nodeId": "p001_www_naver_com_:node-search" },
+        "input": { "valueTemplate": "${flow.keyword}" }
+      },
+      { "stepId": "submit", "type": "press", "key": "Enter" }
+    ]
+  },
+  "dataSets": {
+    "keywords": [
+      { "id": "autoqa", "label": "AutoQA", "data": { "keyword": "AutoQA" } },
+      { "id": "playwright", "label": "Playwright", "data": { "keyword": "Playwright" } }
+    ]
+  },
+  "scenarios": [
+    {
+      "scenarioId": "NAVER-SEARCH",
+      "title": "검색어별 검색 결과 페이지 진입",
+      "dataSetRef": "keywords",
+      "preconditions": [
+        { "stepId": "open", "type": "goto", "url": "/" }
+      ],
+      "steps": [
+        { "stepId": "search", "type": "flow", "flowRef": "search.basic", "data": { "keyword": "${data.keyword}" } },
+        { "stepId": "assert-url", "type": "expect", "assertion": { "matcher": "toContainURL", "value": "search" } }
+      ]
+    }
+  ]
+}
+```
+
+위 suite는 실행 시 `NAVER-SEARCH__autoqa`, `NAVER-SEARCH__playwright` 두 시나리오로 확장됩니다. 전체 확장 수와 row 메타데이터는 실행 후 S3의 `suite-report.json`에서 `executionPlan`, `scenarioReports[].dataDriven`으로 확인합니다.
+
 ### 샘플 JSON을 S3에 업로드
 
 첨부로 받은 NAVER 샘플을 직접 검증하려면 로컬 파일을 먼저 S3에 올립니다.

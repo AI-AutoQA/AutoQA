@@ -280,6 +280,21 @@ AI가 생성한 QA Suite 전체를 Playwright Worker가 실행합니다.
 
 현재 Playwright 로컬 실행기는 `suite`와 `analysisReport` inline payload도 지원합니다. AWS 운영 계약은 SQS payload 크기 제한을 피하기 위해 `suiteS3Url`, `analysisS3Url`을 기본으로 둡니다.
 
+### QA Suite JSON 확장 필드
+
+SQS payload에는 큰 JSON을 넣지 않고 `suiteS3Url`만 전달하지만, 해당 S3 객체의 suite JSON은 아래 확장 필드를 포함할 수 있습니다.
+
+| 필드 | 위치 | 설명 |
+|---|---|---|
+| `flows` | suite top-level | 반복 step 묶음. `flowRef`에서 참조 |
+| `dataSets` | suite top-level | 데이터드리븐 row 묶음. `dataSetRef`에서 참조 |
+| `flowRef`, `flowRefs` | scenario | scenario 시작부에 reusable flow를 삽입 |
+| `dataSetRef` | scenario | dataSet row마다 scenario를 확장 |
+| `dataRows` | scenario | 특정 scenario 전용 inline row |
+| `type: "flow"` | step | 실행 전 `suite.flows`의 concrete step 배열로 확장 |
+
+Playwright Worker는 `QA_EXECUTE` 처리 시 `flow` 확장 후 `dataSet` 확장을 수행하고, 확장된 suite를 대상으로 validation과 실행을 진행합니다. 따라서 SQS 계약은 그대로 유지되며, 변경점은 `suiteS3Url`이 가리키는 QA Suite JSON 계약에만 반영됩니다.
+
 ### 성공 이벤트 payload
 
 ```json
@@ -312,6 +327,16 @@ Backend 처리 기준:
 - `resultS3Url` 또는 `reportUrl`을 최종 실행 결과로 저장합니다.
 - summary를 바탕으로 report 상태를 `COMPLETED`, `PARTIAL`, `FAILED` 중 하나로 확정합니다.
 - Frontend에는 Redis/STOMP로 terminal event와 실행 요약을 전달합니다.
+
+`QA_EXECUTE_DONE.summary`는 목록 화면용 compact summary입니다. 상세 분석은 `resultS3Url`의 `suite-report.json`을 기준으로 조회합니다.
+
+| suite-report 필드 | 설명 |
+|---|---|
+| `executionPlan` | 전처리 여부, flow 확장 수, data-driven 확장 수, 실행 scenario 수 |
+| `flakeAnalytics` | suite-level flaky 위험도, retry/locator/transient error 신호 집계 |
+| `scenarioReports[].dataDriven` | data-driven row에서 생성된 scenario의 원본 scenarioId, dataSetRef, rowId |
+| `scenarioReports[].summary.flakeAnalytics` | scenario-level flaky 위험도와 신호 |
+| `scenarioReports[].stepResults[].resolutionResult` | adaptive locator 선택 결과, fallback 여부, confidence/reason 정보 |
 
 ---
 

@@ -63,6 +63,7 @@ public class QaPipelineOrchestrator {
     private final StringRedisTemplate stringRedisTemplate;
     private final QaSuiteValidationService suiteValidationService;
     private final QaScenarioRetryService scenarioRetryService;
+    private final GmsDescriptionService gmsDescriptionService;
 
     /** 시나리오 생성 최대 시도 횟수 (처음 1회 + 자동 retry 2회). */
     private static final int MAX_SCENARIO_ATTEMPTS = 3;
@@ -161,7 +162,15 @@ public class QaPipelineOrchestrator {
             return;
         }
 
-        // 검증 통과 → 기존 READY_TO_EXECUTE 흐름
+        // 검증 통과 → GMS 가공은 비동기로 백그라운드에서 실행 (READY_TO_EXECUTE 전이는 즉시).
+        // 가공 완료/실패 시 /topic/qa/report/{id}/scenarios-description 으로 WS 발행 →
+        // 프론트가 그 이벤트 받고 /scenarios-preview 재호출.
+        try {
+            gmsDescriptionService.describeAndCacheAsync(reportId);
+        } catch (Exception e) {
+            log.warn("GMS describeAsync schedule failed: reportId={}, reason={}", reportId, e.getMessage());
+        }
+
         state.setStatus(STATUS_READY_TO_EXECUTE);
         boolean detailChanged = redisStateService.applyDetailStage(
                 state,

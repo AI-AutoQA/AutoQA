@@ -19,10 +19,6 @@ export type ExecuteEventType =
   | 'QA_EXECUTE_DONE'
   | 'QA_EXECUTE_FAILED'
 
-export type ScenarioDescriptionEventType =
-  | 'SCENARIO_DESCRIPTION_READY'
-  | 'SCENARIO_DESCRIPTION_FAILED'
-
 export type PipelineDetailEventType =
   | 'PIPELINE_DETAIL_STAGE_CHANGED'
   // New backend emits the detailStage name directly as the eventType.
@@ -122,16 +118,6 @@ export interface QaExecuteFailedData {
   errorMessage: string
 }
 
-// scenarios-description 채널의 페이로드는 data 래퍼 없이 top-level 필드로 온다.
-export interface ScenarioDescriptionEvent {
-  eventType: ScenarioDescriptionEventType | string
-  reportId: string
-  total?: number
-  failed?: number
-  elapsedMs?: number
-  reason?: string
-}
-
 // ============ Playwright realtime events (eventVersion 2.4) ============
 //
 // Channel: /topic/jobs/{reportId}/logs
@@ -227,7 +213,6 @@ export interface QaWsHandlers {
   onPageDiscover?: (event: QaWsEvent) => void
   onScenarioGenerate?: (event: QaWsEvent) => void
   onExecute?: (event: QaWsEvent) => void
-  onScenarioDescription?: (event: ScenarioDescriptionEvent) => void
   onLog?: (entry: QaLogEntry) => void
   onPlaywrightEvent?: (event: PlaywrightRealtimeEvent) => void
   onConnect?: () => void
@@ -328,23 +313,6 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
             }
           },
           buildSubscribeHeaders(`qa-execute-${reportId}`),
-        )
-        handlers.onSubscribe?.(destination)
-      }
-      if (handlers.onScenarioDescription) {
-        const destination = `/topic/qa/report/${reportId}/scenarios-description`
-        client.subscribe(
-          destination,
-          (msg: IMessage) => {
-            logIncoming('scenarios-description', reportId, msg)
-            try {
-              const event = JSON.parse(msg.body) as ScenarioDescriptionEvent
-              handlers.onScenarioDescription?.(event)
-            } catch (e) {
-              handlers.onError?.(e)
-            }
-          },
-          buildSubscribeHeaders(`qa-scenarios-description-${reportId}`),
         )
         handlers.onSubscribe?.(destination)
       }

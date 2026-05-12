@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import * as THREE from 'three'
+import axios from 'axios'
 import Button from '@/components/common/Button'
 import Card from '@/components/common/Card'
 import {
@@ -268,6 +269,7 @@ function buildReportTree(detail: QaReportDetail | null, pages: QaPage[]): Report
 
 export default function QAResultPage() {
   const { jobId } = useParams()
+  const navigate = useNavigate()
   const reportId = jobId ?? null
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [selectedNode, setSelectedNode] = useState<ReportNode | null>(null)
@@ -282,8 +284,7 @@ export default function QAResultPage() {
 
   useEffect(() => {
     if (!reportId) {
-      setLoading(false)
-      setFetchError('reportId가 없습니다.')
+      navigate('/main', { replace: true })
       return
     }
     let cancelled = false
@@ -329,6 +330,14 @@ export default function QAResultPage() {
       })
       .catch((e: unknown) => {
         if (cancelled) return
+        // 존재하지 않거나 권한 없는 리포트면 메인으로 돌려보낸다 (직접 URL 입력 차단).
+        if (axios.isAxiosError(e)) {
+          const status = e.response?.status
+          if (status === 404 || status === 403 || status === 401) {
+            navigate('/main', { replace: true })
+            return
+          }
+        }
         setFetchError(e instanceof Error ? e.message : 'QA 리포트를 불러오지 못했습니다.')
       })
       .finally(() => {
@@ -337,7 +346,7 @@ export default function QAResultPage() {
     return () => {
       cancelled = true
     }
-  }, [reportId])
+  }, [reportId, navigate])
 
   const reportTree = useMemo(() => buildReportTree(detail, pages), [detail, pages])
 

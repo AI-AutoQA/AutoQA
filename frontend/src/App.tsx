@@ -1,4 +1,5 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import type { ReactElement } from 'react'
+import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom'
 import BackgroundCanvas from '@/components/BackgroundCanvas'
 import AuthLayout from '@/components/layout/AuthLayout'
 import AppLayout from '@/components/layout/AppLayout'
@@ -12,11 +13,31 @@ import QAScenarioPage from '@/pages/QAScenarioPage'
 import QAProgressPage from '@/pages/QAProgressPage'
 import QAResultPage from '@/pages/QAResultPage'
 import { useAuthStore } from '@/store/authStore'
+import { REPORT_ID_KEY } from '@/api/qaWs'
 
 function RootGate() {
   const hasToken = !!useAuthStore((s) => s.accessToken)
   if (hasToken) return <Navigate to="/main" replace />
   return <OnboardingPage />
+}
+
+// 분석 시작 없이 /analysis · /qa/scenario 로 직접 진입하는 것을 차단.
+// MainPage에서 qaApi.start 성공 시 REPORT_ID_KEY를 sessionStorage에 심고
+// 다음 페이지로 이동하므로, 키가 없으면 정상 동선이 아니다.
+function RequireActiveReport({ children }: { children: ReactElement }) {
+  const hasActive =
+    typeof window !== 'undefined' && !!sessionStorage.getItem(REPORT_ID_KEY)
+  if (!hasActive) return <Navigate to="/main" replace />
+  return children
+}
+
+// /qa/progress/:jobId 는 현재 활성 reportId 와 URL jobId 가 일치해야만 허용.
+function RequireMatchingReport({ children }: { children: ReactElement }) {
+  const { jobId } = useParams()
+  const activeId =
+    typeof window !== 'undefined' ? sessionStorage.getItem(REPORT_ID_KEY) : null
+  if (!activeId || activeId !== jobId) return <Navigate to="/main" replace />
+  return children
 }
 
 export default function App() {
@@ -38,9 +59,30 @@ export default function App() {
         {/* App routes */}
         <Route element={<AppLayout />}>
           <Route path="/main" element={<MainPage />} />
-          <Route path="/analysis" element={<AnalysisPage />} />
-          <Route path="/qa/scenario" element={<QAScenarioPage />} />
-          <Route path="/qa/progress/:jobId" element={<QAProgressPage />} />
+          <Route
+            path="/analysis"
+            element={
+              <RequireActiveReport>
+                <AnalysisPage />
+              </RequireActiveReport>
+            }
+          />
+          <Route
+            path="/qa/scenario"
+            element={
+              <RequireActiveReport>
+                <QAScenarioPage />
+              </RequireActiveReport>
+            }
+          />
+          <Route
+            path="/qa/progress/:jobId"
+            element={
+              <RequireMatchingReport>
+                <QAProgressPage />
+              </RequireMatchingReport>
+            }
+          />
           <Route path="/qa/result/:jobId" element={<QAResultPage />} />
         </Route>
 

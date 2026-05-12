@@ -37,6 +37,7 @@ public class QaScenarioDeleteService {
 
     private final StringRedisTemplate stringRedisTemplate;
     private final ObjectMapper objectMapper;
+    private final GmsDescriptionService gmsDescriptionService;
 
     public ScenarioDeleteResponse deleteScenario(String reportId, String scenarioId) {
         String scenariosKey = String.format(SCENARIOS_KEY_FORMAT, reportId);
@@ -71,6 +72,14 @@ public class QaScenarioDeleteService {
         }
 
         updateMetaCount(metaKey, scenarios.size());
+
+        // GMS description 캐시에서 같은 scenarioId 제거 (캐시 없으면 no-op)
+        try {
+            gmsDescriptionService.removeFromCache(reportId, scenarioId);
+        } catch (Exception e) {
+            log.warn("Failed to remove GMS description cache entry: reportId={}, scenarioId={}, reason={}",
+                    reportId, scenarioId, e.getMessage());
+        }
 
         log.info("Scenario deleted: reportId={}, scenarioId={}, remaining={}",
                 reportId, scenarioId, scenarios.size());

@@ -1,5 +1,6 @@
 package com.autoqa.backend.domain.qa.service;
 
+import com.autoqa.backend.domain.qa.dto.response.ScenarioDescription;
 import com.autoqa.backend.domain.qa.dto.response.ScenarioListResponse;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
@@ -12,6 +13,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -34,6 +36,7 @@ public class QaScenarioQueryService {
     private final StringRedisTemplate stringRedisTemplate;
     private final ObjectMapper objectMapper;
     private final QaRedisStateService redisStateService;
+    private final GmsDescriptionService gmsDescriptionService;
 
     public ScenarioListResponse getScenarios(String reportId) {
         QaPipelineState state = redisStateService.getOrThrow(reportId);
@@ -52,22 +55,31 @@ public class QaScenarioQueryService {
             throw new RuntimeException("Failed to parse scenarios JSON: " + e.getMessage(), e);
         }
 
+        Map<String, ScenarioDescription> descBy = indexByScenarioId(gmsDescriptionService.loadCached(reportId));
+
         List<ScenarioListResponse.ScenarioItem> items = new ArrayList<>(rawScenarios.size());
         for (Map<String, Object> scenario : rawScenarios) {
+            String scenarioId = asString(scenario.get("scenarioId"));
             List<ScenarioListResponse.StepView> steps = mergeAndProjectSteps(scenario);
+            ScenarioDescription desc = descBy.get(scenarioId);
             items.add(ScenarioListResponse.ScenarioItem.builder()
-                    .scenarioId(asString(scenario.get("scenarioId")))
+                    .scenarioId(scenarioId)
                     .title(asString(scenario.get("title")))
                     .stepCount(steps.size())
                     .steps(steps)
+                    .summary(desc == null ? null : desc.summary())
+                    .stepDescriptions(desc == null ? null : desc.stepDescriptions())
                     .build());
         }
+
+        boolean descriptionsReady = !descBy.isEmpty() && descBy.size() >= items.size();
 
         return ScenarioListResponse.builder()
                 .reportId(reportId)
                 .status(state.getStatus())
                 .scenarioCount(items.size())
                 .scenarios(items)
+                .descriptionsReady(descriptionsReady)
                 .build();
     }
 
@@ -135,5 +147,14 @@ public class QaScenarioQueryService {
 
     private String asString(Object v) {
         return v == null ? null : v.toString();
+    }
+
+    private Map<String, ScenarioDescription> indexByScenarioId(List<ScenarioDescription> descriptions) {
+        Map<String, ScenarioDescription> out = new HashMap<>();
+        if (descriptions == null) return out;
+        for (ScenarioDescription d : descriptions) {
+            if (d != null && d.scenarioId() != null) out.put(d.scenarioId(), d);
+        }
+        return out;
     }
 }

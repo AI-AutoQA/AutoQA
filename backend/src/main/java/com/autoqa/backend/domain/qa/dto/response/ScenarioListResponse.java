@@ -31,6 +31,14 @@ public class ScenarioListResponse {
     private Integer scenarioCount;
     private List<ScenarioItem> scenarios;
 
+    /**
+     * GMS 자연어 가공 완료 여부.
+     * - true: 시나리오 전체의 description 캐시가 준비됨 (모든 ScenarioItem 에 summary/stepDescriptions 채워짐)
+     * - false: 가공 진행 중 또는 실패 — 프론트는 WS 토픽 /topic/qa/report/{id}/scenarios-description 구독 후
+     *         SCENARIO_DESCRIPTION_READY 이벤트 받으면 본 API 재호출
+     */
+    private Boolean descriptionsReady;
+
     @Getter
     @Builder
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -39,6 +47,12 @@ public class ScenarioListResponse {
         private String title;
         private Integer stepCount;
         private List<StepView> steps;
+
+        /** GMS 가 자연어로 가공한 시나리오 요약 (1~2문장). 미가공 시 null. */
+        private String summary;
+
+        /** GMS 가 자연어로 가공한 step 별 설명. steps 와 같은 길이. 미가공 시 null. */
+        private List<String> stepDescriptions;
     }
 
     @Getter

@@ -162,13 +162,21 @@ public class QaPipelineOrchestrator {
             return;
         }
 
-        // 검증 통과 → GMS 가공은 비동기로 백그라운드에서 실행 (READY_TO_EXECUTE 전이는 즉시).
-        // 가공 완료/실패 시 /topic/qa/report/{id}/scenarios-description 으로 WS 발행 →
-        // 프론트가 그 이벤트 받고 /scenarios-preview 재호출.
+        // 검증 통과 → 검토 페이지 진입 전에 GMS 자연어 가공까지 끝낸 후 READY_TO_EXECUTE 전이.
+        // 가공 중에는 detailMessage 로 진행 상태를 사용자에게 알리고, 가공 완료 후에야 status 가 바뀌어
+        // 프론트가 검토 페이지로 이동하게 만든다 (description 누락 상태로 검토 페이지에 들어가는 일 없음).
+        boolean describingStageChanged = redisStateService.applyDetailStage(
+                state,
+                QaPipelineDetailStage.VALIDATING_AND_PREPARING,
+                "AI 요약 생성 중...",
+                "backend");
+        redisStateService.saveAndPublishDetailStage(state, describingStageChanged);
+
         try {
-            gmsDescriptionService.describeAndCacheAsync(reportId);
+            gmsDescriptionService.describeAndCache(reportId);
         } catch (Exception e) {
-            log.warn("GMS describeAsync schedule failed: reportId={}, reason={}", reportId, e.getMessage());
+            // GMS 가공 실패해도 흐름은 계속 — 검토 페이지엔 raw 시나리오만 노출됨.
+            log.warn("GMS description failed (continue without): reportId={}, reason={}", reportId, e.getMessage());
         }
 
         state.setStatus(STATUS_READY_TO_EXECUTE);
@@ -178,7 +186,7 @@ public class QaPipelineOrchestrator {
                 null,
                 "backend");
         redisStateService.saveAndPublishDetailStage(state, detailChanged);
-        log.info("Orchestrator: SCENARIO_GENERATE_DONE (validated) → READY_TO_EXECUTE, reportId={}, warnings={}",
+        log.info("Orchestrator: SCENARIO_GENERATE_DONE (validated + described) → READY_TO_EXECUTE, reportId={}, warnings={}",
                 reportId, validation.getWarnings().size());
         // 자동 트리거 없음 — 사용자가 시나리오 검토 후 /api/qa/execute 명시적 호출
     }

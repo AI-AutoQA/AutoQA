@@ -55,13 +55,12 @@ public class QaSuiteAssembleService {
 
         s3JsonClient.uploadJson(suiteS3Url, meta);
 
-        Long deleted = stringRedisTemplate.delete(List.of(
-                String.format(META_KEY_FORMAT, reportId),
-                String.format(SCENARIOS_KEY_FORMAT, reportId)
-        ));
+        // 시나리오/메타/description 캐시 키는 실행 단계 동안에도 프론트가 /scenarios-preview 로
+        // 조회해야 하므로 여기서 삭제하지 않는다. 최종 cleanup 은 QaResultPersistenceService.persistTree
+        // 가 DB 저장을 끝낸 시점에 일괄 처리. (24h TTL 안전망 유지)
 
-        log.info("Suite assembled and uploaded: reportId={}, scenarioCount={}, redisKeysDeleted={}, url={}",
-                reportId, scenarios.size(), deleted, suiteS3Url);
+        log.info("Suite assembled and uploaded: reportId={}, scenarioCount={}, url={}",
+                reportId, scenarios.size(), suiteS3Url);
     }
 
     private ObjectNode readMeta(String reportId) {

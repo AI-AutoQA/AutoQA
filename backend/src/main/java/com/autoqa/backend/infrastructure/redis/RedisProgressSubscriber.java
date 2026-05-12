@@ -58,12 +58,9 @@ public class RedisProgressSubscriber implements MessageListener {
             if (analysis.isMissingNode() || analysis.isNull()) {
                 return;
             }
-            QaPipelineState state = redisStateService.get(jobId);
-            if (state == null) {
-                return;
-            }
-            state.setAnalysisGraph(objectMapper.writeValueAsString(analysis));
-            redisStateService.save(state);
+            String analysisJson = objectMapper.writeValueAsString(analysis);
+            // atomic load-modify-save 로 Orchestrator 등 다른 변경 스레드와의 race 차단
+            redisStateService.modify(jobId, state -> state.setAnalysisGraph(analysisJson));
             log.debug("Analysis graph persisted to pipeline state: jobId={}", jobId);
         } catch (Exception e) {
             log.debug("Skip analysis graph persist: jobId={}, reason={}", jobId, e.getMessage());
@@ -74,12 +71,12 @@ public class RedisProgressSubscriber implements MessageListener {
      * Worker 의 ANALYSIS_PAGE_COMPLETED 이벤트마다 analysis.page 를 누적해
      * Redis pipeline state 의 analysisPages 리스트에 저장. /analysis 페이지 재진입 시
      * GET /pipeline-state 응답으로 그래프 시각화를 복원하기 위함.
-     *
-     * read-modify-write 라 동시 호출 시 lost update 발생 → synchronized 로 직렬화.
-     * (단일 백엔드 인스턴스 가정. 멀티 인스턴스 환경으로 가면 Redis WATCH 또는 별도 LIST 키로 전환 필요.)
+     * <p>
+     * load-modify-save 가 redisStateService.modify 안에서 reportId 별 락으로 직렬화되므로
+     * lost update 도 자동 차단된다 (이전엔 메서드 synchronized 로만 보호했음).
      */
     @SuppressWarnings("unchecked")
-    private synchronized void appendAnalysisPageIfPresent(String jobId, String body) {
+    private void appendAnalysisPageIfPresent(String jobId, String body) {
         try {
             JsonNode root = objectMapper.readTree(body);
             if (!"ANALYSIS_PAGE_COMPLETED".equals(text(root, "eventType"))) {
@@ -89,18 +86,16 @@ public class RedisProgressSubscriber implements MessageListener {
             if (page.isMissingNode() || page.isNull()) {
                 return;
             }
-            QaPipelineState state = redisStateService.get(jobId);
-            if (state == null) {
-                return;
-            }
-            List<Map<String, Object>> pages = state.getAnalysisPages();
-            if (pages == null) {
-                pages = new ArrayList<>();
-            }
-            pages.add(objectMapper.convertValue(page, Map.class));
-            state.setAnalysisPages(pages);
-            redisStateService.save(state);
-            log.debug("Analysis page appended to pipeline state: jobId={}, total={}", jobId, pages.size());
+            Map<String, Object> pageMap = objectMapper.convertValue(page, Map.class);
+            redisStateService.modify(jobId, state -> {
+                List<Map<String, Object>> pages = state.getAnalysisPages();
+                if (pages == null) {
+                    pages = new ArrayList<>();
+                }
+                pages.add(pageMap);
+                state.setAnalysisPages(pages);
+            });
+            log.debug("Analysis page appended to pipeline state: jobId={}", jobId);
         } catch (Exception e) {
             log.debug("Skip analysis page append: jobId={}, reason={}", jobId, e.getMessage());
         }

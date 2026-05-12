@@ -115,6 +115,19 @@ export default function QAScenarioPage() {
       .getScenariosPreview(reportId)
       .then((data) => {
         if (cancelled) return
+        // 디버그 — 백엔드 응답에 summary/stepDescriptions 실제로 오는지 확인
+        // eslint-disable-next-line no-console
+        console.log('[QA scenarios-preview] response:', {
+          descriptionsReady: data.descriptionsReady,
+          firstScenario: data.scenarios[0],
+          hasSummary: !!data.scenarios[0]?.summary,
+          hasStepDescriptions: Array.isArray(
+            data.scenarios[0]?.stepDescriptions,
+          ),
+          allKeys: data.scenarios[0]
+            ? Object.keys(data.scenarios[0])
+            : [],
+        })
         setResponse(data)
         if (data.scenarios.length > 0) {
           setActiveId(data.scenarios[0].scenarioId)

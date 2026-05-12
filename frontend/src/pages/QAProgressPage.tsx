@@ -141,18 +141,74 @@ function mapStatus(status: string | undefined): ScenarioStatus | null {
   return null
 }
 
-// realtime event의 artifacts에서 비디오 URL을 찾아본다 (백엔드 키 미확정 대비)
-function extractVideoUrl(event: PlaywrightRealtimeEvent): string | null {
-  const candidates: unknown[] = [
-    event.artifacts?.videoUrl,
-    event.artifacts?.video,
-    event.artifacts?.scenarioVideoUrl,
-    event.artifacts?.presignedVideoUrl,
-    (event.scenario as unknown as { videoUrl?: unknown } | undefined)?.videoUrl,
-  ]
-  for (const v of candidates) {
-    if (typeof v === 'string' && v.length > 0) return v
+// 객체를 재귀적으로 훑어서 영상 URL 같이 생긴 문자열을 찾는다.
+// (백엔드가 어떤 키로 내려주는지 확정 안 됐기 때문에 brute-force 탐색)
+function findVideoUrlDeep(
+  obj: unknown,
+  path: string[] = [],
+  depth = 0,
+): { url: string; path: string } | null {
+  if (depth > 6) return null
+  if (obj == null) return null
+  if (typeof obj === 'string') {
+    const looksLikeVideo =
+      /\.(mp4|webm|mov|m4v)(\?|$)/i.test(obj) ||
+      // S3 presigned 영상은 보통 키 이름이나 path에 video 가 들어감
+      /(^https?:\/\/).*(video|recording|s3.*amazonaws|playwright).*\.(mp4|webm|mov)/i.test(
+        obj,
+      )
+    if (looksLikeVideo) return { url: obj, path: path.join('.') }
+    return null
   }
+  if (typeof obj !== 'object') return null
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i++) {
+      const hit = findVideoUrlDeep(obj[i], [...path, `[${i}]`], depth + 1)
+      if (hit) return hit
+    }
+    return null
+  }
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const hit = findVideoUrlDeep(v, [...path, k], depth + 1)
+    if (hit) return hit
+  }
+  return null
+}
+
+// realtime event 에서 비디오 URL 추출. 알려진 키 먼저 시도, 못 찾으면 deep search.
+function extractVideoUrl(
+  event: PlaywrightRealtimeEvent,
+): { url: string; source: string } | null {
+  // 알려진 후보 키들
+  const candidates: Array<[string, unknown]> = [
+    ['artifacts.videoUrl', event.artifacts?.videoUrl],
+    ['artifacts.video', event.artifacts?.video],
+    ['artifacts.scenarioVideoUrl', event.artifacts?.scenarioVideoUrl],
+    ['artifacts.presignedVideoUrl', event.artifacts?.presignedVideoUrl],
+    ['artifacts.videoPresignedUrl', event.artifacts?.videoPresignedUrl],
+    ['artifacts.recordingUrl', event.artifacts?.recordingUrl],
+    [
+      'scenario.videoUrl',
+      (event.scenario as unknown as { videoUrl?: unknown } | undefined)
+        ?.videoUrl,
+    ],
+    [
+      'scenario.scenarioVideoUrl',
+      (
+        event.scenario as unknown as
+          | { scenarioVideoUrl?: unknown }
+          | undefined
+      )?.scenarioVideoUrl,
+    ],
+  ]
+  for (const [key, v] of candidates) {
+    if (typeof v === 'string' && v.length > 0) {
+      return { url: v, source: key }
+    }
+  }
+  // 못 찾으면 event 전체를 deep search
+  const deep = findVideoUrlDeep(event)
+  if (deep) return { url: deep.url, source: `deep:${deep.path}` }
   return null
 }
 
@@ -265,6 +321,15 @@ export default function QAProgressPage() {
     }
 
     const handleExecute = (event: QaWsEvent) => {
+      // eslint-disable-next-line no-console
+      console.log('[QA VIDEO DEBUG] execute channel event:', {
+        eventType: event.eventType,
+        data: event.data,
+        dataKeys:
+          event.data && typeof event.data === 'object'
+            ? Object.keys(event.data as object)
+            : [],
+      })
       switch (event.eventType) {
         case 'EXECUTE_STARTED':
           pushLog('▸ QA 실행 시작', 'info')
@@ -297,11 +362,50 @@ export default function QAProgressPage() {
       const sc = event.scenario
       const step = event.step
 
+      // === DEBUG: execute 단계의 모든 realtime 이벤트 전문을 콘솔에 찍는다 ===
+      // 영상 URL 이 어느 키로 오는지 확인하기 위함.
+      // eslint-disable-next-line no-console
+      console.log('[QA VIDEO DEBUG] playwright event (execute):', {
+        eventType: event.eventType,
+        status: event.status,
+        scenarioId: sc?.scenarioId,
+        scenarioStatus: sc?.status,
+        hasArtifacts: !!event.artifacts,
+        artifactsKeys: event.artifacts ? Object.keys(event.artifacts) : [],
+        artifacts: event.artifacts,
+        scenarioKeys: sc ? Object.keys(sc as object) : [],
+        scenarioFull: sc,
+        eventFullKeys: Object.keys(event as object),
+      })
+
       // 시나리오 상태 갱신
       if (sc?.scenarioId) {
         const sid = String(sc.scenarioId)
         const nextStatus = mapStatus(sc.status ?? event.status)
-        const videoUrl = extractVideoUrl(event)
+        const videoHit = extractVideoUrl(event)
+        if (videoHit) {
+          // eslint-disable-next-line no-console
+          console.log('[QA VIDEO DEBUG] ✓ video url found:', {
+            scenarioId: sid,
+            source: videoHit.source,
+            url: videoHit.url,
+          })
+        } else if (
+          nextStatus === 'pass' ||
+          nextStatus === 'warn' ||
+          nextStatus === 'err'
+        ) {
+          // 시나리오가 끝나는 이벤트인데 video URL 이 없음 — 페이로드 덤프
+          // eslint-disable-next-line no-console
+          console.warn(
+            '[QA VIDEO DEBUG] ✗ scenario finished but no video url in event:',
+            {
+              scenarioId: sid,
+              status: nextStatus,
+              event,
+            },
+          )
+        }
         setScenarios((prev) => {
           const next = prev.map((s) => {
             if (s.scenarioId !== sid) return s
@@ -309,7 +413,7 @@ export default function QAProgressPage() {
               ...s,
               status: nextStatus ?? s.status,
               durationMs: typeof sc.durationMs === 'number' ? sc.durationMs : s.durationMs,
-              videoUrl: videoUrl ?? s.videoUrl,
+              videoUrl: videoHit?.url ?? s.videoUrl,
               // 시나리오가 종료되면 모든 step 완료로 표시
               completedSteps:
                 nextStatus && nextStatus !== 'running' && nextStatus !== 'pending'
@@ -377,6 +481,9 @@ export default function QAProgressPage() {
     }
 
     const handleLog = (entry: QaLogEntry) => {
+      // 영상 URL 이 로그 채널로 올 가능성 — 일단 다 찍어서 확인
+      // eslint-disable-next-line no-console
+      console.log('[QA VIDEO DEBUG] log entry:', entry)
       const text = entry.message?.trim() ? entry.message : entry.raw
       if (!text) return
       setLogs((prev) => [
@@ -549,11 +656,16 @@ export default function QAProgressPage() {
       : '시나리오를 선택하세요'
   const cpMeta = cpStep ? stepMeta(cpStep) : selectedScenario?.url ?? '—'
 
+  // 영상은 URL 이 잡혔으면 상태(pass/warn/err) 관계 없이 무조건 보여준다.
   const showVideo =
-    selectedScenario != null &&
-    selectedScenario.status !== 'pending' &&
-    selectedScenario.status !== 'running' &&
-    selectedScenario.videoUrl != null
+    selectedScenario != null && !!selectedScenario.videoUrl
+  // eslint-disable-next-line no-console
+  console.log('[QA VIDEO DEBUG] render check:', {
+    selectedScenarioId: selectedScenario?.scenarioId,
+    selectedStatus: selectedScenario?.status,
+    selectedVideoUrl: selectedScenario?.videoUrl,
+    showVideo,
+  })
 
   return (
     <div className="page-container max-w-[1920px] !pt-4 !pb-8">

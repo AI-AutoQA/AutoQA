@@ -37,9 +37,16 @@ public class QaExecuteService {
     private String artifactsBucket;
 
     public ExecuteResponse execute(String reportId, String testBrowser) {
-        QaPipelineState state = redisStateService.getOrThrow(reportId);
+        QaPipelineState snapshot = redisStateService.getOrThrow(reportId);
 
-        String analysisS3Url = state.getAnalysisS3Url();
+        if (!"READY_TO_EXECUTE".equals(snapshot.getStatus())) {
+            // race 방지: GMS 가공이 끝나기 전 (status=SCENARIO_GENERATING) 에 실행 호출이 오면
+            // SCENARIO_GENERATING → EXECUTING 으로 덮어쓰는 race 가 발생할 수 있어 사전에 차단.
+            throw new IllegalStateException(
+                    "실행 불가: 시나리오 준비가 완료되지 않음 (현재 status=" + snapshot.getStatus() + ")");
+        }
+
+        String analysisS3Url = snapshot.getAnalysisS3Url();
         String suiteS3Url = String.format("s3://%s/jobs/%s/result/scenarios.json",
                 artifactsBucket, reportId);
 
@@ -51,25 +58,27 @@ public class QaExecuteService {
         // Redis 의 meta + scenarios 를 합쳐 S3 suite.json 으로 업로드
         suiteAssembleService.assembleAndUpload(reportId, suiteS3Url);
 
-        state.setStatus("EXECUTING");
-        boolean detailChanged = redisStateService.applyDetailStage(
-                state,
-                QaPipelineDetailStage.EXECUTE_REQUESTED,
-                null,
-                "backend");
-        redisStateService.saveAndPublishDetailStage(state, detailChanged);
+        // status 전이 + detailStage 변경을 atomic 으로 (RedisProgressSubscriber 와의 race 방지)
+        redisStateService.modifyWithDetailStage(reportId, state -> {
+            state.setStatus("EXECUTING");
+            return redisStateService.applyDetailStage(
+                    state,
+                    QaPipelineDetailStage.EXECUTE_REQUESTED,
+                    null,
+                    "backend");
+        });
 
         publishProgress(reportId, "EXECUTE_STARTED", "QA 실행 시작",
                 Map.of("testBrowser", testBrowser));
 
         QaExecuteMessage msg = QaExecuteMessage.builder()
                 .jobId(reportId)
-                .pageUrl(state.getPageUrl())
+                .pageUrl(snapshot.getPageUrl())
                 .analysisS3Url(analysisS3Url)
                 .suiteS3Url(suiteS3Url)
                 .testBrowser(testBrowser)
                 .executionOptions(QaExecuteMessage.ExecutionOptions.defaults())
-                .credentialSecretRef(state.getCredentialSecretRef())
+                .credentialSecretRef(snapshot.getCredentialSecretRef())
                 .requestedAt(Instant.now().toString())
                 .traceId(reportId)
                 .build();

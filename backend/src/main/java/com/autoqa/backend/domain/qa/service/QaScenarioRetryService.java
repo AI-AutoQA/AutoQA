@@ -42,26 +42,29 @@ public class QaScenarioRetryService {
     private final StringRedisTemplate stringRedisTemplate;
 
     public AnalyzeResponse retry(String reportId) {
-        QaPipelineState state = redisStateService.getOrThrow(reportId);
+        QaPipelineState snapshot = redisStateService.getOrThrow(reportId);
 
-        String briefS3Url = state.getBriefS3Url();
-        String summaryS3Url = state.getSummaryS3Url();
+        String briefS3Url = snapshot.getBriefS3Url();
+        String summaryS3Url = snapshot.getSummaryS3Url();
         if (briefS3Url == null || summaryS3Url == null) {
             throw new IllegalStateException(
                     "재시도 불가: 분석 산출물(brief/summary S3 URL)이 state 에 없음");
         }
 
+        // 잔여물 cleanup (state 외 Redis 키 + cancel flag)
         stringRedisTemplate.delete(String.format(SCENARIOS_KEY_FORMAT, reportId));
         stringRedisTemplate.delete(String.format(META_KEY_FORMAT, reportId));
         cancelFlagStore.clear(reportId);
 
-        state.setFailureReason(null);
-        state.setStatus("SCENARIO_GENERATING");
-        state.setDetailStage(null);
-        state.setDetailOrder(null);
-        state.setDetailMessage(null);
-        state.setDetailSource(null);
-        redisStateService.save(state);
+        // state 리셋은 atomic — 다른 스레드(예: AI progress 이벤트)와의 race 방지
+        redisStateService.modify(reportId, state -> {
+            state.setFailureReason(null);
+            state.setStatus("SCENARIO_GENERATING");
+            state.setDetailStage(null);
+            state.setDetailOrder(null);
+            state.setDetailMessage(null);
+            state.setDetailSource(null);
+        });
 
         log.info("Scenario retry triggered: reportId={}", reportId);
         return analyzeService.analyze(reportId, briefS3Url, summaryS3Url);

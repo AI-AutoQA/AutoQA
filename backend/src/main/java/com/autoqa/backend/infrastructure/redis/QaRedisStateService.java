@@ -11,7 +11,10 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 @Slf4j
 @Service
@@ -24,6 +27,62 @@ public class QaRedisStateService {
     private final StringRedisTemplate stringRedisTemplate;
     private final ObjectMapper objectMapper;
     private final SimpMessagingTemplate messagingTemplate;
+
+    /**
+     * reportId 별 모니터 객체. 같은 reportId 에 대한 load-modify-save 가 다른 스레드에서 동시 진행되어
+     * 다른 변경분을 silently 덮어쓰는 race 를 차단한다. 다른 reportId 끼리는 병렬로 진행 가능 (성능 영향 최소).
+     * <p>
+     * 단일 백엔드 인스턴스 가정. 멀티 인스턴스 환경으로 가면 Redis WATCH/MULTI 또는 Lua 스크립트로 전환 필요.
+     */
+    private final ConcurrentHashMap<String, Object> reportLocks = new ConcurrentHashMap<>();
+
+    private Object lockFor(String reportId) {
+        return reportLocks.computeIfAbsent(reportId, k -> new Object());
+    }
+
+    /**
+     * atomic load-mutate-save. 외부 코드는 가능한 모든 state 변경을 이 메서드를 통해 수행해야 race 가 차단된다.
+     * mutator 안에서 발생한 setter 호출과 detailStage 변경, save 까지 모두 같은 락 안에서 처리된다.
+     * <p>
+     * 사용 예:
+     * <pre>
+     * redisStateService.modify(reportId, state -&gt; {
+     *     state.setStatus("SCENARIO_GENERATING");
+     *     state.setBriefS3Url(briefUrl);
+     * });
+     * </pre>
+     */
+    public void modify(String reportId, Consumer<QaPipelineState> mutator) {
+        synchronized (lockFor(reportId)) {
+            QaPipelineState state = get(reportId);
+            if (state == null) {
+                log.debug("Skip modify because pipeline state is missing: reportId={}", reportId);
+                return;
+            }
+            mutator.accept(state);
+            save(state);
+        }
+    }
+
+    /**
+     * modify 변형 — detailStage 변경이 함께 발생하는 경우. mutator 가 변경한 detailStage 가 실제로 진행됐다면
+     * 같은 락 안에서 publishDetailStageChanged 까지 처리. 외부에서 saveAndPublishDetailStage 직접 호출하던
+     * 패턴의 대체.
+     */
+    public void modifyWithDetailStage(String reportId, Function<QaPipelineState, Boolean> mutator) {
+        synchronized (lockFor(reportId)) {
+            QaPipelineState state = get(reportId);
+            if (state == null) {
+                log.debug("Skip modifyWithDetailStage because pipeline state is missing: reportId={}", reportId);
+                return;
+            }
+            Boolean detailChanged = mutator.apply(state);
+            save(state);
+            if (Boolean.TRUE.equals(detailChanged)) {
+                publishDetailStageChanged(state);
+            }
+        }
+    }
 
     public void save(QaPipelineState state) {
         String key = KEY_PREFIX + state.getReportId();
@@ -58,48 +117,60 @@ public class QaRedisStateService {
     }
 
     public void updateAnalysisUrls(String reportId, String briefS3Url, String summaryS3Url, String analysisS3Url) {
-        QaPipelineState state = getOrThrow(reportId);
-        state.setBriefS3Url(briefS3Url);
-        state.setSummaryS3Url(summaryS3Url);
-        state.setAnalysisS3Url(analysisS3Url);
-        save(state);
+        synchronized (lockFor(reportId)) {
+            QaPipelineState state = getOrThrow(reportId);
+            state.setBriefS3Url(briefS3Url);
+            state.setSummaryS3Url(summaryS3Url);
+            state.setAnalysisS3Url(analysisS3Url);
+            save(state);
+        }
     }
 
     public void updateSuiteUrl(String reportId, String suiteS3Url) {
-        QaPipelineState state = getOrThrow(reportId);
-        state.setSuiteS3Url(suiteS3Url);
-        save(state);
+        synchronized (lockFor(reportId)) {
+            QaPipelineState state = getOrThrow(reportId);
+            state.setSuiteS3Url(suiteS3Url);
+            save(state);
+        }
     }
 
     public void updateResultUrl(String reportId, String resultS3Url) {
-        QaPipelineState state = getOrThrow(reportId);
-        state.setResultS3Url(resultS3Url);
-        save(state);
+        synchronized (lockFor(reportId)) {
+            QaPipelineState state = getOrThrow(reportId);
+            state.setResultS3Url(resultS3Url);
+            save(state);
+        }
     }
 
     public void updateStatus(String reportId, String status) {
-        QaPipelineState state = getOrThrow(reportId);
-        state.setStatus(status);
-        save(state);
+        synchronized (lockFor(reportId)) {
+            QaPipelineState state = getOrThrow(reportId);
+            state.setStatus(status);
+            save(state);
+        }
     }
 
     public void updateDetailStage(String reportId, String detailStage, String detailMessage, String detailSource) {
-        QaPipelineState state = get(reportId);
-        if (state == null) {
-            log.debug("Skip detail stage update because pipeline state is missing: reportId={}", reportId);
-            return;
-        }
-        boolean changed = applyDetailStage(state, detailStage, detailMessage, detailSource);
-        save(state);
-        if (changed) {
-            publishDetailStageChanged(state);
+        synchronized (lockFor(reportId)) {
+            QaPipelineState state = get(reportId);
+            if (state == null) {
+                log.debug("Skip detail stage update because pipeline state is missing: reportId={}", reportId);
+                return;
+            }
+            boolean changed = applyDetailStage(state, detailStage, detailMessage, detailSource);
+            save(state);
+            if (changed) {
+                publishDetailStageChanged(state);
+            }
         }
     }
 
     public void saveAndPublishDetailStage(QaPipelineState state, boolean stageChanged) {
-        save(state);
-        if (stageChanged) {
-            publishDetailStageChanged(state);
+        synchronized (lockFor(state.getReportId())) {
+            save(state);
+            if (stageChanged) {
+                publishDetailStageChanged(state);
+            }
         }
     }
 
@@ -135,13 +206,15 @@ public class QaRedisStateService {
     }
 
     public void markFailed(String reportId, String failureReason) {
-        QaPipelineState state = getOrThrow(reportId);
-        state.setStatus("FAILED");
-        state.setFailureReason(failureReason);
-        boolean changed = applyDetailStage(state, QaPipelineDetailStage.FAILED, failureReason, "backend");
-        save(state);
-        if (changed) {
-            publishDetailStageChanged(state);
+        synchronized (lockFor(reportId)) {
+            QaPipelineState state = getOrThrow(reportId);
+            state.setStatus("FAILED");
+            state.setFailureReason(failureReason);
+            boolean changed = applyDetailStage(state, QaPipelineDetailStage.FAILED, failureReason, "backend");
+            save(state);
+            if (changed) {
+                publishDetailStageChanged(state);
+            }
         }
     }
 

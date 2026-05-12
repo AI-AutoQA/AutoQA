@@ -51,12 +51,14 @@ public class QaScenarioResultConsumer extends AbstractSqsResultConsumer<Scenario
     protected void handle(ScenarioResultMessage msg) {
         String reportId = msg.getJobId();
 
-        relayProgress(reportId, msg);
-
         if (isSuccess(msg.getStatus())) {
-            // result_s3_url 에 scenarios.json 위치가 들어옴 (스펙 §7-2)
+            // 성공 시 SCENARIO_GENERATE_DONE 은 orchestrator 가 검증 + GMS 가공 + READY_TO_EXECUTE 전이까지
+            // 끝낸 직후 발행한다 (프론트가 그 신호로 검토 페이지 진입 → /scenarios-preview 응답이 항상 description
+            // 포함된 상태로 들어오게 하기 위함). 여기서 즉시 발행하면 GMS 가공 완료 전 검토 페이지 진입 race 발생.
             orchestrator.onScenarioGenerateDone(reportId, msg.getResultS3Url());
         } else {
+            // 실패는 즉시 알림 (검증 시점 race 무관)
+            publishFailed(reportId, msg);
             String reason = (msg.getError() != null && msg.getError().getMessage() != null)
                     ? msg.getError().getMessage()
                     : "scenario generate failed";
@@ -64,7 +66,7 @@ public class QaScenarioResultConsumer extends AbstractSqsResultConsumer<Scenario
         }
     }
 
-    private void relayProgress(String reportId, ScenarioResultMessage msg) {
+    private void publishFailed(String reportId, ScenarioResultMessage msg) {
         Map<String, Object> data = new HashMap<>();
         if (msg.getResultS3Url() != null) data.put("resultS3Url", msg.getResultS3Url());
         if (msg.getSuiteId() != null)     data.put("suiteId", msg.getSuiteId());
@@ -73,12 +75,10 @@ public class QaScenarioResultConsumer extends AbstractSqsResultConsumer<Scenario
             data.put("errorCode", msg.getError().getCode());
             data.put("errorMessage", msg.getError().getMessage());
         }
-
-        boolean ok = isSuccess(msg.getStatus());
         QaEvent event = QaEvent.builder()
-                .eventType(ok ? "SCENARIO_GENERATE_DONE" : "SCENARIO_GENERATE_FAILED")
+                .eventType("SCENARIO_GENERATE_FAILED")
                 .reportId(reportId)
-                .message(ok ? "시나리오 생성 완료" : "시나리오 생성 실패")
+                .message("시나리오 생성 실패")
                 .data(data)
                 .build();
         redisPublisher.publishReportScenarioGenerate(reportId, event);

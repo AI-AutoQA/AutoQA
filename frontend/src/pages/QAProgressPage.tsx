@@ -3,17 +3,112 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   connectQaSocket,
   REPORT_ID_KEY,
-  type QaWsEvent,
+  type PlaywrightRealtimeEvent,
   type QaExecuteDoneData,
   type QaExecuteFailedData,
+  type QaLogEntry,
+  type QaWsEvent,
 } from '@/api/qaWs'
-import { qaApi } from '@/api/qaApi'
+import {
+  qaApi,
+  type ScenarioItem,
+  type StepView,
+  type StepViewType,
+} from '@/api/qaApi'
 import Button from '@/components/common/Button'
 import Card from '@/components/common/Card'
+
+type ScenarioStatus = 'pending' | 'running' | 'pass' | 'warn' | 'err'
+
+interface ScenarioState {
+  scenarioId: string
+  title: string
+  url: string
+  steps: StepView[]
+  status: ScenarioStatus
+  completedSteps: number
+  currentStepIdx: number | null
+  durationMs: number | null
+  videoUrl: string | null
+}
+
+interface PageGroup {
+  url: string
+  scenarios: ScenarioState[]
+}
+
+interface LogEntry {
+  time: string
+  text: string
+  cls: '' | 'ok' | 'warn' | 'info'
+}
 
 interface ProgressLocationState {
   reportId?: string
   url?: string
+}
+
+const STEP_TYPE_LABELS: Record<string, string> = {
+  goto: 'GOTO',
+  click: 'CLICK',
+  fill: 'FILL',
+  press: 'PRESS',
+  select: 'SELECT',
+  check: 'CHECK',
+  uncheck: 'UNCHECK',
+  waitFor: 'WAIT',
+  scrollToElement: 'SCROLL→',
+  scroll: 'SCROLL',
+  expect: 'EXPECT',
+  capture: 'CAPTURE',
+}
+
+function stepTypeLabel(type: StepViewType): string {
+  return STEP_TYPE_LABELS[type] ?? String(type).toUpperCase()
+}
+
+function stepDescription(step: StepView): string {
+  switch (step.type) {
+    case 'goto':
+      return step.url ? `${step.url} 로 이동` : '페이지 이동'
+    case 'click':
+      return '요소 클릭'
+    case 'fill':
+      return step.value ? `값 입력 "${step.value}"` : '값 입력'
+    case 'press':
+      return step.key ? `키 입력 "${step.key}"` : '키 입력'
+    case 'select':
+      return step.value ? `옵션 선택 "${step.value}"` : '옵션 선택'
+    case 'check':
+      return '체크'
+    case 'uncheck':
+      return '체크 해제'
+    case 'waitFor':
+      return step.kind ? `대기 (${step.kind})` : '대기'
+    case 'scroll':
+    case 'scrollToElement':
+      return '스크롤'
+    case 'expect':
+      return step.matcher
+        ? step.value != null
+          ? `검증 · ${step.matcher} → ${step.value}`
+          : `검증 · ${step.matcher}`
+        : '검증'
+    case 'capture':
+      return step.kind ? `캡처 (${step.kind})` : '캡처'
+    default:
+      return String(step.type)
+  }
+}
+
+function stepMeta(step: StepView): string {
+  const bits: string[] = []
+  if (step.url) bits.push(step.url)
+  if (step.value) bits.push(`value="${step.value}"`)
+  if (step.key) bits.push(`key=${step.key}`)
+  if (step.matcher) bits.push(step.matcher)
+  if (step.kind) bits.push(step.kind)
+  return bits.join(' · ') || '—'
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
@@ -25,9 +120,42 @@ function formatElapsed(seconds: number) {
   )}`
 }
 
-// /qa/execute 채널은 EXECUTE_STARTED / QA_EXECUTE_DONE / QA_EXECUTE_FAILED 3개만
-// 보낸다(API 스펙 §9.1). 스텝 단위 진행 정보는 없으므로 화면은 단순 대기 UI를
-// 유지하고, 완료/실패 이벤트가 오면 그에 맞춰 상태를 전환한다.
+function elapsedShort(ms: number) {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  return `${pad2(Math.floor(s / 60))}:${pad2(s % 60).slice(0, 2)}.00`
+}
+
+function scenarioUrl(s: { steps: StepView[] }): string {
+  const firstGoto = s.steps.find((step) => step.type === 'goto' && !!step.url)
+  return firstGoto?.url ?? '—'
+}
+
+// PlaywrightStatus → ScenarioStatus 매핑
+function mapStatus(status: string | undefined): ScenarioStatus | null {
+  if (!status) return null
+  const s = status.toUpperCase()
+  if (s === 'RUNNING') return 'running'
+  if (s === 'PASSED') return 'pass'
+  if (s === 'PARTIAL') return 'warn'
+  if (s === 'FAILED' || s === 'ERROR' || s === 'BLOCKED' || s === 'SKIPPED') return 'err'
+  return null
+}
+
+// realtime event의 artifacts에서 비디오 URL을 찾아본다 (백엔드 키 미확정 대비)
+function extractVideoUrl(event: PlaywrightRealtimeEvent): string | null {
+  const candidates: unknown[] = [
+    event.artifacts?.videoUrl,
+    event.artifacts?.video,
+    event.artifacts?.scenarioVideoUrl,
+    event.artifacts?.presignedVideoUrl,
+    (event.scenario as unknown as { videoUrl?: unknown } | undefined)?.videoUrl,
+  ]
+  for (const v of candidates) {
+    if (typeof v === 'string' && v.length > 0) return v
+  }
+  return null
+}
+
 export default function QAProgressPage() {
   const { jobId } = useParams()
   const navigate = useNavigate()
@@ -35,17 +163,22 @@ export default function QAProgressPage() {
   const locState = (location.state ?? {}) as ProgressLocationState
   const reportId = jobId ?? locState.reportId ?? null
 
-  type Phase = 'running' | 'done' | 'failed'
-  const [phase, setPhase] = useState<Phase>('running')
-  const [summary, setSummary] = useState<QaExecuteDoneData | null>(null)
-  const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const [targetUrl, setTargetUrl] = useState<string | null>(locState.url ?? null)
-  const [startedAtMs, setStartedAtMs] = useState<number>(() => Date.now())
-  const [now, setNow] = useState<number>(() => Date.now())
+  const [scenarios, setScenarios] = useState<ScenarioState[]>([])
+  const [logs, setLogs] = useState<LogEntry[]>([])
+  const [executeError, setExecuteError] = useState<string | null>(null)
+  const [executeSummary, setExecuteSummary] = useState<QaExecuteDoneData | null>(null)
+  const [completed, setCompleted] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
+  const [expandedUrls, setExpandedUrls] = useState<Set<string>>(() => new Set())
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string | null>(null)
+  const [currentScenarioId, setCurrentScenarioId] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
-  const completedNotifiedRef = useRef(false)
+  const startedAtRef = useRef<number>(Date.now())
+  const userSelectedRef = useRef(false)
+  const notifiedRef = useRef(false)
 
-  // ============ Restore from Redis snapshot (refresh / 재진입 대응) ============
+  // ============ 새로고침 대응 — Redis 스냅샷으로 현재 단계 복구 (스펙 §14) ============
   useEffect(() => {
     if (!reportId) return
     let cancelled = false
@@ -53,62 +186,214 @@ export default function QAProgressPage() {
       .getPipelineState(reportId)
       .then((data) => {
         if (cancelled) return
-        if (typeof data.page_url === 'string' && data.page_url) {
-          setTargetUrl((prev) => prev ?? data.page_url)
-        }
         const createdMs = Date.parse(data.created_at)
-        if (Number.isFinite(createdMs)) {
-          setStartedAtMs(createdMs)
-        }
+        if (Number.isFinite(createdMs)) startedAtRef.current = createdMs
         if (data.status === 'COMPLETED') {
-          // 새로고침으로 이미 완료된 작업에 들어왔다면 곧장 결과로 이동.
+          // 이미 끝난 작업에 다시 들어왔으면 곧장 결과 페이지로.
           navigate(`/qa/result/${reportId}`, { replace: true })
         } else if (data.status === 'FAILED' || data.status === 'CANCELLED') {
-          setPhase('failed')
-          setErrorMessage(data.failure_reason ?? 'QA 실행이 중단되었습니다.')
+          setExecuteError(data.failure_reason ?? 'QA 실행이 중단되었습니다.')
+          setCompleted(true)
         }
       })
       .catch(() => {
-        // 스냅샷이 없으면 WS 이벤트만으로 진행.
+        // 스냅샷 없으면 WS 이벤트만으로 진행
       })
     return () => {
       cancelled = true
     }
   }, [reportId, navigate])
 
-  // ============ Elapsed clock ============
+  // ============ Initial scenario list ============
   useEffect(() => {
-    if (phase !== 'running') return
-    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    if (!reportId) {
+      navigate('/main', { replace: true })
+      return
+    }
+    let cancelled = false
+    qaApi
+      .getScenariosPreview(reportId)
+      .then((data) => {
+        if (cancelled) return
+        const initial: ScenarioState[] = data.scenarios.map((s: ScenarioItem) => ({
+          scenarioId: s.scenarioId,
+          title: s.title,
+          url: scenarioUrl(s),
+          steps: s.steps,
+          status: 'pending',
+          completedSteps: 0,
+          currentStepIdx: null,
+          durationMs: null,
+          videoUrl: null,
+        }))
+        setScenarios(initial)
+        // 첫 페이지 URL은 펼친 상태로 시작
+        const firstUrl = initial[0]?.url
+        if (firstUrl) setExpandedUrls(new Set([firstUrl]))
+        if (initial[0]) setSelectedScenarioId(initial[0].scenarioId)
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setLoadError(
+          e instanceof Error ? e.message : '시나리오 목록을 불러오지 못했습니다.',
+        )
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [reportId, navigate])
+
+  // ============ Elapsed timer ============
+  useEffect(() => {
+    if (completed) return
+    const id = window.setInterval(
+      () => setElapsed(Math.floor((Date.now() - startedAtRef.current) / 1000)),
+      1000,
+    )
     return () => window.clearInterval(id)
-  }, [phase])
+  }, [completed])
 
   // ============ WebSocket subscription ============
   useEffect(() => {
     if (!reportId) return
 
+    const pushLog = (text: string, cls: LogEntry['cls'] = '') => {
+      setLogs((prev) => [
+        ...prev,
+        { time: `${pad2(Math.floor(elapsed / 60))}:${pad2(elapsed % 60)}`, text, cls },
+      ])
+    }
+
     const handleExecute = (event: QaWsEvent) => {
       switch (event.eventType) {
         case 'EXECUTE_STARTED':
-          // 이미 실행 중 UI 표시 중 — 별도 처리 없음 (스펙 §9.1)
+          pushLog('▸ QA 실행 시작', 'info')
           break
         case 'QA_EXECUTE_DONE': {
           const data = event.data as QaExecuteDoneData | undefined
-          if (data) setSummary(data)
-          setPhase('done')
+          if (data) setExecuteSummary(data)
+          setCompleted(true)
+          pushLog('✓ 실행 완료', 'ok')
+          // pending 또는 running 상태로 남은 시나리오는 종료 처리
+          setScenarios((prev) =>
+            prev.map((s) => (s.status === 'running' ? { ...s, status: 'pass' } : s)),
+          )
           break
         }
         case 'QA_EXECUTE_FAILED': {
           const data = event.data as QaExecuteFailedData | undefined
-          setErrorMessage(data?.errorMessage ?? event.message ?? 'QA 실행 실패')
-          setPhase('failed')
+          const msg = data?.errorMessage ?? event.message ?? 'QA 실행 실패'
+          setExecuteError(msg)
+          setCompleted(true)
+          pushLog(`✗ 실행 실패 · ${msg}`, 'warn')
           break
         }
       }
     }
 
+    const handlePlaywrightEvent = (event: PlaywrightRealtimeEvent) => {
+      if (event.stage !== 'execute') return
+
+      const sc = event.scenario
+      const step = event.step
+
+      // 시나리오 상태 갱신
+      if (sc?.scenarioId) {
+        const sid = String(sc.scenarioId)
+        const nextStatus = mapStatus(sc.status ?? event.status)
+        const videoUrl = extractVideoUrl(event)
+        setScenarios((prev) => {
+          const next = prev.map((s) => {
+            if (s.scenarioId !== sid) return s
+            return {
+              ...s,
+              status: nextStatus ?? s.status,
+              durationMs: typeof sc.durationMs === 'number' ? sc.durationMs : s.durationMs,
+              videoUrl: videoUrl ?? s.videoUrl,
+              // 시나리오가 종료되면 모든 step 완료로 표시
+              completedSteps:
+                nextStatus && nextStatus !== 'running' && nextStatus !== 'pending'
+                  ? s.steps.length
+                  : s.completedSteps,
+              currentStepIdx:
+                nextStatus && nextStatus !== 'running' ? null : s.currentStepIdx,
+            }
+          })
+          return next
+        })
+
+        if (nextStatus === 'running') {
+          setCurrentScenarioId(sid)
+          if (!userSelectedRef.current) setSelectedScenarioId(sid)
+          // 시나리오 그룹 펼치기
+          setScenarios((prev) => {
+            const target = prev.find((s) => s.scenarioId === sid)
+            if (target) setExpandedUrls((urls) => new Set([...urls, target.url]))
+            return prev
+          })
+        }
+      }
+
+      // 스텝 상태 갱신
+      if (step && sc?.scenarioId != null) {
+        const sid = String(sc.scenarioId)
+        const stepStatus = (step.status ?? '').toUpperCase()
+        const idx = step.stepIndex
+        setScenarios((prev) =>
+          prev.map((s) => {
+            if (s.scenarioId !== sid) return s
+            if (stepStatus === 'RUNNING') {
+              return { ...s, currentStepIdx: idx }
+            }
+            if (
+              stepStatus === 'PASSED' ||
+              stepStatus === 'FAILED' ||
+              stepStatus === 'SKIPPED' ||
+              stepStatus === 'PARTIAL'
+            ) {
+              return {
+                ...s,
+                completedSteps: Math.max(s.completedSteps, idx + 1),
+              }
+            }
+            return s
+          }),
+        )
+      }
+
+      // 로그 한 줄 추가 (메시지 우선)
+      const message = event.message ?? event.log
+      if (message) {
+        const cls: LogEntry['cls'] =
+          event.status === 'FAILED' ||
+          event.status === 'ERROR' ||
+          event.status === 'BLOCKED'
+            ? 'warn'
+            : event.status === 'PASSED'
+              ? 'ok'
+              : ''
+        pushLog(message, cls)
+      }
+    }
+
+    const handleLog = (entry: QaLogEntry) => {
+      const text = entry.message?.trim() ? entry.message : entry.raw
+      if (!text) return
+      setLogs((prev) => [
+        ...prev,
+        {
+          time: `${pad2(Math.floor(elapsed / 60))}:${pad2(elapsed % 60)}`,
+          text: `[${entry.source}] ${text}`,
+          cls: '',
+        },
+      ])
+    }
+
     const client = connectQaSocket(reportId, {
       onExecute: handleExecute,
+      onPlaywrightEvent: handlePlaywrightEvent,
+      onLog: handleLog,
+      onSubscribe: () => setExecuteError(null),
       onError: (e) => {
         // eslint-disable-next-line no-console
         console.warn('[QA-WS] error', e)
@@ -118,13 +403,14 @@ export default function QAProgressPage() {
     return () => {
       client.deactivate()
     }
+    // elapsed 의존성을 의도적으로 제외 — pushLog는 ref 기반 시간이 아니므로
+    // 매 초마다 재구독이 일어나면 곤란.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reportId])
 
-  // 실행이 끝나면(성공/실패 무관) 활성 reportId 마커를 정리한다.
-  // 이후에 /analysis · /qa/scenario · /qa/progress 로 직접 URL 진입하면 가드가
-  // /main 으로 보내준다. 결과 페이지(/qa/result/:id)는 마커 없이도 동작한다.
+  // ============ 완료/실패 시 활성 reportId 마커 정리 ============
   useEffect(() => {
-    if (phase === 'running') return
+    if (!completed) return
     if (typeof window === 'undefined') return
     sessionStorage.removeItem(REPORT_ID_KEY)
     if (reportId) {
@@ -132,22 +418,21 @@ export default function QAProgressPage() {
       sessionStorage.removeItem(`autoqa.progress.${reportId}`)
       sessionStorage.removeItem(`autoqa.graph.${reportId}`)
     }
-  }, [phase, reportId])
+  }, [completed, reportId])
 
-  // ============ Desktop notification on done/failed ============
+  // ============ Desktop notification ============
   useEffect(() => {
-    if (phase === 'running') return
-    if (completedNotifiedRef.current) return
+    if (!completed) return
+    if (notifiedRef.current) return
     if (typeof window === 'undefined' || !('Notification' in window)) return
     if (Notification.permission !== 'granted') return
-    completedNotifiedRef.current = true
-    const title = phase === 'failed' ? 'QA 실행 실패' : 'QA 실행 완료'
-    const body =
-      phase === 'failed'
-        ? errorMessage ?? '실행 중 오류가 발생했습니다.'
-        : summary
-          ? `성공 ${summary.passed} · 경고 ${summary.partial} · 실패 ${summary.failed} (총 ${summary.totalScenarios})`
-          : '결과 페이지에서 확인하세요.'
+    notifiedRef.current = true
+    const title = executeError ? 'QA 실행 실패' : 'QA 실행 완료'
+    const body = executeError
+      ? executeError
+      : executeSummary
+        ? `성공 ${executeSummary.passed} · 경고 ${executeSummary.partial} · 실패 ${executeSummary.failed} (총 ${executeSummary.totalScenarios})`
+        : '결과 페이지에서 확인하세요.'
     try {
       const notification = new Notification(title, {
         body,
@@ -157,159 +442,403 @@ export default function QAProgressPage() {
       notification.onclick = () => {
         window.focus()
         notification.close()
-        if (phase === 'done') navigate(`/qa/result/${reportId ?? ''}`)
+        if (!executeError) navigate(`/qa/result/${reportId ?? jobId ?? ''}`)
       }
     } catch {
       // ignore
     }
-  }, [phase, summary, errorMessage, reportId, navigate])
+  }, [completed, executeError, executeSummary, reportId, jobId, navigate])
 
-  const elapsedSec = useMemo(
-    () => Math.max(0, Math.floor((now - startedAtMs) / 1000)),
-    [now, startedAtMs],
+  // ============ Derived data ============
+  const grouped = useMemo<PageGroup[]>(() => {
+    const map = new Map<string, ScenarioState[]>()
+    scenarios.forEach((s) => {
+      const list = map.get(s.url) ?? []
+      list.push(s)
+      map.set(s.url, list)
+    })
+    return Array.from(map, ([url, list]) => ({ url, scenarios: list }))
+  }, [scenarios])
+
+  const stats = useMemo(() => {
+    let pass = 0
+    let warn = 0
+    let err = 0
+    let executed = 0
+    scenarios.forEach((s) => {
+      if (s.status === 'pass') {
+        pass++
+        executed++
+      } else if (s.status === 'warn') {
+        warn++
+        executed++
+      } else if (s.status === 'err') {
+        err++
+        executed++
+      }
+    })
+    return { pass, warn, err, executed, total: scenarios.length }
+  }, [scenarios])
+
+  const currentScenario = useMemo(
+    () =>
+      scenarios.find((s) => s.scenarioId === currentScenarioId) ??
+      scenarios.find((s) => s.status === 'running') ??
+      null,
+    [scenarios, currentScenarioId],
+  )
+  const selectedScenario = useMemo(
+    () => scenarios.find((s) => s.scenarioId === selectedScenarioId) ?? null,
+    [scenarios, selectedScenarioId],
   )
 
-  const statusLabel =
-    phase === 'running' ? 'QA 실행 중' : phase === 'done' ? '실행 완료' : '실행 실패'
-  const statusTone =
-    phase === 'running' ? 'text-white' : phase === 'done' ? 'text-emerald-300' : 'text-rose-300'
+  const currentStep = useMemo<StepView | null>(() => {
+    if (!currentScenario) return null
+    if (currentScenario.currentStepIdx == null) return currentScenario.steps[0] ?? null
+    return currentScenario.steps[currentScenario.currentStepIdx] ?? null
+  }, [currentScenario])
+
+  const overallIdx = useMemo(() => {
+    // 전체 스텝 중 현재까지 처리된 스텝 수
+    let done = 0
+    let total = 0
+    scenarios.forEach((s) => {
+      total += s.steps.length
+      done += s.completedSteps
+    })
+    return { done, total }
+  }, [scenarios])
+
+  const progressPct = overallIdx.total
+    ? Math.min(100, Math.round((overallIdx.done / overallIdx.total) * 100))
+    : 0
+
+  const feedListRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = feedListRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [logs])
+
+  const onSelectScenario = (sid: string) => {
+    userSelectedRef.current = true
+    setSelectedScenarioId(sid)
+  }
+
+  // ============ Render ============
+  const currentLabel = completed
+    ? `완료 · ${overallIdx.total} / ${overallIdx.total}`
+    : currentStep
+      ? `현재 단계 · ${pad2((currentScenario?.currentStepIdx ?? 0) + 1)} / ${pad2(currentScenario?.steps.length ?? 0)}`
+      : `대기 중 · 0 / ${overallIdx.total}`
+  const currentName = completed
+    ? '시나리오 실행 완료'
+    : currentStep
+      ? stepDescription(currentStep)
+      : '실행을 준비하고 있어요'
+
+  const cpStep = selectedScenario
+    ? selectedScenario.currentStepIdx != null
+      ? selectedScenario.steps[selectedScenario.currentStepIdx]
+      : selectedScenario.steps[0]
+    : null
+  const cpAction = cpStep ? stepTypeLabel(cpStep.type) : 'PENDING'
+  const cpDesc = cpStep
+    ? stepDescription(cpStep)
+    : selectedScenario
+      ? `${selectedScenario.title} · 아직 진행되지 않았어요`
+      : '시나리오를 선택하세요'
+  const cpMeta = cpStep ? stepMeta(cpStep) : selectedScenario?.url ?? '—'
+
+  const showVideo =
+    selectedScenario != null &&
+    selectedScenario.status !== 'pending' &&
+    selectedScenario.status !== 'running' &&
+    selectedScenario.videoUrl != null
 
   return (
-    <div className="page-container max-w-[1280px] !pt-4 !pb-8">
-      <div className="flex flex-col gap-6">
-        {/* Top status card */}
-        <Card padding="lg">
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <div className={['text-sm font-medium tracking-wide', statusTone].join(' ')}>
-                {statusLabel}
-              </div>
-              <div
-                className="mt-1 truncate font-display text-2xl font-bold text-white"
-                title={targetUrl ?? undefined}
-              >
-                {targetUrl ?? '—'}
-              </div>
+    <div className="page-container max-w-[1920px] !pt-4 !pb-8">
+      <div className="qalive-wrap">
+        {/* Top status bar */}
+        <Card padding="none" className="qalive-status">
+          <div className="qalive-status-label">{currentLabel}</div>
+          <div className="qalive-status-name">{currentName}</div>
+          <div className="qalive-status-progress">
+            <div className="qalive-status-bar">
+              <i style={{ width: `${progressPct}%` }} />
             </div>
-            <div className="shrink-0 text-right">
-              <div className="text-[11px] uppercase tracking-[0.18em] text-white/50">
-                Elapsed
-              </div>
-              <div className="font-mono text-2xl font-bold text-white">
-                {formatElapsed(elapsedSec)}
-              </div>
+            <div className="qalive-status-time">
+              <b>{formatElapsed(elapsed)}</b> ELAPSED
             </div>
           </div>
         </Card>
 
-        {/* Main body */}
-        {phase === 'running' && (
-          <Card padding="lg" className="flex flex-col items-center gap-5 py-16 text-center">
-            <Spinner />
-            <div>
-              <div className="font-display text-xl font-bold text-white">
-                QA 자동화가 실행 중입니다
-              </div>
-              <div className="mt-2 text-sm text-white/60">
-                시나리오가 모두 실행되는 동안 잠시 기다려주세요.
-                <br />
-                Playwright 실행은 최대 20분까지 걸릴 수 있습니다.
+        <div className="qalive-grid">
+          {/* LEFT: Stats + page list */}
+          <Card padding="none" className="qalive-pages">
+            <div className="section-head">
+              <div className="section-title">진행 페이지</div>
+              <div className="section-meta">
+                {stats.executed} / {stats.total}
               </div>
             </div>
-            <IndeterminateBar />
-          </Card>
-        )}
 
-        {phase === 'done' && (
-          <Card padding="lg" className="flex flex-col items-center gap-5 py-12 text-center">
-            <div className="text-4xl">✓</div>
-            <div>
-              <div className="font-display text-xl font-bold text-white">QA 실행이 완료되었습니다</div>
-              {summary && (
-                <div className="mt-3 grid grid-cols-4 gap-3 text-center">
-                  <SummaryStat label="전체" value={summary.totalScenarios} />
-                  <SummaryStat label="성공" value={summary.passed} tone="ok" />
-                  <SummaryStat label="경고" value={summary.partial} tone="warn" />
-                  <SummaryStat label="실패" value={summary.failed} tone="err" />
+            <div className="qalive-stats-inline">
+              <div className="qa-stat-mini">
+                <div className="k">실행됨</div>
+                <div className="v">{stats.executed}</div>
+              </div>
+              <div className="qa-stat-mini">
+                <div className="k">성공</div>
+                <div className="v ok">{stats.pass}</div>
+              </div>
+              <div className="qa-stat-mini">
+                <div className="k">경고</div>
+                <div className="v warn">{stats.warn}</div>
+              </div>
+              <div className="qa-stat-mini">
+                <div className="k">오류</div>
+                <div className="v err">{stats.err}</div>
+              </div>
+            </div>
+
+            <div className="qalive-page-list">
+              {loadError && (
+                <div className="line warn" style={{ padding: '12px 14px' }}>
+                  ⚠ {loadError}
                 </div>
               )}
+              {grouped.map((group) => {
+                const isExpanded = expandedUrls.has(group.url)
+                const groupDone = group.scenarios.filter(
+                  (s) => s.status === 'pass' || s.status === 'warn' || s.status === 'err',
+                ).length
+                const onToggle = () => {
+                  setExpandedUrls((prev) => {
+                    const next = new Set(prev)
+                    if (next.has(group.url)) next.delete(group.url)
+                    else next.add(group.url)
+                    return next
+                  })
+                }
+                // 그룹 상태 (모든 시나리오 합쳐서)
+                const hasErr = group.scenarios.some((s) => s.status === 'err')
+                const hasWarn = group.scenarios.some((s) => s.status === 'warn')
+                const hasRunning = group.scenarios.some((s) => s.status === 'running')
+                const allDone = group.scenarios.every(
+                  (s) => s.status !== 'pending' && s.status !== 'running',
+                )
+                const groupStatus: ScenarioStatus = hasRunning
+                  ? 'running'
+                  : hasErr
+                    ? 'err'
+                    : hasWarn
+                      ? 'warn'
+                      : allDone
+                        ? 'pass'
+                        : 'pending'
+                return (
+                  <div
+                    key={group.url}
+                    className={['qa-page-group', isExpanded ? 'expanded' : '']
+                      .filter(Boolean)
+                      .join(' ')}
+                  >
+                    <button
+                      type="button"
+                      className="qa-page-item"
+                      onClick={onToggle}
+                      aria-expanded={isExpanded}
+                    >
+                      <span className={`qa-page-status ${groupStatus}`} />
+                      <div className="qa-page-info">
+                        <div className="qa-page-name" title={group.url}>
+                          {group.url}
+                        </div>
+                        <div className="qa-page-url">
+                          {group.scenarios.length} SCENARIOS
+                        </div>
+                      </div>
+                      <div className="qa-page-num">
+                        {groupDone}/{group.scenarios.length}
+                      </div>
+                      <span className="qa-page-chev" aria-hidden>
+                        ⌄
+                      </span>
+                    </button>
+                    <div className="qa-step-list-wrap">
+                      <div className="qa-step-list">
+                        {group.scenarios.map((s, si) => {
+                          const isActive = selectedScenarioId === s.scenarioId
+                          return (
+                            <button
+                              key={s.scenarioId}
+                              type="button"
+                              className="qa-step-row"
+                              onClick={() => onSelectScenario(s.scenarioId)}
+                              style={{
+                                background: isActive
+                                  ? 'rgba(140,205,255,0.08)'
+                                  : undefined,
+                                border: 'none',
+                                width: '100%',
+                                textAlign: 'left',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <span className={`qa-step-status ${s.status}`} />
+                              <div className="qa-step-num">{pad2(si + 1)}</div>
+                              <div className="qa-step-info">
+                                <div className="qa-step-action">
+                                  {stepTypeLabel(s.steps[0]?.type ?? 'goto')}
+                                  {s.durationMs != null && (
+                                    <span style={{ marginLeft: 6, opacity: 0.55 }}>
+                                      · {elapsedShort(s.durationMs)}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="qa-step-desc">{s.title}</div>
+                              </div>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() => navigate(`/qa/result/${reportId ?? jobId ?? ''}`)}
-            >
-              결과 보기 →
-            </Button>
           </Card>
-        )}
 
-        {phase === 'failed' && (
-          <Card padding="lg" className="flex flex-col items-center gap-5 py-12 text-center">
-            <div className="text-4xl text-rose-300">✗</div>
-            <div>
-              <div className="font-display text-xl font-bold text-white">QA 실행에 실패했습니다</div>
-              <div
-                className="mt-3 max-w-xl break-words rounded-lg bg-rose-500/10 px-4 py-3 text-sm text-rose-200 shadow-[inset_0_0_0_1px_rgba(244,63,94,0.25)]"
-              >
-                {errorMessage ?? '알 수 없는 오류가 발생했습니다.'}
+          {/* CENTER: Current work / video panel */}
+          <Card padding="none" className="qalive-current-panel">
+            <div className="section-head">
+              <div className="section-title">
+                {showVideo ? '시나리오 영상' : '페이지 분석'}
+              </div>
+              <div className="section-meta">
+                {showVideo
+                  ? selectedScenario?.status === 'pass'
+                    ? '✓ 완료'
+                    : selectedScenario?.status === 'warn'
+                      ? '⚠ 경고'
+                      : '✗ 실패'
+                  : '실시간'}
               </div>
             </div>
-            <Button type="button" variant="ghost" onClick={() => navigate('/main')}>
-              메인으로
-            </Button>
+            <div className="qalive-cp-action">{cpAction}</div>
+            <div className="qalive-cp-desc">{cpDesc}</div>
+            <div className="qalive-cp-meta">{cpMeta}</div>
+
+            <div className="qalive-cp-frame">
+              <div className="qalive-cp-overlay-tl">뷰포트 1920×1080</div>
+              <div className="qalive-cp-overlay-br">
+                {selectedScenario
+                  ? `${selectedScenario.steps.length} steps`
+                  : '—'}
+              </div>
+              {showVideo && selectedScenario?.videoUrl ? (
+                <div className="qalive-cp-frame-inner">
+                  <video
+                    src={selectedScenario.videoUrl}
+                    controls
+                    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                  >
+                    영상을 재생할 수 없습니다.
+                  </video>
+                </div>
+              ) : (
+                <>
+                  {cpStep && (
+                    <div
+                      className="qalive-cp-pulse"
+                      style={{ left: '55%', top: '42%' }}
+                    />
+                  )}
+                  <div className="qalive-cp-frame-inner">
+                    <div className="qalive-cp-skeleton">
+                      <div className="qa-sk qa-sk-bar" style={{ width: '18%' }} />
+                      <div className="qa-sk qa-sk-bar qa-sk-input" />
+                      <div className="qa-sk-row">
+                        <div className="qa-sk qa-sk-block" style={{ height: 56 }} />
+                        <div className="qa-sk qa-sk-block" style={{ height: 56 }} />
+                        <div className="qa-sk qa-sk-block" style={{ height: 56 }} />
+                        <div className="qa-sk qa-sk-block" style={{ height: 56 }} />
+                      </div>
+                      <div className="qa-sk qa-sk-bar" style={{ width: '42%' }} />
+                      <div
+                        className="qa-sk qa-sk-bar"
+                        style={{ width: '78%', opacity: 0.4 }}
+                      />
+                      <div
+                        className="qa-sk qa-sk-bar"
+                        style={{ width: '55%', opacity: 0.4 }}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
           </Card>
-        )}
+
+          {/* RIGHT: Live log feed */}
+          <div className="qalive-right">
+            <Card padding="none" className="qalive-feed">
+              <div className="section-head">
+                <div className="section-title">실행 로그</div>
+                <div className="live-pill">
+                  <span className="live-dot" />
+                  <span>{completed ? 'DONE' : 'LIVE'}</span>
+                </div>
+              </div>
+              <div className="qalive-feed-list" ref={feedListRef}>
+                {logs.length === 0 ? (
+                  <div className="line empty">
+                    아직 이벤트가 없어요. 실행이 시작되면 여기에 표시됩니다.
+                  </div>
+                ) : (
+                  logs.map((l, i) => (
+                    <div
+                      key={`${l.time}-${i}`}
+                      className={['line', l.cls, i === logs.length - 1 ? 'new' : '']
+                        .filter(Boolean)
+                        .join(' ')}
+                    >
+                      [{l.time}] {l.text}
+                    </div>
+                  ))
+                )}
+              </div>
+              {executeError && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: 'rgba(255, 134, 153, 0.08)',
+                    boxShadow: 'inset 0 0 0 1px rgba(255, 134, 153, 0.25)',
+                    fontSize: 12,
+                    color: 'var(--err)',
+                    fontFamily: 'var(--font-mono)',
+                  }}
+                >
+                  ⚠ {executeError}
+                </div>
+              )}
+              <Button
+                type="button"
+                fullWidth
+                disabled={!completed || !!executeError}
+                className="qalive-done"
+                onClick={() => navigate(`/qa/result/${reportId ?? jobId ?? ''}`)}
+              >
+                {executeSummary
+                  ? `완료 → (${executeSummary.passed}/${executeSummary.totalScenarios})`
+                  : '완료 →'}
+              </Button>
+            </Card>
+          </div>
+        </div>
       </div>
-    </div>
-  )
-}
-
-function Spinner() {
-  return (
-    <div className="relative h-12 w-12">
-      <div className="absolute inset-0 rounded-full border-2 border-white/15" />
-      <div className="absolute inset-0 animate-spin rounded-full border-2 border-transparent border-t-white" />
-    </div>
-  )
-}
-
-function IndeterminateBar() {
-  return (
-    <div className="relative h-1.5 w-72 max-w-full overflow-hidden rounded-full bg-white/10">
-      <div
-        className="absolute inset-y-0 left-0 w-1/3 animate-pulse rounded-full bg-gradient-to-r from-transparent via-white/80 to-transparent"
-        style={{ animation: 'qa-bar-slide 1.6s ease-in-out infinite' }}
-      />
-      <style>{`
-        @keyframes qa-bar-slide {
-          0% { transform: translateX(-100%); }
-          100% { transform: translateX(300%); }
-        }
-      `}</style>
-    </div>
-  )
-}
-
-interface SummaryStatProps {
-  label: string
-  value: number
-  tone?: 'default' | 'ok' | 'warn' | 'err'
-}
-
-function SummaryStat({ label, value, tone = 'default' }: SummaryStatProps) {
-  const toneClass =
-    tone === 'ok'
-      ? 'text-emerald-300'
-      : tone === 'warn'
-        ? 'text-amber-300'
-        : tone === 'err'
-          ? 'text-rose-300'
-          : 'text-white'
-  return (
-    <div className="rounded-lg bg-white/5 px-3 py-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]">
-      <div className="text-[11px] uppercase tracking-[0.16em] text-white/50">{label}</div>
-      <div className={['mt-1 font-mono text-2xl font-bold', toneClass].join(' ')}>{value}</div>
     </div>
   )
 }

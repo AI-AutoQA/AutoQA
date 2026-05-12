@@ -7,7 +7,7 @@ export function loadScenarios(suite, scenarioIds) {
   const all = suite?.scenarios ?? [];
   if (!scenarioIds?.length) return all;           // ← 이 줄이 없으면 항상 빈 배열 반환
   const idSet = new Set(scenarioIds);
-  return all.filter(s => idSet.has(s.scenarioId));
+  return all.filter(s => idSet.has(s.scenarioId) || idSet.has(s.dataDriven?.sourceScenarioId));
 }
 
 export async function loadAnalysisReport(suite) {

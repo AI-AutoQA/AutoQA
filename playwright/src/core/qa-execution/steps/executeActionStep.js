@@ -12,19 +12,17 @@ export async function executeActionStep(page, step, state, elementMap, policy, l
     return fail(ERROR_CODES.UNSUPPORTED_STEP, `지원하지 않는 capability action: "${capability ?? ''}"`);
   }
 
-  switch (capability) {
-    case 'common.openExternalLink':
-      return openExternalLink(page, step, state, elementMap, policy, locator, ctx);
-    case 'common.submitSearch':
-      return submitSearch(page, step, state, locator);
-    case 'helpDocument.open':
-      return openHelpDocument(page, step, state, elementMap, policy, locator, ctx);
-    case 'institution.selectRelatedSite':
-      return selectRelatedSite(page, step, state, elementMap, policy, locator);
-    default:
-      return fail(ERROR_CODES.UNSUPPORTED_STEP, `지원하지 않는 capability action: "${capability}"`);
-  }
+  const handler = CAPABILITY_HANDLERS[capability];
+  if (!handler) return fail(ERROR_CODES.UNSUPPORTED_STEP, `지원하지 않는 capability action: "${capability}"`);
+  return handler(page, step, state, elementMap, policy, locator, ctx);
 }
+
+const CAPABILITY_HANDLERS = {
+  'common.openExternalLink': openExternalLink,
+  'common.submitSearch': submitSearch,
+  'helpDocument.open': openHelpDocument,
+  'institution.selectRelatedSite': selectRelatedSite,
+};
 
 async function openExternalLink(page, step, state, elementMap, policy, locator, ctx) {
   const actionRef = step.actionRef ?? {};

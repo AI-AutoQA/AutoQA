@@ -253,6 +253,11 @@ public class QaSuiteValidationService {
                             result.addError(ctx + " type=\"action\" requires actionRef");
                         }
                         break;
+                    case "flowRef":
+                        if (isBlankString(step.path("flowRef"))) {
+                            result.addError(ctx + " type=\"flow\" requires flowRef");
+                        }
+                        break;
                     default:
                         // unknown required field — ignore (defensive)
                 }

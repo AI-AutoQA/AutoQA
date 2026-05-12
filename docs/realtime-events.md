@@ -418,6 +418,7 @@ Frontend 처리:
 - 실패 이유는 `step.failure.reason` 또는 최종 이벤트의 `failedSteps[].failureReason`을 표시한다.
 - 실패 스크린샷 링크는 `EXECUTION_ARTIFACTS_READY.artifacts.failureScreenshots`를 사용한다.
 - selector, console/network 상세는 `EXECUTION_ARTIFACTS_READY.artifacts.resultS3Url`의 전체 리포트에서 조회한다.
+- data-driven 원본 scenario/row 매핑, flow 전처리 통계, flake analytics, adaptive locator 상세도 전체 `suite-report.json`에서 조회한다.
 - 타임라인에는 모든 이벤트의 `message`를 그대로 표시한다.
 
 ## 이벤트 종류 요약

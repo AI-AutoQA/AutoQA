@@ -154,6 +154,17 @@
       "autoCapturesPreClickState": false,
       "screenshotAttachedByDefault": false,
       "allowedSignals": ["urlChanged", "urlChangedOptional", "popupOpened", "popupUrlContains", "networkRequest", "domChanged", "domChangedOptional"]
+    },
+    "flow": {
+      "description": "Reference a reusable flow declared in suite.flows. The execution preprocessor expands this into concrete steps before validation and execution.",
+      "requiredFields": ["flowRef"],
+      "optionalFields": ["stepId", "data", "params"],
+      "targetRequired": false,
+      "playwrightExecution": "expanded_before_execution",
+      "navigates": "depends_on_expanded_steps",
+      "autoCapturesPreClickState": false,
+      "screenshotAttachedByDefault": false,
+      "allowedSignals": []
     }
   }
 }

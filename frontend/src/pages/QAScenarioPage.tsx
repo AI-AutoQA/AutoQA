@@ -7,11 +7,7 @@ import {
   type ScenarioListResponse,
   type StepView,
 } from '@/api/qaApi'
-import {
-  REPORT_ID_KEY,
-  connectQaSocket,
-  type ScenarioDescriptionEvent,
-} from '@/api/qaWs'
+import { REPORT_ID_KEY } from '@/api/qaWs'
 
 interface ScenarioLocationState {
   reportId?: string
@@ -90,8 +86,6 @@ export default function QAScenarioPage() {
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
   const [aborting, setAborting] = useState(false)
   const [abortError, setAbortError] = useState<string | null>(null)
-  // GMS 자연어 가공 실패 알림 (READY 가 오면 자동 해제)
-  const [descriptionWarning, setDescriptionWarning] = useState<string | null>(null)
 
   const refetchScenarios = async (
     rid: string,
@@ -140,57 +134,9 @@ export default function QAScenarioPage() {
     }
   }, [reportId])
 
-  // ============ GMS 자연어 가공 — WS 구독 + 폴링 fallback ============
-  // 응답의 descriptionsReady === false 일 때만 활성화. true 가 되면 cleanup.
-  const descriptionsReady = response?.descriptionsReady === true
-  useEffect(() => {
-    if (!reportId) return
-    if (loading) return
-    if (descriptionsReady) return
-
-    let cancelled = false
-
-    const refetch = async () => {
-      try {
-        const data = await qaApi.getScenariosPreview(reportId)
-        if (cancelled) return
-        setResponse(data)
-      } catch {
-        // 무시 — 다음 폴링/이벤트에서 재시도
-      }
-    }
-
-    // WS: scenarios-description 토픽 구독
-    const client = connectQaSocket(reportId, {
-      onScenarioDescription: (event: ScenarioDescriptionEvent) => {
-        if (event.eventType === 'SCENARIO_DESCRIPTION_READY') {
-          setDescriptionWarning(null)
-          void refetch()
-        } else if (event.eventType === 'SCENARIO_DESCRIPTION_FAILED') {
-          setDescriptionWarning(
-            event.reason
-              ? `AI 요약 생성 실패 — 원본 시나리오만 표시됩니다. (${event.reason})`
-              : 'AI 요약 생성 실패 — 원본 시나리오만 표시됩니다.',
-          )
-        }
-      },
-    })
-
-    // 폴링 fallback (WS 끊김 안전망): 10초 간격, 최대 3분
-    const pollId = window.setInterval(() => {
-      void refetch()
-    }, 10_000)
-    const stopId = window.setTimeout(() => {
-      window.clearInterval(pollId)
-    }, 180_000)
-
-    return () => {
-      cancelled = true
-      client.deactivate()
-      window.clearInterval(pollId)
-      window.clearTimeout(stopId)
-    }
-  }, [reportId, loading, descriptionsReady])
+  // GMS 자연어 가공은 백엔드에서 READY_TO_EXECUTE 전이 전에 끝난다 (스펙 §1, §4).
+  // 검토 페이지 진입 시점에는 description 이 이미 채워져 있거나, 드문 실패 케이스
+  // (descriptionsReady=false)면 raw 만 들어온다. 별도 WS 구독/폴링 불필요.
 
   const scenarios = response?.scenarios ?? []
   const activeScenario = useMemo(
@@ -283,11 +229,6 @@ export default function QAScenarioPage() {
               {response && (
                 <div className="scen-suite-sub">
                   {response.status} · {response.scenarioCount}건
-                  {response.descriptionsReady === false && (
-                    <span style={{ marginLeft: 8, opacity: 0.75 }}>
-                      · ⏳ AI 요약 생성 중…
-                    </span>
-                  )}
                 </div>
               )}
             </div>
@@ -295,22 +236,6 @@ export default function QAScenarioPage() {
               {scenarios.length} SCENARIOS · {grouped.length} PAGES
             </div>
           </div>
-
-          {descriptionWarning && (
-            <div
-              style={{
-                margin: '0 16px 8px',
-                padding: '8px 12px',
-                borderRadius: 8,
-                background: 'rgba(251, 191, 36, 0.08)',
-                boxShadow: 'inset 0 0 0 1px rgba(251, 191, 36, 0.3)',
-                fontSize: 12,
-                color: '#fbbf24',
-              }}
-            >
-              ⚠ {descriptionWarning}
-            </div>
-          )}
 
           {loading ? (
             <div className="scen-detail-empty">
@@ -372,7 +297,7 @@ export default function QAScenarioPage() {
                             </span>
                           </div>
                           <div className="scen-desc">{s.title}</div>
-                          {s.summary ? (
+                          {s.summary && (
                             <div
                               className="scen-summary"
                               style={{
@@ -388,18 +313,7 @@ export default function QAScenarioPage() {
                             >
                               📝 {s.summary}
                             </div>
-                          ) : response?.descriptionsReady === false ? (
-                            <div
-                              style={{
-                                marginTop: 4,
-                                fontSize: 12,
-                                color: 'rgba(230, 240, 255, 0.5)',
-                                fontStyle: 'italic',
-                              }}
-                            >
-                              ⏳ AI 요약 생성 중…
-                            </div>
-                          ) : null}
+                          )}
                         </div>
                         <div className="scen-controls">
                           <button
@@ -500,7 +414,7 @@ export default function QAScenarioPage() {
                 </div>
 
                 <div className="scen-detail-scroll">
-                  {activeScenario.summary ? (
+                  {activeScenario.summary && (
                     <div className="sd-section">
                       <div className="sd-label">📝 요약</div>
                       <div
@@ -518,25 +432,7 @@ export default function QAScenarioPage() {
                         {activeScenario.summary}
                       </div>
                     </div>
-                  ) : response?.descriptionsReady === false ? (
-                    <div className="sd-section">
-                      <div className="sd-label">📝 요약</div>
-                      <div
-                        style={{
-                          padding: '10px 12px',
-                          borderRadius: 8,
-                          background: 'rgba(140, 205, 255, 0.04)',
-                          boxShadow:
-                            'inset 0 0 0 1px rgba(140, 205, 255, 0.12)',
-                          fontSize: 13,
-                          color: 'rgba(230, 240, 255, 0.55)',
-                          fontStyle: 'italic',
-                        }}
-                      >
-                        ⏳ AI 요약 생성 중…
-                      </div>
-                    </div>
-                  ) : null}
+                  )}
 
                   <div className="sd-section">
                     <div className="sd-label">실행 단계</div>

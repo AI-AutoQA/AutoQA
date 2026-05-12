@@ -599,33 +599,9 @@ export default function AnalysisPage() {
     if (!reportId) return
     let cancelled = false
 
-    // /pages는 QaReport 엔티티가 커밋된 뒤에야 200을 주고, 그 전엔 계속 404다.
-    // 분석 중에는 실시간 WS 이벤트(screenshotPresignedUrl)가 이미 노드에 URL을
-    // 채워주니까 호출 자체를 미루고, 시나리오 생성 이후 한 번만 호출한다.
-    const fetchAndMergeShotsOnce = (reason: string) => {
-      if (cancelled) return
-      qaApi
-        .getReportPages(reportId)
-        .then(({ pages }) => {
-          if (cancelled) return
-          const urlToShot = new Map<string, string>()
-          pages.forEach((p) => {
-            if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
-          })
-          if (!urlToShot.size) return
-          setGraphNodes((prev) =>
-            prev.map((n) => {
-              const ss = urlToShot.get(n.url)
-              return ss && n.screenshotUrl !== ss ? { ...n, screenshotUrl: ss } : n
-            }),
-          )
-        })
-        .catch((err: unknown) => {
-          if (cancelled) return
-          // eslint-disable-next-line no-console
-          console.warn(`[QA SCREENSHOTS] ${reason} /pages 실패`, err)
-        })
-    }
+    // 스크린샷 URL은 분석 중 WS 이벤트(screenshotPresignedUrl)에서 노드에 직접
+    // 채워진다. QaReport 엔티티는 QA 실행 완료 후에야 DB에 커밋되므로,
+    // /pages REST 호출은 이 화면에서는 항상 404 — 제거.
 
     const applyPipelineState = (data: PipelineStateResponse) => {
       // eslint-disable-next-line no-console
@@ -641,9 +617,6 @@ export default function AnalysisPage() {
         status === 'EXECUTING'
       ) {
         pageAnalysisDoneRef.current = true
-        // 분석은 이미 끝난 상태로 들어왔으니 캐시된 그래프에 스크린샷을 한 번
-        // 채워준다. 진행 중 마운트엔 호출 안 함(엔티티 없어서 404남).
-        fetchAndMergeShotsOnce('mount-after-analysis')
       }
       // 시나리오 준비 끝났거나 그 이후 단계면 완료 화면으로.
       if (
@@ -847,60 +820,6 @@ export default function AnalysisPage() {
       return true
     }
 
-    // QaReport 엔티티는 분석 직후가 아니라 시나리오 생성 완료쯤에야 DB에 커밋되는
-    // 듯해서, /pages 호출이 404를 자주 낸다. 실패하거나 screenshotUrl이 비어있으면
-    // 일정 간격으로 재시도해 받을 수 있을 때까지 끌어온다.
-    // SCENARIO_GENERATE_DONE 시점에만 호출되므로 보통 첫 시도에 성공한다.
-    // 혹시 race로 404가 한 번 나면 2회까지만 재시도.
-    const mergeScreenshotsFromRest = async (reason: string, retriesLeft = 2) => {
-      const scheduleRetry = (label: string) => {
-        if (retriesLeft <= 0) return
-        window.setTimeout(() => {
-          void mergeScreenshotsFromRest(`${reason} (${label})`, retriesLeft - 1)
-        }, 5000)
-      }
-      try {
-        const { pages } = await qaApi.getReportPages(reportId)
-        // eslint-disable-next-line no-console
-        console.log('[QA SCREENSHOTS] REST /pages response:', { reason, pages })
-        if (!pages.length) {
-          scheduleRetry('empty pages')
-          return
-        }
-        const urlToShot = new Map<string, string | null>()
-        pages.forEach((p) => {
-          if (p.screenshotUrl) urlToShot.set(p.pageUrl, p.screenshotUrl)
-        })
-        if (!urlToShot.size) {
-          // eslint-disable-next-line no-console
-          console.warn('[QA SCREENSHOTS] no screenshotUrl found on any page', pages)
-          scheduleRetry('no screenshot urls yet')
-          return
-        }
-        let merged = 0
-        setGraphNodes((prev) =>
-          prev.map((n) => {
-            const ss = urlToShot.get(n.url)
-            if (ss && n.screenshotUrl !== ss) {
-              merged++
-              return { ...n, screenshotUrl: ss }
-            }
-            return n
-          }),
-        )
-        pushLog('ok', `SCREENSHOTS ${reason} · ${merged} merged`)
-      } catch (error) {
-        // eslint-disable-next-line no-console
-        console.error('[QA SCREENSHOTS] REST /pages failed:', error)
-        pushLog(
-          'warn',
-          `SCREENSHOTS load failed · ${error instanceof Error ? error.message : 'unknown error'}`,
-        )
-        // 404 (QaReport not found) 또는 일시적 네트워크 오류 — 재시도.
-        scheduleRetry('after error')
-      }
-    }
-
     // 13단계 디테일 진행률 + 콜드스타트 메시지 처리 (모든 토픽 공통)
     const handleDetailStage = (event: QaWsEvent) => {
       const detail = event.data as PipelineDetailStageData | null
@@ -997,9 +916,6 @@ export default function AnalysisPage() {
           setEta('완료')
           setScenarioReady(true)
           pushLog('ok', `✓ 시나리오 생성 완료 · ${event.message ?? ''}`)
-          // 이 시점에야 QaReport 엔티티가 DB에 안정적으로 저장되어 있으므로
-          // /pages 재호출로 스크린샷 URL을 확실히 끌어온다.
-          void mergeScreenshotsFromRest('SCENARIO_GENERATE_DONE')
           break
         case 'SCENARIO_GENERATE_FAILED':
           setEta('실패')
@@ -1724,13 +1640,12 @@ export default function AnalysisPage() {
                 fullWidth
                 className="btn primary ready"
                 onClick={() => {
-                  if (typeof window !== 'undefined') {
-                    sessionStorage.removeItem(REPORT_ID_KEY)
-                    if (reportId) {
-                      sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
-                      sessionStorage.removeItem(`autoqa.progress.${reportId}`)
-                      sessionStorage.removeItem(`autoqa.graph.${reportId}`)
-                    }
+                  // REPORT_ID_KEY 는 /qa/scenario · /qa/progress 가드가 의존하므로
+                  // 파이프라인이 진행되는 동안에는 유지. 분석 캐시만 정리.
+                  if (typeof window !== 'undefined' && reportId) {
+                    sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
+                    sessionStorage.removeItem(`autoqa.progress.${reportId}`)
+                    sessionStorage.removeItem(`autoqa.graph.${reportId}`)
                   }
                   navigate('/qa/scenario', {
                     state: { reportId, url: state.url },

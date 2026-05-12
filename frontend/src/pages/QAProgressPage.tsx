@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import {
   connectQaSocket,
+  REPORT_ID_KEY,
   type QaWsEvent,
   type QaExecuteDoneData,
   type QaExecuteFailedData,
@@ -118,6 +119,20 @@ export default function QAProgressPage() {
       client.deactivate()
     }
   }, [reportId])
+
+  // 실행이 끝나면(성공/실패 무관) 활성 reportId 마커를 정리한다.
+  // 이후에 /analysis · /qa/scenario · /qa/progress 로 직접 URL 진입하면 가드가
+  // /main 으로 보내준다. 결과 페이지(/qa/result/:id)는 마커 없이도 동작한다.
+  useEffect(() => {
+    if (phase === 'running') return
+    if (typeof window === 'undefined') return
+    sessionStorage.removeItem(REPORT_ID_KEY)
+    if (reportId) {
+      sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
+      sessionStorage.removeItem(`autoqa.progress.${reportId}`)
+      sessionStorage.removeItem(`autoqa.graph.${reportId}`)
+    }
+  }, [phase, reportId])
 
   // ============ Desktop notification on done/failed ============
   useEffect(() => {

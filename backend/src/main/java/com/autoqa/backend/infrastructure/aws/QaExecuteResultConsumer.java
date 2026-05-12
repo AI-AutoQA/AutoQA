@@ -68,12 +68,21 @@ public class QaExecuteResultConsumer extends AbstractSqsResultConsumer<ExecuteRe
         }
         if (msg.getErrorMessage() != null) data.put("errorMessage", msg.getErrorMessage());
 
+        boolean executionResultCreated = hasText(msg.getResultS3Url());
+        String eventType = executionResultCreated
+                ? "QA_EXECUTE_DONE"
+                : (msg.getEventType() != null ? msg.getEventType() : "QA_EXECUTE_FAILED");
+
         QaEvent event = QaEvent.builder()
-                .eventType(msg.getEventType() != null ? msg.getEventType() : "QA_EXECUTE_DONE")
+                .eventType(eventType)
                 .reportId(reportId)
                 .message("실행 결과 수신")
                 .data(data)
                 .build();
         redisPublisher.publishReportExecute(reportId, event);
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 }

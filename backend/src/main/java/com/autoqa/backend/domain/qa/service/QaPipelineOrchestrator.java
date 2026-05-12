@@ -8,6 +8,8 @@ import org.springframework.stereotype.Service;
 
 import com.autoqa.backend.domain.qa.dto.event.QaEvent;
 import com.autoqa.backend.domain.qa.dto.message.ExecuteResultMessage;
+import com.autoqa.backend.domain.qa.validation.QaSuiteValidationService;
+import com.autoqa.backend.domain.qa.validation.SuiteValidationResult;
 import com.autoqa.backend.infrastructure.aws.CredentialVaultService;
 import com.autoqa.backend.infrastructure.aws.S3JsonClient;
 import com.autoqa.backend.infrastructure.redis.QaCancelFlagStore;
@@ -59,6 +61,11 @@ public class QaPipelineOrchestrator {
     private final QaUserPromptStore userPromptStore;
     private final QaRedisPublisher redisPublisher;
     private final StringRedisTemplate stringRedisTemplate;
+    private final QaSuiteValidationService suiteValidationService;
+    private final QaScenarioRetryService scenarioRetryService;
+
+    /** 시나리오 생성 최대 시도 횟수 (처음 1회 + 자동 retry 2회). */
+    private static final int MAX_SCENARIO_ATTEMPTS = 3;
 
     @Async("qaTaskExecutor")
     public void onPageAnalysisDone(String reportId,
@@ -83,13 +90,14 @@ public class QaPipelineOrchestrator {
         state.setSummaryS3Url(summaryS3Url);
         state.setAnalysisS3Url(analysisS3Url);
         state.setStatus(STATUS_SCENARIO_GENERATING);
+        state.setScenarioAttemptCount(1);
         boolean detailChanged = redisStateService.applyDetailStage(
                 state,
                 QaPipelineDetailStage.ANALYSIS_RESULT_CHECKING,
                 null,
                 "backend");
         redisStateService.saveAndPublishDetailStage(state, detailChanged);
-        log.info("Orchestrator: PAGE_ANALYSIS_DONE → SCENARIO_GENERATING, reportId={}", reportId);
+        log.info("Orchestrator: PAGE_ANALYSIS_DONE → SCENARIO_GENERATING (attempt 1), reportId={}", reportId);
 
         try {
             analyzeService.analyze(reportId, briefS3Url, summaryS3Url);
@@ -113,6 +121,47 @@ public class QaPipelineOrchestrator {
         }
 
         state.setSuiteS3Url(suiteS3Url);
+        redisStateService.save(state);
+
+        // Suite 유효성 검증 — 실패 시 자동 retry (최대 MAX_SCENARIO_ATTEMPTS 회)
+        SuiteValidationResult validation;
+        try {
+            validation = suiteValidationService.validate(reportId);
+        } catch (Exception e) {
+            log.error("Suite validation threw for reportId={}: {}", reportId, e.getMessage(), e);
+            markFailedAfterRetry(state, "Suite validation exception: " + e.getMessage());
+            return;
+        }
+
+        if (!validation.isValid()) {
+            int currentAttempt = state.getScenarioAttemptCount() == null
+                    ? 1 : state.getScenarioAttemptCount();
+            state.setLastValidationErrors(validation.getErrors());
+            log.warn("Suite validation FAILED (attempt {}/{}): reportId={}, errors={}",
+                    currentAttempt, MAX_SCENARIO_ATTEMPTS, reportId, validation.getErrors());
+
+            if (currentAttempt < MAX_SCENARIO_ATTEMPTS) {
+                state.setScenarioAttemptCount(currentAttempt + 1);
+                redisStateService.save(state);
+                log.info("Auto-retry scenario generation: reportId={}, nextAttempt={}",
+                        reportId, currentAttempt + 1);
+                try {
+                    scenarioRetryService.retry(reportId);
+                } catch (Exception e) {
+                    log.error("Auto-retry failed for reportId={}: {}", reportId, e.getMessage(), e);
+                    markFailedAfterRetry(state, "Auto-retry trigger failed: " + e.getMessage());
+                }
+                return;
+            }
+
+            // 시도 횟수 소진 → 진짜 FAILED
+            markFailedAfterRetry(state,
+                    "Suite validation failed after " + MAX_SCENARIO_ATTEMPTS + " attempts: "
+                            + String.join("; ", validation.getErrors()));
+            return;
+        }
+
+        // 검증 통과 → 기존 READY_TO_EXECUTE 흐름
         state.setStatus(STATUS_READY_TO_EXECUTE);
         boolean detailChanged = redisStateService.applyDetailStage(
                 state,
@@ -120,8 +169,13 @@ public class QaPipelineOrchestrator {
                 null,
                 "backend");
         redisStateService.saveAndPublishDetailStage(state, detailChanged);
-        log.info("Orchestrator: SCENARIO_GENERATE_DONE → READY_TO_EXECUTE, reportId={}", reportId);
+        log.info("Orchestrator: SCENARIO_GENERATE_DONE (validated) → READY_TO_EXECUTE, reportId={}, warnings={}",
+                reportId, validation.getWarnings().size());
         // 자동 트리거 없음 — 사용자가 시나리오 검토 후 /api/qa/execute 명시적 호출
+    }
+
+    private void markFailedAfterRetry(QaPipelineState state, String reason) {
+        redisStateService.markFailed(state.getReportId(), reason);
     }
 
     public void onExecuteDone(String reportId, ExecuteResultMessage msg) {

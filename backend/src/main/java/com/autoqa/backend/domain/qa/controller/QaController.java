@@ -45,6 +45,8 @@ import com.autoqa.backend.domain.qa.service.QaScenarioDeleteService;
 import com.autoqa.backend.domain.qa.service.QaScenarioEditService;
 import com.autoqa.backend.domain.qa.service.QaScenarioQueryService;
 import com.autoqa.backend.domain.qa.service.QaScenarioPromptService;
+import com.autoqa.backend.domain.qa.validation.QaSuiteValidationService;
+import com.autoqa.backend.domain.qa.validation.SuiteValidationResult;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -71,6 +73,7 @@ public class QaController {
     private final QaScenarioDeleteService scenarioDeleteService;
     private final QaScenarioQueryService scenarioQueryService;
     private final QaCancelService cancelService;
+    private final QaSuiteValidationService suiteValidationService;
 
     // ─── 0. 파이프라인 시작 (자동 진행) ──────────────────────
 
@@ -169,6 +172,23 @@ public class QaController {
     public ResponseEntity<ApiResponse<ReportDetailResponse>> getReport(
             @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId) {
         return ResponseEntity.ok(ApiResponse.ok(queryService.getReport(reportId)));
+    }
+
+    @Operation(summary = "[디버그] 시나리오 suite 유효성 검증 결과 조회",
+            description = "Redis 에 저장된 시나리오를 자동 검증 로직(QaSuiteValidationService)으로 검증한 결과를 그대로 반환. "
+                    + "상태 변경/재시도 트리거 없음 — 검증 규칙 동작 확인용 임시 엔드포인트. 데모 후 제거 예정.")
+    @GetMapping("/reports/{reportId}/validate-debug")
+    public ResponseEntity<ApiResponse<DebugValidationResponse>> validateDebug(
+            @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId) {
+        SuiteValidationResult r = suiteValidationService.validate(reportId);
+        return ResponseEntity.ok(ApiResponse.ok(DebugValidationResponse.from(r)));
+    }
+
+    /** 디버그 응답 — SuiteValidationResult 를 valid 플래그까지 평탄화. */
+    public record DebugValidationResponse(boolean valid, List<String> errors, List<String> warnings) {
+        public static DebugValidationResponse from(SuiteValidationResult r) {
+            return new DebugValidationResponse(r.isValid(), r.getErrors(), r.getWarnings());
+        }
     }
 
     @Operation(summary = "QA 파이프라인 현재 상태 조회",

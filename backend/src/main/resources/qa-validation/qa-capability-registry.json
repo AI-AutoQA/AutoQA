@@ -1,0 +1,30 @@
+{
+  "schemaVersion": "2.0",
+  "description": "Mirrored from playwright/src/core/qa-execution/capabilities/registry.js. Keep in sync with that file.",
+  "capabilities": {
+    "common.openExternalLink": {
+      "description": "Validate and open an external link without asserting third-party page content.",
+      "requiredFields": [],
+      "optionalFields": ["expectedDomain", "urlContains", "selector"],
+      "targetRecommended": true
+    },
+    "common.submitSearch": {
+      "description": "Submit a site search through a search input using fill + Enter.",
+      "requiredFields": ["query"],
+      "optionalFields": ["selector", "expectedUrlContains"],
+      "targetRecommended": true
+    },
+    "helpDocument.open": {
+      "description": "Open a help document that may appear as a popup, PDF request, or download.",
+      "requiredFields": [],
+      "optionalFields": ["name", "selector", "expectedUrlContains"],
+      "targetRecommended": true
+    },
+    "institution.selectRelatedSite": {
+      "description": "Select a related institution option using stable aliases or real option values.",
+      "requiredFields": ["value"],
+      "optionalFields": ["selector"],
+      "targetRecommended": true
+    }
+  }
+}

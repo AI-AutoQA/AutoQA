@@ -903,7 +903,7 @@ function ReportLayout({
                   </div>
                   <div className="rep-overview-meta">
                     {detail ? formatCreatedAt(detail.createdAt) : ''} · DURATION{' '}
-                    {detail ? formatDuration(detail.totalDuration) : '--:--'}
+                    {detail ? formatDuration(detail.totalDuration / 1000) : '--:--'}
                   </div>
                 </div>
 
@@ -915,7 +915,7 @@ function ReportLayout({
                   <div className="rep-metric">
                     <div className="k">소요 시간</div>
                     <div className="v">
-                      {detail ? formatDuration(detail.totalDuration) : '--:--'}
+                      {detail ? formatDuration(detail.totalDuration / 1000) : '--:--'}
                     </div>
                   </div>
                   <div className="rep-metric">

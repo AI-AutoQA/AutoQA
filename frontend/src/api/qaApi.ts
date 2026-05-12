@@ -9,6 +9,7 @@ export interface QaReport {
   total_scenarios: number
   success_count: number
   fail_count: number
+  /** 단위: 밀리초(ms) */
   duration: number
   test_browser: string
   page_url: string
@@ -40,6 +41,7 @@ export interface QaReportDetail {
   scenarioCount: number
   successCount: number
   failedCount: number
+  /** 단위: 밀리초(ms) */
   totalDuration: number
   testBrowser: string
   resultJson: {
@@ -132,6 +134,10 @@ export interface ScenarioItem {
   title: string
   stepCount: number
   steps: StepView[]
+  // GMS 자연어 가공 결과 — descriptionsReady === true 일 때만 채워진다.
+  // failed > 0 케이스에서는 일부 시나리오만 null 일 수도 있다.
+  summary?: string | null
+  stepDescriptions?: string[] | null
 }
 
 export interface ScenarioListResponse {
@@ -139,6 +145,8 @@ export interface ScenarioListResponse {
   status: string
   scenarioCount: number
   scenarios: ScenarioItem[]
+  // 자연어 가공 완료 여부 — false 면 summary/stepDescriptions 가 비어있다.
+  descriptionsReady?: boolean
 }
 
 // ============ Pipeline state snapshot (Redis) ============

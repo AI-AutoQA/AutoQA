@@ -61,6 +61,17 @@ public class QaPipelineState {
     private String failureReason;
 
     /**
+     * 시나리오 생성 시도 횟수. 첫 생성이 1, retry 마다 +1.
+     * 3회 도달까지 자동 재시도 후 그 다음 검증 실패 시 진짜 FAILED.
+     */
+    private Integer scenarioAttemptCount;
+
+    /**
+     * 마지막 검증에서 누적된 오류·경고. 진짜 FAILED 시 failureReason 보조 자료.
+     */
+    private List<String> lastValidationErrors;
+
+    /**
      * Playwright Worker 의 ANALYSIS_ARTIFACTS_READY 이벤트에서 받은 analysis 정보 (JSON string).
      * `{nodeCount, edgeCount}` 통계 위주. /analysis 페이지 재진입 시 GET /pipeline-state 로 복원.
      */

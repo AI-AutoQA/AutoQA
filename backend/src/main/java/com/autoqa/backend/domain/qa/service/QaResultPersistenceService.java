@@ -87,11 +87,7 @@ public class QaResultPersistenceService {
                                  QaPipelineState state,
                                  ExecuteResultMessage msg,
                                  JsonNode suiteReport) {
-        ExecuteResultMessage.ExecuteSummary summary = msg != null ? msg.getSummary() : null;
-        int total  = summary != null && summary.getTotalScenarios() != null ? summary.getTotalScenarios() : 0;
-        int passed = summary != null && summary.getPassed()         != null ? summary.getPassed()         : 0;
-        int failed = summary != null && summary.getFailed()         != null ? summary.getFailed()         : 0;
-        Integer duration = msg != null && msg.getDurationMs() != null ? msg.getDurationMs().intValue() : null;
+        ReportMetrics metrics = resolveReportMetrics(msg, suiteReport);
 
         String reportJson = suiteReport != null ? suiteReport.toString() : null;
         String pageUrl = state != null && state.getPageUrl() != null ? state.getPageUrl() : "";
@@ -102,10 +98,10 @@ public class QaResultPersistenceService {
                 .userId(userId)
                 .pageUrl(pageUrl)
                 .summary(buildSummaryText(msg))
-                .totalScenarios(total)
-                .successCount(passed)
-                .failCount(failed)
-                .duration(duration)
+                .totalScenarios(metrics.totalScenarios())
+                .successCount(metrics.passed())
+                .failCount(metrics.failed())
+                .duration(metrics.duration())
                 .testBrowser(null)
                 .reportJson(reportJson)
                 .graph(null)
@@ -266,6 +262,58 @@ public class QaResultPersistenceService {
     }
 
     private int nullSafe(Integer v) { return v == null ? 0 : v; }
+
+    private ReportMetrics resolveReportMetrics(ExecuteResultMessage msg, JsonNode suiteReport) {
+        JsonNode suiteSummary = suiteReport != null ? suiteReport.path("summary") : null;
+        if (suiteSummary != null && suiteSummary.isObject()) {
+            return new ReportMetrics(
+                    nonNegativeInt(suiteSummary.path("totalScenarios").asLong(0L)),
+                    nonNegativeInt(suiteSummary.path("passed").asLong(0L)),
+                    nonNegativeInt(suiteSummary.path("failed").asLong(0L)),
+                    toIntegerDuration(suiteReport.path("durationMs").asLong(-1L))
+            );
+        }
+
+        ExecuteResultMessage.ExecuteSummary summary = msg != null ? msg.getSummary() : null;
+        Integer duration = resolveFallbackMessageDuration(msg);
+        return new ReportMetrics(
+                summary != null ? nullSafe(summary.getTotalScenarios()) : 0,
+                summary != null ? nullSafe(summary.getPassed()) : 0,
+                summary != null ? nullSafe(summary.getFailed()) : 0,
+                duration
+        );
+    }
+
+    private Integer resolveFallbackMessageDuration(ExecuteResultMessage msg) {
+        if (msg == null || msg.getDurationMs() == null) {
+            return null;
+        }
+        String status = msg.getStatus();
+        if (!"PASSED".equalsIgnoreCase(status) && !"PARTIAL".equalsIgnoreCase(status)) {
+            return null;
+        }
+        return toIntegerDuration(msg.getDurationMs());
+    }
+
+    private Integer toIntegerDuration(long durationMs) {
+        if (durationMs < 0 || durationMs > Integer.MAX_VALUE) {
+            return null;
+        }
+        return (int) durationMs;
+    }
+
+    private int nonNegativeInt(long value) {
+        if (value < 0) {
+            return 0;
+        }
+        if (value > Integer.MAX_VALUE) {
+            return Integer.MAX_VALUE;
+        }
+        return (int) value;
+    }
+
+    private record ReportMetrics(int totalScenarios, int passed, int failed, Integer duration) {
+    }
 
     private static String firstNonBlank(String... values) {
         for (String v : values) if (v != null && !v.isBlank()) return v;

@@ -5,12 +5,10 @@ import { resolveBboxCoordinate } from './resolveBboxCoordinate.js';
  * Attempt to resolve a targetRef against the loaded analysis element map.
  *
  * Resolution strategy:
- *   1. Sort locators by STRATEGY_PRIORITY.
- *   2. Collect all locators with count > 0.
- *   3. Prefer exact matches (count === 1). If no exact match exists, use the
- *      first locator with count > 1 as a last resort before bbox fallback.
- *      This prevents ambiguous text locators (e.g. "검색" count=7) from
- *      being used when a more specific CSS locator would match uniquely.
+ *   1. Score every analysis locator by stability, uniqueness, and semantic fit.
+ *   2. Prefer the highest-confidence unique match.
+ *   3. If no unique match exists, try bbox coordinate recovery before using an
+ *      ambiguous locator.
  *
  * @param {import('playwright').Page} page
  * @param {string} nodeId
@@ -39,37 +37,19 @@ export async function resolveAnalysisRef(page, nodeId, analysisElementMap) {
     };
   }
 
-  const sorted = [...node.locators].sort((a, b) => {
-    const ai = STRATEGY_PRIORITY.indexOf(a.strategy);
-    const bi = STRATEGY_PRIORITY.indexOf(b.strategy);
-    return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
-  });
+  const candidates = [];
 
-  let firstMultiMatch = null; // fallback: first locator with count > 1
-
-  for (const loc of sorted) {
+  for (const loc of node.locators) {
     const locator = buildLocatorFromSpec(page, loc);
     const count   = await safeCount(locator);
-
-    if (count === 1) {
-      // Exact unique match — preferred
-      return {
-        locator,
-        resolutionResult: {
-          method:               'analysisRef',
-          nodeId,
-          locatorKind:          loc.strategy,
-          locatorValue:         loc.value ?? loc.name,
-          wasFallbackUsed:      false,
-          resolvedElementCount: count,
-        },
-      };
-    }
-
-    if (count > 1 && !firstMultiMatch) {
-      firstMultiMatch = { locator, loc, count };
-    }
+    if (count <= 0) continue;
+    candidates.push({ locator, loc, count, score: scoreLocatorCandidate(loc, count, node) });
   }
+
+  candidates.sort(compareLocatorCandidates);
+
+  const bestUnique = candidates.find(candidate => candidate.count === 1);
+  if (bestUnique) return buildAnalysisRefHit(bestUnique, nodeId);
 
   // No unique match found — try bbox coordinate resolution first (more precise)
   if (node.bbox) {
@@ -77,23 +57,133 @@ export async function resolveAnalysisRef(page, nodeId, analysisElementMap) {
     if (hit) return hit;
   }
 
-  // Last resort: use the first multi-match locator
-  if (firstMultiMatch) {
-    const { locator, loc, count } = firstMultiMatch;
-    return {
-      locator: locator.first(),
-      resolutionResult: {
-        method:               'analysisRef',
-        nodeId,
-        locatorKind:          loc.strategy,
-        locatorValue:         loc.value ?? loc.name,
-        wasFallbackUsed:      false,
-        resolvedElementCount: count,
-      },
-    };
-  }
+  const bestAmbiguous = candidates[0];
+  if (bestAmbiguous) return buildAnalysisRefHit(bestAmbiguous, nodeId, { forceFirst: true });
 
   return null;
+}
+
+function buildAnalysisRefHit(candidate, nodeId, { forceFirst = false } = {}) {
+  const { locator, loc, count, score } = candidate;
+  return {
+    locator: forceFirst || count > 1 ? locator.first() : locator,
+    resolutionResult: {
+      method:               'analysisRef',
+      nodeId,
+      locatorKind:          loc.strategy,
+      locatorValue:         loc.value ?? loc.name,
+      wasFallbackUsed:      false,
+      resolvedElementCount: count,
+      adaptiveScore:        score.total,
+      adaptiveConfidence:   score.confidence,
+      adaptiveReasons:      score.reasons,
+      ambiguousLocator:     count > 1,
+    },
+  };
+}
+
+function compareLocatorCandidates(a, b) {
+  if (b.score.total !== a.score.total) return b.score.total - a.score.total;
+  if (a.count !== b.count) return a.count - b.count;
+  return strategyRank(a.loc.strategy) - strategyRank(b.loc.strategy);
+}
+
+function scoreLocatorCandidate(loc, count, node) {
+  const reasons = [];
+  let total = strategyScore(loc.strategy, reasons);
+
+  if (count === 1) {
+    total += 35;
+    reasons.push('unique-match');
+  } else if (count <= 3) {
+    total += 10;
+    reasons.push('low-ambiguity');
+  } else {
+    total -= Math.min(35, 8 + count);
+    reasons.push('ambiguous-match');
+  }
+
+  const semantic = semanticScore(loc, node);
+  total += semantic.points;
+  reasons.push(...semantic.reasons);
+
+  const bounded = Math.max(0, Math.min(100, total));
+  return {
+    total: bounded,
+    confidence: bounded >= 85 ? 'high' : bounded >= 65 ? 'medium' : 'low',
+    reasons,
+  };
+}
+
+function strategyScore(strategy, reasons) {
+  const scores = {
+    testId: 48,
+    role: 42,
+    label: 38,
+    placeholder: 34,
+    text: 26,
+    css: 18,
+    xpath: 8,
+  };
+  const value = scores[strategy] ?? Math.max(4, 22 - strategyRank(strategy) * 3);
+  reasons.push(`strategy:${strategy ?? 'unknown'}`);
+  return value;
+}
+
+function semanticScore(loc, node) {
+  const reasons = [];
+  let points = 0;
+
+  const locRole = normalizeToken(loc.role ?? (loc.strategy === 'role' ? loc.value : null));
+  const nodeRole = normalizeToken(node?.role);
+  if (locRole && nodeRole && locRole === nodeRole) {
+    points += 10;
+    reasons.push('role-match');
+  }
+
+  const locatorText = normalizeText(loc.name ?? loc.value ?? '');
+  const nodeTexts = nodeTextCandidates(node).map(normalizeText).filter(Boolean);
+  if (locatorText && nodeTexts.some(text => text === locatorText)) {
+    points += 14;
+    reasons.push('text-exact-match');
+  } else if (locatorText && nodeTexts.some(text => text.includes(locatorText) || locatorText.includes(text))) {
+    points += 7;
+    reasons.push('text-partial-match');
+  }
+
+  const locTag = normalizeToken(loc.tag ?? loc.tagName);
+  const nodeTag = normalizeToken(node?.tag ?? node?.tagName);
+  if (locTag && nodeTag && locTag === nodeTag) {
+    points += 4;
+    reasons.push('tag-match');
+  }
+
+  return { points, reasons };
+}
+
+function nodeTextCandidates(node) {
+  return [
+    node?.text,
+    node?.label,
+    node?.name,
+    node?.ariaLabel,
+    node?.accessibleName,
+    node?.placeholder,
+    node?.title,
+  ];
+}
+
+function strategyRank(strategy) {
+  const index = STRATEGY_PRIORITY.indexOf(strategy);
+  return index === -1 ? 999 : index;
+}
+
+function normalizeText(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function normalizeToken(value) {
+  return String(value ?? '').replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
 }
 
 /**

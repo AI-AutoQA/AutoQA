@@ -199,18 +199,19 @@ public class QaPipelineOrchestrator {
             return;
         }
 
-        boolean success = isPassed(msg.getStatus()) || "PARTIAL".equalsIgnoreCase(msg.getStatus());
-
         JsonNode suiteReport = downloadSuiteReportSafely(reportId, msg.getResultS3Url());
+        boolean executionResultCreated = suiteReport != null || hasText(msg.getResultS3Url());
         resultPersistenceService.persistTree(reportId, state, msg, suiteReport);
 
         state.setResultS3Url(msg.getResultS3Url());
-        state.setStatus(success ? STATUS_COMPLETED : STATUS_FAILED);
-        if (!success && msg.getErrorMessage() != null) {
+        state.setStatus(executionResultCreated ? STATUS_COMPLETED : STATUS_FAILED);
+        if (executionResultCreated) {
+            state.setFailureReason(null);
+        } else if (msg.getErrorMessage() != null) {
             state.setFailureReason(msg.getErrorMessage());
         }
         boolean detailChanged = false;
-        if (!success) {
+        if (!executionResultCreated) {
             detailChanged = redisStateService.applyDetailStage(
                     state,
                     QaPipelineDetailStage.FAILED,
@@ -254,6 +255,10 @@ public class QaPipelineOrchestrator {
 
     private boolean isPassed(String status) {
         return "PASSED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status);
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 
     /**

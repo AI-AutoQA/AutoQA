@@ -34,7 +34,8 @@ export interface QaPageGraphEdge {
 }
 
 export interface QaReportDetail {
-  reportId: number
+  // 백엔드는 "rpt-001" 같은 문자열 ID 도 사용한다. number/string 둘 다 허용.
+  reportId: number | string
   userId: number
   targetUrl: string
   summary: string
@@ -264,7 +265,270 @@ const qaClient = axios.create({
   withCredentials: true,
 })
 
+qaClient.interceptors.request.use((config) => {
+  console.log('[qaApi req]', config.method?.toUpperCase(), (config.baseURL ?? '') + (config.url ?? ''), config.params ?? '')
+  return config
+})
+qaClient.interceptors.response.use(
+  (res) => {
+    console.log('[qaApi res]', res.status, res.config.method?.toUpperCase(), (res.config.baseURL ?? '') + (res.config.url ?? ''), res.data)
+    return res
+  },
+  (err) => {
+    console.error('[qaApi err]', err?.response?.status, err?.config?.method?.toUpperCase(), (err?.config?.baseURL ?? '') + (err?.config?.url ?? ''), err?.response?.data ?? err?.message)
+    return Promise.reject(err)
+  },
+)
+
 attachAuthInterceptors(qaClient)
+
+// ============ 응답 정규화 ============
+// 백엔드가 snake_case 와 camelCase 를 섞어 보내므로, 프론트 타입(camelCase)에
+// 맞춰 한 곳에서 통일한다. JSON 문자열로 들어온 graph/result_json 도 객체로 풀어준다.
+function parseJsonField<T>(v: unknown): T | null {
+  if (v == null) return null
+  if (typeof v === 'object') return v as T
+  if (typeof v === 'string') {
+    try {
+      return JSON.parse(v) as T
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+interface RawReportDetail {
+  reportId?: number
+  report_id?: number | string
+  userId?: number
+  user_id?: number
+  targetUrl?: string
+  target_url?: string
+  page_url?: string
+  summary?: string
+  scenarioCount?: number
+  scenario_count?: number
+  total_scenarios?: number
+  successCount?: number
+  success_count?: number
+  failedCount?: number
+  failed_count?: number
+  fail_count?: number
+  totalDuration?: number
+  total_duration?: number
+  duration?: number
+  testBrowser?: string
+  test_browser?: string
+  resultJson?: unknown
+  result_json?: unknown
+  report_json?: unknown
+  pageGraph?: unknown
+  page_graph?: unknown
+  graph?: unknown
+  createdAt?: string
+  created_at?: string
+}
+
+function normalizeReportDetail(raw: RawReportDetail | null | undefined): QaReportDetail {
+  const r = raw ?? {}
+  // report_id 는 'rpt-001' 같은 문자열로도 옴 — 숫자로 변환되지 않으면 문자열 그대로 보존
+  const rawReportId = r.reportId ?? r.report_id ?? ''
+  const reportIdNum = Number(rawReportId)
+  return {
+    reportId: Number.isFinite(reportIdNum) && rawReportId !== '' ? reportIdNum : String(rawReportId),
+    userId: Number(r.userId ?? r.user_id ?? 0),
+    targetUrl: r.targetUrl ?? r.target_url ?? r.page_url ?? '',
+    summary: r.summary ?? '',
+    scenarioCount: r.scenarioCount ?? r.scenario_count ?? r.total_scenarios ?? 0,
+    successCount: r.successCount ?? r.success_count ?? 0,
+    failedCount: r.failedCount ?? r.failed_count ?? r.fail_count ?? 0,
+    totalDuration: r.totalDuration ?? r.total_duration ?? r.duration ?? 0,
+    testBrowser: r.testBrowser ?? r.test_browser ?? '',
+    resultJson: parseJsonField(r.resultJson ?? r.result_json ?? r.report_json),
+    pageGraph: parseJsonField(r.pageGraph ?? r.page_graph ?? r.graph),
+    createdAt: r.createdAt ?? r.created_at ?? '',
+  }
+}
+
+interface RawPage {
+  pageId?: number
+  page_id?: number
+  pageUrl?: string
+  page_url?: string
+  parseStatus?: string
+  parse_status?: string
+  // 백엔드 PageItem 에서는 그냥 'status' 키로 옴
+  status?: string
+  screenshotUrl?: string | null
+  screenshot_url?: string | null
+  // 백엔드 PageItem 에서는 'image_url' 키 — 이미 잡지만 PageItem 명세상 image_url
+  imageUrl?: string | null
+  image_url?: string | null
+  pageAnalysis?: QaPageAnalysis | null
+  page_analysis?: QaPageAnalysis | null
+  // 백엔드 PageItem 에서는 'page_report' (JSON 문자열) 로 옴
+  pageReport?: unknown
+  page_report?: unknown
+}
+
+function normalizePage(raw: RawPage): QaPage {
+  return {
+    pageId: Number(raw.pageId ?? raw.page_id ?? 0),
+    pageUrl: raw.pageUrl ?? raw.page_url ?? '',
+    parseStatus: raw.parseStatus ?? raw.parse_status ?? raw.status ?? '',
+    screenshotUrl:
+      raw.screenshotUrl ?? raw.screenshot_url ?? raw.imageUrl ?? raw.image_url ?? null,
+    pageAnalysis:
+      raw.pageAnalysis ??
+      raw.page_analysis ??
+      parseJsonField<QaPageAnalysis>(raw.pageReport ?? raw.page_report),
+  }
+}
+
+function normalizeReportPages(
+  reportId: string | number,
+  raw: unknown,
+): QaReportPages {
+  if (Array.isArray(raw)) {
+    return { reportId: Number(reportId) || 0, pages: raw.map(normalizePage) }
+  }
+  const obj = (raw ?? {}) as { reportId?: number; report_id?: number; pages?: RawPage[] }
+  return {
+    reportId: Number(obj.reportId ?? obj.report_id ?? reportId) || 0,
+    pages: (obj.pages ?? []).map(normalizePage),
+  }
+}
+
+interface RawScenario {
+  scenarioId?: number
+  scenario_id?: number
+  scenarioName?: string
+  scenario_name?: string
+  scenarioVideoUrl?: string | null
+  scenario_video_url?: string | null
+  // 백엔드 ScenarioResponse 는 'video_url' 키
+  videoUrl?: string | null
+  video_url?: string | null
+  scenarioSummary?: string
+  scenario_summary?: string
+  // 백엔드 ScenarioResponse 는 'summary' 키
+  summary?: string
+  scenarioStatus?: string
+  scenario_status?: string
+  // 백엔드 ScenarioResponse 는 'status' 키
+  status?: string
+  startedAt?: string
+  started_at?: string
+  // 백엔드 ScenarioResponse 는 'created_at' 키
+  createdAt?: string
+  created_at?: string
+  successStepCount?: number
+  success_step_count?: number
+  // 백엔드 ScenarioResponse 는 'success_count' 키
+  successCount?: number
+  success_count?: number
+  failedStepCount?: number
+  failed_step_count?: number
+  // 백엔드 ScenarioResponse 는 'fail_count' 키
+  failCount?: number
+  fail_count?: number
+  pageId?: number
+  page_id?: number
+}
+
+function normalizeScenario(raw: RawScenario): QaScenario {
+  return {
+    scenarioId: Number(raw.scenarioId ?? raw.scenario_id ?? 0),
+    scenarioName: raw.scenarioName ?? raw.scenario_name ?? '',
+    scenarioVideoUrl:
+      raw.scenarioVideoUrl ?? raw.scenario_video_url ?? raw.videoUrl ?? raw.video_url ?? null,
+    scenarioSummary: raw.scenarioSummary ?? raw.scenario_summary ?? raw.summary ?? '',
+    scenarioStatus: (raw.scenarioStatus ?? raw.scenario_status ?? raw.status ?? '') as QaScenarioStatus,
+    startedAt: raw.startedAt ?? raw.started_at ?? raw.createdAt ?? raw.created_at ?? '',
+    successStepCount:
+      raw.successStepCount ?? raw.success_step_count ?? raw.successCount ?? raw.success_count ?? 0,
+    failedStepCount:
+      raw.failedStepCount ?? raw.failed_step_count ?? raw.failCount ?? raw.fail_count ?? 0,
+  }
+}
+
+function normalizeScenarioDetail(raw: RawScenario): QaScenarioDetail {
+  return {
+    ...normalizeScenario(raw),
+    pageId: Number(raw.pageId ?? raw.page_id ?? 0),
+  }
+}
+
+function normalizePageScenarios(
+  pageId: string | number,
+  raw: unknown,
+): QaPageScenarios {
+  if (Array.isArray(raw)) {
+    return { pageId: Number(pageId) || 0, scenarios: raw.map(normalizeScenario) }
+  }
+  const obj = (raw ?? {}) as { pageId?: number; page_id?: number; scenarios?: RawScenario[] }
+  return {
+    pageId: Number(obj.pageId ?? obj.page_id ?? pageId) || 0,
+    scenarios: (obj.scenarios ?? []).map(normalizeScenario),
+  }
+}
+
+interface RawStep {
+  stepId?: string | number
+  step_id?: string | number
+  stepName?: string
+  step_name?: string
+  stepType?: string
+  step_type?: string
+  // 백엔드 StepResponse 는 'action_type' 키
+  actionType?: string
+  action_type?: string
+  status?: string
+  log?: string
+  imageUrl?: string | null
+  image_url?: string | null
+  startedAt?: string
+  started_at?: string
+  // 백엔드 StepResponse 는 'created_at' 키
+  createdAt?: string
+  created_at?: string
+  scenarioId?: number
+  scenario_id?: number
+}
+
+function normalizeStep(raw: RawStep): QaStep {
+  return {
+    stepId: String(raw.stepId ?? raw.step_id ?? ''),
+    stepName: raw.stepName ?? raw.step_name ?? '',
+    stepType: (raw.stepType ?? raw.step_type ?? raw.actionType ?? raw.action_type ?? '') as QaStepType,
+    status: (raw.status ?? '') as QaStepStatus,
+    log: raw.log ?? '',
+    imageUrl: raw.imageUrl ?? raw.image_url ?? null,
+    startedAt: raw.startedAt ?? raw.started_at ?? raw.createdAt ?? raw.created_at ?? '',
+  }
+}
+
+function normalizeStepDetail(raw: RawStep): QaStepDetail {
+  return {
+    ...normalizeStep(raw),
+    scenarioId: Number(raw.scenarioId ?? raw.scenario_id ?? 0),
+  }
+}
+
+function normalizeScenarioSteps(
+  scenarioId: string | number,
+  raw: unknown,
+): QaScenarioSteps {
+  if (Array.isArray(raw)) {
+    return { scenarioId: Number(scenarioId) || 0, steps: raw.map(normalizeStep) }
+  }
+  const obj = (raw ?? {}) as { scenarioId?: number; scenario_id?: number; steps?: RawStep[] }
+  return {
+    scenarioId: Number(obj.scenarioId ?? obj.scenario_id ?? scenarioId) || 0,
+    steps: (obj.steps ?? []).map(normalizeStep),
+  }
+}
 
 export const qaApi = {
   start: (body: QaStartRequest) =>
@@ -287,33 +551,33 @@ export const qaApi = {
 
   getReport: (reportId: string | number) =>
     qaClient
-      .get<ApiResponse<QaReportDetail>>(`/reports/${reportId}`)
-      .then((r) => r.data.data),
+      .get<ApiResponse<RawReportDetail>>(`/reports/${reportId}`)
+      .then((r) => normalizeReportDetail(r.data.data)),
 
   getReportPages: (reportId: string | number) =>
     qaClient
-      .get<ApiResponse<QaReportPages>>(`/reports/${reportId}/pages`)
-      .then((r) => r.data.data),
+      .get<ApiResponse<unknown>>(`/reports/${reportId}/pages`)
+      .then((r) => normalizeReportPages(reportId, r.data.data)),
 
   getPageScenarios: (pageId: string | number) =>
     qaClient
-      .get<ApiResponse<QaPageScenarios>>(`/pages/${pageId}/scenarios`)
-      .then((r) => r.data.data),
+      .get<ApiResponse<unknown>>(`/pages/${pageId}/scenarios`)
+      .then((r) => normalizePageScenarios(pageId, r.data.data)),
 
   getScenario: (scenarioId: string | number) =>
     qaClient
-      .get<ApiResponse<QaScenarioDetail>>(`/scenarios/${scenarioId}`)
-      .then((r) => r.data.data),
+      .get<ApiResponse<RawScenario>>(`/scenarios/${scenarioId}`)
+      .then((r) => normalizeScenarioDetail(r.data.data)),
 
   getScenarioSteps: (scenarioId: string | number) =>
     qaClient
-      .get<ApiResponse<QaScenarioSteps>>(`/scenarios/${scenarioId}/steps`)
-      .then((r) => r.data.data),
+      .get<ApiResponse<unknown>>(`/scenarios/${scenarioId}/steps`)
+      .then((r) => normalizeScenarioSteps(scenarioId, r.data.data)),
 
   getStep: (stepId: string) =>
     qaClient
-      .get<ApiResponse<QaStepDetail>>(`/steps/${stepId}`)
-      .then((r) => r.data.data),
+      .get<ApiResponse<RawStep>>(`/steps/${stepId}`)
+      .then((r) => normalizeStepDetail(r.data.data)),
 
   // 검토 단계 — Redis에 보관된 AI 생성 시나리오 목록 조회
   getScenariosPreview: (reportId: string | number) =>

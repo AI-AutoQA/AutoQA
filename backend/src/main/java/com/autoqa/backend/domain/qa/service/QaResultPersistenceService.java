@@ -83,13 +83,12 @@ public class QaResultPersistenceService {
 
         log.info("QA tree saved: reportId={}, scenarios={}", reportId, scenarioIdx);
 
-        // DB 저장이 끝났으므로 시나리오/메타/description 캐시는 더 이상 필요 없음.
-        // 실행 단계 동안에는 QaSuiteAssembleService 가 키를 보존해서 프론트가 /scenarios-preview
-        // 로 description 포함된 화면을 그릴 수 있게 했고, 최종 cleanup 만 여기서 수행한다.
+        // DB 저장이 끝났으므로 시나리오/메타 캐시는 더 이상 필요 없음.
+        // description 캐시는 24h TTL 동안 유지 — 결과 페이지 새로고침/재진입 시 GMS 가공본을
+        // Redis 에서 그대로 복원해 보여주기 위함 (DB 에는 GMS 가공본을 따로 저장하지 않음).
         Long deleted = stringRedisTemplate.delete(List.of(
                 "qa:scenarios:" + reportId + ":scenarios",
-                "qa:scenarios:" + reportId + ":meta",
-                "qa:scenarios:" + reportId + ":descriptions"
+                "qa:scenarios:" + reportId + ":meta"
         ));
         log.info("Redis scenario cache cleaned up after DB persist: reportId={}, deleted={}",
                 reportId, deleted);

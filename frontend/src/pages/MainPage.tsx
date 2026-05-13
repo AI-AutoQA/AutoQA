@@ -114,10 +114,14 @@ export default function MainPage() {
     qaApi
       .getReports()
       .then((reports) => {
+        console.log('[MainPage] getReports result =', reports)
         if (cancelled) return
-        setEntries(reports.map(reportToEntry))
+        const mapped = reports.map(reportToEntry)
+        console.log('[MainPage] mapped entries =', mapped)
+        setEntries(mapped)
       })
       .catch((e: unknown) => {
+        console.error('[MainPage] getReports failed', e)
         if (cancelled) return
         setError(e instanceof Error ? e.message : 'QA 기록을 불러오지 못했습니다.')
       })
@@ -800,11 +804,18 @@ export default function MainPage() {
                   key={e.id}
                   padding="none"
                   className="cursor-pointer px-7 py-6 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-glass-hover"
-                  onClick={() => navigate(`/qa/result/${e.id}`)}
+                  onClick={() => {
+                    console.log('[MainPage] navigate to QA result, reportId =', e.id, 'entry =', e)
+                    navigate(`/qa/result/${e.id}`)
+                  }}
                 >
-                  <div className="mb-3.5 flex items-center justify-between">
+                  <div className="mb-3.5 flex items-center justify-between gap-2">
                     <span className="font-mono text-sm font-semibold tracking-wide text-ink-dim">
                       {e.date}
+                    </span>
+                    {/* DEBUG: reportId 식별용 — 검증 끝나면 제거 */}
+                    <span className="rounded bg-[rgba(96,165,250,0.18)] px-2 py-0.5 font-mono text-xs font-bold tracking-wider text-[#93c5fd]">
+                      {e.id}
                     </span>
                   </div>
                   <div

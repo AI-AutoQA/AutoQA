@@ -287,32 +287,48 @@ export default function QAResultPage() {
   const [fetchError, setFetchError] = useState<string | null>(null)
 
   useEffect(() => {
+    console.log('[QAResult] useEffect mount, reportId =', reportId)
     if (!reportId) {
+      console.warn('[QAResult] reportId is null/undefined → redirecting to /main')
       navigate('/main', { replace: true })
       return
     }
     let cancelled = false
     setLoading(true)
     setFetchError(null)
+    console.log('[QAResult] fetching getReport + getReportPages for', reportId)
     Promise.all([qaApi.getReport(reportId), qaApi.getReportPages(reportId)])
       .then(async ([d, p]) => {
-        if (cancelled) return
+        console.log('[QAResult] getReport result =', d)
+        console.log('[QAResult] getReportPages result =', p)
+        if (cancelled) {
+          console.log('[QAResult] cancelled after report+pages')
+          return
+        }
         setDetail(d)
         const pageList = p.pages ?? []
+        console.log('[QAResult] pageList count =', pageList.length, pageList)
         setPages(pageList)
         // Fetch scenarios for each page in parallel
+        console.log('[QAResult] fetching getPageScenarios for', pageList.map((p) => p.pageId))
         const results = await Promise.allSettled(
           pageList.map((page) => qaApi.getPageScenarios(page.pageId)),
         )
-        if (cancelled) return
+        console.log('[QAResult] getPageScenarios results =', results)
+        if (cancelled) {
+          console.log('[QAResult] cancelled after scenarios')
+          return
+        }
         const byPage: Record<number, QaScenario[]> = {}
         results.forEach((res, i) => {
           if (res.status === 'fulfilled') {
             byPage[pageList[i].pageId] = res.value.scenarios ?? []
           } else {
+            console.warn('[QAResult] scenario fetch rejected for pageId', pageList[i].pageId, res.reason)
             byPage[pageList[i].pageId] = []
           }
         })
+        console.log('[QAResult] scenariosByPage =', byPage)
         setScenariosByPage(byPage)
         // Expand first page by default + auto-pick first failing scenario
         if (pageList.length > 0) {
@@ -321,6 +337,7 @@ export default function QAResultPage() {
             const scenarios = byPage[page.pageId] ?? []
             const firstFail = scenarios.find((s) => s.scenarioStatus === 'FAILED')
             if (firstFail) {
+              console.log('[QAResult] auto-pick failed scenario', firstFail.scenarioId, 'pageId', page.pageId)
               setActiveScenario({ pageId: page.pageId, scenario: firstFail })
               setExpandedPages((prev) => new Set([...prev, page.pageId]))
               return
@@ -328,16 +345,24 @@ export default function QAResultPage() {
           }
           const firstScenario = byPage[pageList[0].pageId]?.[0]
           if (firstScenario) {
+            console.log('[QAResult] auto-pick first scenario', firstScenario.scenarioId, 'pageId', pageList[0].pageId)
             setActiveScenario({ pageId: pageList[0].pageId, scenario: firstScenario })
+          } else {
+            console.warn('[QAResult] no scenarios on first page', pageList[0].pageId)
           }
+        } else {
+          console.warn('[QAResult] pageList is empty — nothing to render')
         }
       })
       .catch((e: unknown) => {
+        console.error('[QAResult] fetch failed', e)
         if (cancelled) return
         // 존재하지 않거나 권한 없는 리포트면 메인으로 돌려보낸다 (직접 URL 입력 차단).
         if (axios.isAxiosError(e)) {
           const status = e.response?.status
+          console.error('[QAResult] axios error status =', status, 'data =', e.response?.data)
           if (status === 404 || status === 403 || status === 401) {
+            console.warn('[QAResult] permission/not-found → redirecting to /main')
             navigate('/main', { replace: true })
             return
           }
@@ -345,7 +370,10 @@ export default function QAResultPage() {
         setFetchError(e instanceof Error ? e.message : 'QA 리포트를 불러오지 못했습니다.')
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled) {
+          console.log('[QAResult] finally — loading = false')
+          setLoading(false)
+        }
       })
     return () => {
       cancelled = true
@@ -354,6 +382,7 @@ export default function QAResultPage() {
 
   // 활성 시나리오가 바뀌면 해당 시나리오의 step 목록을 가져온다.
   useEffect(() => {
+    console.log('[QAResult] activeScenario changed →', activeScenario)
     if (!activeScenario) {
       setActiveSteps(null)
       setStepsError(null)
@@ -364,13 +393,16 @@ export default function QAResultPage() {
     setStepsLoading(true)
     setStepsError(null)
     setActiveSteps(null)
+    console.log('[QAResult] fetching getScenarioSteps for scenarioId', activeScenario.scenario.scenarioId)
     qaApi
       .getScenarioSteps(activeScenario.scenario.scenarioId)
       .then((res) => {
+        console.log('[QAResult] getScenarioSteps result =', res)
         if (cancelled) return
         setActiveSteps(res.steps ?? [])
       })
       .catch((e: unknown) => {
+        console.error('[QAResult] getScenarioSteps failed', e)
         if (cancelled) return
         setStepsError(e instanceof Error ? e.message : 'step을 불러오지 못했습니다.')
       })

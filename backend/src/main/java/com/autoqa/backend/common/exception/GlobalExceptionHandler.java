@@ -38,6 +38,16 @@ public class GlobalExceptionHandler {
             .body(ApiResponse.error(ex.getMessage()));
     }
 
+    /**
+     * 상태 머신 위반 (예: 이미 종료된 파이프라인 cancel, READY_TO_EXECUTE 아닌 상태 execute).
+     * 클라이언트 요청 자체는 유효하지만 현재 리소스 상태와 충돌 → 409 Conflict.
+     */
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<ApiResponse<Void>> handleIllegalState(IllegalStateException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+            .body(ApiResponse.error(ex.getMessage()));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleGeneral(Exception ex) {
         log.error("server error", ex);

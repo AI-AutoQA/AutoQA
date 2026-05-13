@@ -47,6 +47,24 @@ public class QaScenarioResultConsumer extends AbstractSqsResultConsumer<Scenario
         return queueUrl;
     }
 
+    /**
+     * 시나리오 결과 처리는 동기적으로 GMS 자연어 가공(60~90초)까지 수행한 후 deleteMessage 된다.
+     * 한 메시지가 풀의 한 스레드를 그 시간 동안 점유하므로, 동시 사용자 대응을 위해 풀 크기 3.
+     */
+    @Override
+    protected int pollThreads() {
+        return 3;
+    }
+
+    /**
+     * 동기 처리 시간 (검증 + GMS 가공) 의 안전 마진. GMS 평균 90초, 시나리오 많은 케이스 (~200건) 180초까지 잡고
+     * 마진 포함 300초로 둠.
+     */
+    @Override
+    protected int visibilityTimeoutSec() {
+        return 300;
+    }
+
     @Override
     protected void handle(ScenarioResultMessage msg) {
         String reportId = msg.getJobId();

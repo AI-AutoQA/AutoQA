@@ -3,7 +3,6 @@ package com.autoqa.backend.domain.qa.service;
 import java.util.Map;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
 import com.autoqa.backend.domain.qa.dto.event.QaEvent;
@@ -68,7 +67,10 @@ public class QaPipelineOrchestrator {
     /** 시나리오 생성 최대 시도 횟수 (처음 1회 + 자동 retry 2회). */
     private static final int MAX_SCENARIO_ATTEMPTS = 3;
 
-    @Async("qaTaskExecutor")
+    /**
+     * SQS 결과 큐 컨슈머가 동기적으로 호출. 처리 완료까지 대기 후 deleteMessage 되도록
+     * @Async 사용하지 않음 — 백엔드 장애 시 메시지 가시성 만료 → SQS 재배달로 자동 복구.
+     */
     public void onPageAnalysisDone(String reportId,
                                    String briefS3Url,
                                    String summaryS3Url,
@@ -110,7 +112,10 @@ public class QaPipelineOrchestrator {
         }
     }
 
-    @Async("qaTaskExecutor")
+    /**
+     * SQS 결과 큐 컨슈머가 동기적으로 호출. GMS 가공 (60~90초) 까지 끝낸 후 리턴 → 컨슈머가 그 후
+     * deleteMessage. 처리 도중 백엔드 죽으면 SQS 가 visibility timeout 만료 후 재배달 → 자동 복구.
+     */
     public void onScenarioGenerateDone(String reportId, String suiteS3Url) {
         QaPipelineState snapshot = redisStateService.get(reportId);
         if (snapshot == null) return;

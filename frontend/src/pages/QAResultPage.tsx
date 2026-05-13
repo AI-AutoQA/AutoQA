@@ -274,10 +274,14 @@ export default function QAResultPage() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [selectedNode, setSelectedNode] = useState<ReportNode | null>(null)
   const [selectedScenarioId, setSelectedScenarioId] = useState<number | null>(null)
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [detail, setDetail] = useState<QaReportDetail | null>(null)
   const [pages, setPages] = useState<QaPage[]>([])
   const [scenariosByPage, setScenariosByPage] = useState<Record<number, QaScenario[]>>({})
   const [activeScenario, setActiveScenario] = useState<{ pageId: number; scenario: QaScenario } | null>(null)
+  const [activeSteps, setActiveSteps] = useState<QaStep[] | null>(null)
+  const [stepsLoading, setStepsLoading] = useState(false)
+  const [stepsError, setStepsError] = useState<string | null>(null)
   const [expandedPages, setExpandedPages] = useState<Set<number>>(() => new Set())
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState<string | null>(null)
@@ -347,6 +351,36 @@ export default function QAResultPage() {
       cancelled = true
     }
   }, [reportId, navigate])
+
+  // 활성 시나리오가 바뀌면 해당 시나리오의 step 목록을 가져온다.
+  useEffect(() => {
+    if (!activeScenario) {
+      setActiveSteps(null)
+      setStepsError(null)
+      setStepsLoading(false)
+      return
+    }
+    let cancelled = false
+    setStepsLoading(true)
+    setStepsError(null)
+    setActiveSteps(null)
+    qaApi
+      .getScenarioSteps(activeScenario.scenario.scenarioId)
+      .then((res) => {
+        if (cancelled) return
+        setActiveSteps(res.steps ?? [])
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setStepsError(e instanceof Error ? e.message : 'step을 불러오지 못했습니다.')
+      })
+      .finally(() => {
+        if (!cancelled) setStepsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeScenario])
 
   const reportTree = useMemo(() => buildReportTree(detail, pages), [detail, pages])
 
@@ -782,6 +816,9 @@ export default function QAResultPage() {
         pages={pages}
         scenariosByPage={scenariosByPage}
         activeScenario={activeScenario}
+        activeSteps={activeSteps}
+        stepsLoading={stepsLoading}
+        stepsError={stepsError}
         expandedPages={expandedPages}
         successCount={successCount}
         failedCount={failedCount}
@@ -796,6 +833,7 @@ export default function QAResultPage() {
           })
         }
         onSelectScenario={(pid, sc) => setActiveScenario({ pageId: pid, scenario: sc })}
+        onSelectStep={(stepId) => setSelectedStepId(stepId)}
       />
       )}
 
@@ -816,6 +854,13 @@ export default function QAResultPage() {
           onClose={() => setSelectedScenarioId(null)}
         />
       )}
+
+      {selectedStepId && (
+        <StepDetailModal
+          stepId={selectedStepId}
+          onClose={() => setSelectedStepId(null)}
+        />
+      )}
     </div>
   )
 }
@@ -826,6 +871,9 @@ interface ReportLayoutProps {
   pages: QaPage[]
   scenariosByPage: Record<number, QaScenario[]>
   activeScenario: { pageId: number; scenario: QaScenario } | null
+  activeSteps: QaStep[] | null
+  stepsLoading: boolean
+  stepsError: string | null
   expandedPages: Set<number>
   successCount: number
   failedCount: number
@@ -833,6 +881,7 @@ interface ReportLayoutProps {
   coveragePct: number
   onTogglePage: (pageId: number) => void
   onSelectScenario: (pageId: number, sc: QaScenario) => void
+  onSelectStep: (stepId: string) => void
 }
 
 function ReportLayout({
@@ -841,6 +890,9 @@ function ReportLayout({
   pages,
   scenariosByPage,
   activeScenario,
+  activeSteps,
+  stepsLoading,
+  stepsError,
   expandedPages,
   successCount,
   failedCount,
@@ -848,6 +900,7 @@ function ReportLayout({
   coveragePct,
   onTogglePage,
   onSelectScenario,
+  onSelectStep,
 }: ReportLayoutProps) {
   // Donut math (pass / fail / remainder-as-warn)
   const radius = 48
@@ -1296,6 +1349,39 @@ function ReportLayout({
                     </div>
                   )}
                 </div>
+
+                <div className="rep-section-label">실행 step</div>
+                {stepsLoading ? (
+                  <div className="node-err-empty">불러오는 중...</div>
+                ) : stepsError ? (
+                  <div className="node-err-empty" style={{ color: 'var(--err)' }}>
+                    {stepsError}
+                  </div>
+                ) : !activeSteps || activeSteps.length === 0 ? (
+                  <div className="node-err-empty">기록된 step이 없습니다.</div>
+                ) : (
+                  <div className="step-list">
+                    {activeSteps.map((s, i) => (
+                      <button
+                        type="button"
+                        key={s.stepId}
+                        className={`step-row ${
+                          s.status === 'FAILED'
+                            ? 'fail'
+                            : s.status === 'SUCCESS'
+                              ? 'ok'
+                              : 'idle'
+                        }`}
+                        onClick={() => onSelectStep(s.stepId)}
+                      >
+                        <span className="step-row-idx">{pad2(i + 1)}</span>
+                        <span className="step-row-type">{s.stepType}</span>
+                        <span className="step-row-name">{s.stepName}</span>
+                        <span className="step-row-status">{s.status}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </>
             )}
           </div>

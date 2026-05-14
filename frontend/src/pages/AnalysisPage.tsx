@@ -1324,6 +1324,10 @@ export default function AnalysisPage() {
 
       const label = makeLabelSprite(data, palette.css, isRoot)
       label.position.set(0, isRoot ? 72 : 32, 0)
+      // 페이지 수가 많을 때 노드 라벨이 서로 겹쳐 가독성이 떨어지는 문제 — 자식
+      // 노드 라벨은 기본 hidden, 호버 시에만 표시 (animate 루프에서 토글).
+      // 루트 라벨은 항상 노출해 진입점을 한눈에 인지하도록.
+      label.visible = isRoot
       group.add(label)
 
       scene.add(group)
@@ -1411,8 +1415,13 @@ export default function AnalysisPage() {
         siblingCount: number,
       ) => {
         const depth = getDepth(parent) + 1
-        const radius = parent.parent ? 74 + depth * 18 : 130
-        const spread = Math.PI * 1.45
+        // sibling 수가 많을수록 반경을 추가로 키워 노드 간 거리를 확보.
+        // 4개 이상부터 1개당 +9, 너무 과하지 않게 최대치 캡.
+        const siblingBoost = Math.min(140, Math.max(0, siblingCount - 4) * 9)
+        const baseRadius = parent.parent ? 110 + depth * 26 : 200
+        const radius = baseRadius + siblingBoost
+        // sibling 이 많을 때 spread 도 살짝 더 넓혀 angular 밀도를 낮춘다.
+        const spread = Math.PI * (siblingCount > 8 ? 1.7 : 1.45)
         const base =
           siblingCount <= 1
             ? 0
@@ -1509,19 +1518,16 @@ export default function AnalysisPage() {
         targetRotX = Math.max(-1.3, Math.min(1.3, targetRotX))
         return
       }
-      // hover detection
+      // hover detection — sphere 만 타겟. label 은 hover 시에만 visible 이 되므로
+      // raycaster 의 target 으로 두면 invisible 상태에서도 hit 되어 의도 안 한 호버가 발동.
       const rect = canvas.getBoundingClientRect()
       mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
       mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
       raycaster.setFromCamera(mouse, camera)
-      const targets: THREE.Object3D[] = []
-      nodes.forEach((n) => {
-        targets.push(n.sphere)
-        targets.push(n.label)
-      })
+      const targets: THREE.Object3D[] = nodes.map((n) => n.sphere)
       const hit = raycaster.intersectObjects(targets, false)
       const newHovered = hit.length
-        ? nodes.find((x) => x.sphere === hit[0].object || x.label === hit[0].object) ?? null
+        ? nodes.find((x) => x.sphere === hit[0].object) ?? null
         : null
       if (newHovered !== hoveredNode) {
         hoveredNode = newHovered
@@ -1548,16 +1554,10 @@ export default function AnalysisPage() {
       mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
       mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
       raycaster.setFromCamera(mouse, camera)
-      const targets: THREE.Object3D[] = []
-      nodes.forEach((n) => {
-        targets.push(n.sphere)
-        targets.push(n.label)
-      })
+      const targets: THREE.Object3D[] = nodes.map((n) => n.sphere)
       const hit = raycaster.intersectObjects(targets, false)
       if (hit.length) {
-        const n = nodes.find(
-          (x) => x.sphere === hit[0].object || x.label === hit[0].object,
-        )
+        const n = nodes.find((x) => x.sphere === hit[0].object)
         if (n) setSelectedNode({ data: n.data, depth: getDepth(n) })
       }
     }
@@ -1628,6 +1628,10 @@ export default function AnalysisPage() {
         const pulse = 1 + Math.sin(now * 0.003 + n.spawnTime * 0.001) * 0.08
         n.halo.scale.setScalar(pulse)
         n.ring.rotation.z += 0.006
+        // 자식 노드 라벨은 호버 중인 노드에 한해서만 노출. 루트(parent==null)
+        // 라벨은 항상 켜둔다 (진입점 표시).
+        const isRootNode = !n.parent
+        n.label.visible = isRootNode || n === hoveredNode
       })
 
       edges.forEach((e) => {

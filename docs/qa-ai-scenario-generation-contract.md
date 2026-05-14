@@ -15,6 +15,39 @@ AI가 생성한 QA scenario JSON 파일명은 입력 분석 파일명을 기준�
 - 페이지별 brief의 `page.url` 또는 `page.normalizedPath`가 해당 scenario의 첫 `goto.url`과 일치해야 한다.
 - scenario step의 `targetRef.nodeId`는 같은 페이지 brief의 `actionCandidates[]`에서만 선택한다.
 
+## 기능 경로 기반 생성
+
+페이지별 brief는 URL 목록만이 아니라 `functionalPaths[]`를 포함할 수 있다. 이 필드는 분석 단계가 발견한 “사용 가능한 기능 경로”를 AI가 바로 시나리오로 확장할 수 있게 정규화한 것이다.
+
+각 `functionalPaths[]` 항목은 다음 의미를 가진다.
+
+- `sourcePage`: 기능이 발견된 페이지와 `authMode`
+- `feature`: 대상 기능 후보의 `nodeId`, 텍스트, 목적, 카테고리
+- `interaction`: 실행 방식. 예: `click`, `fill → press Enter`, `select`, `check`
+- `outcome`: 실행 후 관찰 또는 예상 결과. 예: `route_navigation`, `spa_route_change`, `modal_opened`, `dropdown_opened`, `tab_content_changed`, `search_results_after_enter`
+- `evidence.observedByProbe`: Playwright가 안전한 격리 context에서 실제 클릭 probe로 관찰했는지 여부
+- `safety.safeForAutoScenario`: 자동 시나리오 생성에 사용해도 되는지 여부
+
+AI는 `functionalPaths[].safety.safeForAutoScenario === true`인 경로를 `actionCandidates[]`보다 우선 사용한다. `safety.dataMutationRisk === true`, `outcome.kind === "no_observable_change"`, 또는 `safeForAutoScenario !== true`인 경로는 자동 시나리오로 생성하지 않는다.
+
+`functionalPaths`를 사용해도 실제 step의 `targetRef.nodeId`는 같은 페이지 brief의 `actionCandidates[]`, `assertionTargets[]`, `elements[]`, 또는 `functionalPaths[].feature.nodeId`에 존재해야 한다. 멀티 페이지 집계에서는 `nodeId`가 `p001_...:node-12`처럼 page prefix를 포함하므로, 한 scenario 안에서 다른 페이지 prefix를 섞으면 안 된다.
+
+`outcome.source === "observed_safe_probe"`이면 관찰된 결과를 우선 신뢰한다. `route_navigation`/`spa_route_change`는 `urlChanged` 또는 `urlChangedOptional` signal과 URL matcher로 검증하고, `modal_opened`/`dropdown_opened`/`tab_content_changed`/`visible_content_changed`는 `domChanged` 또는 `elementVisible` signal을 사용한다. 검색 입력 경로는 `interaction.sequence`의 `fill → press Enter` 순서를 유지한다.
+
+## 인증 모드 분리
+
+분석 요청에 인증 JSON이 없으면 분석 결과는 비로그인 상태만 포함한다. 인증 JSON이 있으면 Playwright 분석은 비로그인 상태를 그대로 유지하면서 로그인 세션을 별도로 만든 뒤 `anonymous`와 `authenticated` 결과를 분리해 제공한다.
+
+- 분석 리포트는 최상위 `authModes`와 페이지/후보별 `authMode`를 포함할 수 있다.
+- `authMode` 값은 `"anonymous"` 또는 `"authenticated"`만 사용한다.
+- AI는 모든 scenario에 `authMode`를 명시한다. 생략하지 않는다.
+- `authMode: "anonymous"` scenario는 `authMode: "anonymous"` 페이지와 후보만 사용한다.
+- `authMode: "authenticated"` scenario는 `authMode: "authenticated"` 페이지와 후보만 사용한다.
+- `authModes.authenticated.sessionEstablished === true` 또는 `authSession.reuseAvailable === true`일 때만 authenticated scenario를 생성한다.
+- authenticated scenario는 이미 로그인된 브라우저 세션에서 시작하므로 로그인 폼 입력/로그인 버튼 클릭 step을 넣지 않는다.
+- anonymous scenario는 인증 정보를 사용하지 않는 비로그인 QA 실행으로 검증된다.
+- 인증 JSON이 있어도 destructive action, 결제, 민원 제출, 권한 변경처럼 민감한 결과 검증은 계속 금지한다.
+
 ## 생성 가능 후보
 
 AI는 click/fill/select/check 같은 action step을 만들 때 아래 조건을 모두 만족하는 후보만 사용한다.
@@ -203,15 +236,15 @@ click에 `urlChanged` 또는 `urlChangedOptional`이 붙은 뒤에는 이전 페
 - “홈의 사이트맵 링크 텍스트”와 “사이트맵 페이지 제목”처럼 원래 같은 텍스트일 수 있는 값 비교에는 사용하지 않는다.
 - 이동 검증은 `toContainURL`, 렌더링 검증은 도착 페이지 heading/body text로 분리한다.
 
-### 7. 인증 시나리오는 성공 로그인을 검증하지 않는다
+### 7. 인증 시나리오는 authMode를 분리한다
 
-공동인증서, 사업장 로그인, 개인 비회원 로그인은 credential/profile 없이 성공 여부를 검증하지 않는다.
+인증 JSON이 없거나 `authSession.reuseAvailable`이 false이면 인증 시나리오는 기존처럼 진입점/안내 페이지까지만 생성한다.
 
 - 인증 진입점 노출 확인
 - 인증 필요 안내 페이지 이동 확인
 - 인증서/보안 프로그램 도움말 popup 또는 안내 영역 안정성 확인
 
-위 범위까지만 자동 생성한다. 실제 인증 성공, 권한 분기, 민원 제출은 별도 credential/profile 계약이 있을 때만 생성한다.
+인증 JSON으로 분석 세션이 만들어진 경우에는 `authMode: "authenticated"` scenario를 생성할 수 있다. 이때 QA 실행은 분석 단계의 storageState를 재사용하므로 로그인 step을 다시 넣지 않는다. 실제 민원 제출, 권한 변경, 결제, 데이터 삭제 같은 민감한 결과 검증은 별도 명시 계약 없이는 생성하지 않는다.
 
 ### Playwright Runner 방어 동작
 
@@ -253,6 +286,7 @@ scenario의 현재 페이지는 `goto` step으로 결정된다.
 
 ```json
 {
+  "authMode": "anonymous",
   "preconditions": [
     { "stepId": "pre-1", "type": "goto", "url": "/NOTICE" }
   ],
@@ -271,6 +305,7 @@ scenario의 현재 페이지는 `goto` step으로 결정된다.
 
 ```json
 {
+  "authMode": "anonymous",
   "preconditions": [
     { "stepId": "pre-1", "type": "goto", "url": "/" }
   ],

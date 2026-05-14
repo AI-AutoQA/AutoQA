@@ -46,18 +46,29 @@ public class GmsClient {
     }
 
     public String chatJson(String systemPrompt, String userPrompt) {
+        return chatJson(systemPrompt, userPrompt, null, null);
+    }
+
+    /**
+     * 모델/temperature 를 override 할 수 있는 변형. null 이면 default (properties.getModel(), 1.0) 사용.
+     * 시나리오 보정 (fix) 같은 deterministic task 에서 더 큰 모델 + 낮은 temperature 가 필요.
+     */
+    public String chatJson(String systemPrompt, String userPrompt, String modelOverride, Double temperatureOverride) {
         if (properties.getApiKey() == null || properties.getApiKey().isBlank()) {
             throw new IllegalStateException("GMS_KEY 가 설정되지 않았습니다.");
         }
 
+        String model = (modelOverride != null && !modelOverride.isBlank()) ? modelOverride : properties.getModel();
+        double temperature = temperatureOverride != null ? temperatureOverride : 1.0;
+
         ChatRequest body = new ChatRequest(
-            properties.getModel(),
+            model,
             List.of(
                 new ChatMessage("system", systemPrompt),
                 new ChatMessage("user", userPrompt)
             ),
             Map.of("type", "json_object"),
-            1.0
+            temperature
         );
 
         long startMs = System.currentTimeMillis();
@@ -76,13 +87,13 @@ public class GmsClient {
             if (content == null || content.isBlank()) {
                 throw new IllegalStateException("GMS 응답 content 가 비어 있습니다. (elapsed=" + elapsed + "ms)");
             }
-            log.info("GMS chat completions OK: model={}, elapsed={}ms, contentLen={}",
-                properties.getModel(), elapsed, content.length());
+            log.info("GMS chat completions OK: model={}, temp={}, elapsed={}ms, contentLen={}",
+                model, temperature, elapsed, content.length());
             return content;
         } catch (RestClientException e) {
             long elapsed = System.currentTimeMillis() - startMs;
             log.error("GMS chat completions 호출 실패: model={}, baseUrl={}, elapsed={}ms, msg={}",
-                properties.getModel(), properties.getBaseUrl(), elapsed, e.getMessage());
+                model, properties.getBaseUrl(), elapsed, e.getMessage());
             throw new IllegalStateException("GMS 호출 실패 (elapsed=" + elapsed + "ms): " + e.getMessage(), e);
         }
     }

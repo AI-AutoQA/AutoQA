@@ -1,5 +1,6 @@
 import { buildSummary }  from './buildSummary.js';
 import { buildNotes }    from './buildHumanReadableNotes.js';
+import { buildMetrics }  from './buildMetrics.js';
 import { randomUUID }    from 'node:crypto';
 
 const REPORT_VERSION = '2.0';
@@ -81,6 +82,7 @@ export function buildSuiteReport(suite, scenarioReports, startedAt) {
       blocked,
     },
     flakeAnalytics,
+    metrics:        buildMetrics(scenarioReports),
     scenarioReports,
   };
 }

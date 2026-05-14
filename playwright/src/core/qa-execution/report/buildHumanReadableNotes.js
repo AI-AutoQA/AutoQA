@@ -29,8 +29,18 @@ export function buildNotes(scenario, status, summary, stepResults) {
   if (summary.slowestStepId) {
     notes.push(`가장 느린 스텝: "${summary.slowestStepId}" (${findDuration(stepResults, summary.slowestStepId)}ms)`);
   }
-  if (summary.fallbackLocatorUsageCount > 0) {
-    notes.push(`폴백 로케이터 사용 ${summary.fallbackLocatorUsageCount}회 — 분석 데이터 업데이트를 권장합니다.`);
+  if (summary.selfHealingCount > 0) {
+    notes.push(`셀프 힐링 로케이터 ${summary.selfHealingCount}회 적용 — UI 변경이 감지되어 자동 복구되었습니다.`);
+  }
+  const regularFallback = (summary.fallbackLocatorUsageCount ?? 0) - (summary.selfHealingCount ?? 0);
+  if (regularFallback > 0) {
+    notes.push(`폴백 로케이터 사용 ${regularFallback}회 — 분석 데이터 업데이트를 권장합니다.`);
+  }
+  const authCaptchaWarnings = stepResults.filter(r =>
+    r.automationChallenge?.action === 'auth_captcha_observed'
+  );
+  if (authCaptchaWarnings.length > 0) {
+    notes.push(`로그인/인증 페이지 CAPTCHA ${authCaptchaWarnings.length}회 감지 — 목적지 이동은 성공으로 유지하고 자동 풀이/우회는 시도하지 않습니다.`);
   }
   if (summary.retried > 0) {
     const retriedSteps = stepResults

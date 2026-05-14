@@ -126,23 +126,46 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
         ?? buildPageMismatchExpectFallback(page, step, handlerResult)
         ?? handlerResult;
     }
-    if (handlerResult.status === 'passed' && shouldStopOnAutomationChallenge(policy)) {
+    // expect 스텝은 페이지 상태를 읽는 검증이므로 assertion이 통과했다면
+    // 페이지에 CAPTCHA가 있더라도 override하지 않는다.
+    // 예: 로그인 클릭 후 로그인 페이지(CAPTCHA 포함)로 정상 이동 → URL 검증 통과
+    const isChallengeCheckNeeded =
+      handlerResult.status === 'passed'
+      && step.type !== 'expect'
+      && shouldStopOnAutomationChallenge(policy);
+    if (isChallengeCheckNeeded) {
       const challenge = await withTimeout(
         detectAutomationChallenge(page),
         remainingTimeoutMs(deadline),
         `Timeout ${stepTimeoutMs}ms exceeded while checking automation challenge for step "${step.stepId ?? step.type}"`,
       ).catch(() => null);
       if (challenge?.present) {
-        handlerResult = {
-          status: 'failed',
-          errorCode: ERROR_CODES.MANUAL_VERIFICATION_REQUIRED,
-          error: '자동화 챌린지가 감지되어 수동 확인이 필요합니다.',
-          logs: [
-            `challengeTypes=${challenge.challengeTypes.join(',') || 'unknown'}`,
-            'CAPTCHA/봇 검증은 자동 풀이 또는 우회를 시도하지 않습니다.',
-          ],
-          automationChallenge: challenge,
-        };
+        if (shouldTreatAsAuthCaptchaWarning(challenge, page, step, ctx)) {
+          handlerResult = {
+            ...handlerResult,
+            logs: [
+              ...(handlerResult.logs ?? []),
+              `challengeTypes=${challenge.challengeTypes.join(',') || 'unknown'}`,
+              '[warning] 로그인/인증 목적지의 CAPTCHA가 감지되어 실패가 아닌 경고로 처리합니다.',
+              'CAPTCHA/봇 검증은 자동 풀이 또는 우회를 시도하지 않습니다.',
+            ],
+            automationChallenge: {
+              ...challenge,
+              action: 'auth_captcha_observed',
+            },
+          };
+        } else {
+          handlerResult = {
+            status: 'failed',
+            errorCode: ERROR_CODES.MANUAL_VERIFICATION_REQUIRED,
+            error: '봇 차단 시스템이 감지되어 수동 확인이 필요합니다.',
+            logs: [
+              `challengeTypes=${challenge.challengeTypes.join(',') || 'unknown'}`,
+              'CAPTCHA/봇 검증은 자동 풀이 또는 우회를 시도하지 않습니다.',
+            ],
+            automationChallenge: challenge,
+          };
+        }
       }
     }
   } catch (e) {
@@ -407,6 +430,39 @@ function remainingTimeoutMs(deadline) {
 
 function shouldStopOnAutomationChallenge(policy) {
   return policy?.safety?.stopOnAutomationChallenge ?? process.env.QA_STOP_ON_AUTOMATION_CHALLENGE !== 'false';
+}
+
+function shouldTreatAsAuthCaptchaWarning(challenge, page, step, ctx) {
+  const types = challenge?.challengeTypes ?? [];
+  if (types.some(type => type !== 'captcha')) return false;
+  if (!hasCaptchaEvidence(challenge)) return false;
+  return isAuthNavigationContext(page.url(), step, ctx);
+}
+
+function hasCaptchaEvidence(challenge) {
+  if ((challenge?.challengeTypes ?? []).includes('captcha')) return true;
+  return (challenge?.evidence ?? []).some(evidence =>
+    String(evidence?.selector ?? evidence?.src ?? evidence?.match ?? '').toLowerCase().includes('captcha')
+  );
+}
+
+function isAuthNavigationContext(currentUrl, step, ctx) {
+  const scenario = ctx?.scenario ?? {};
+  const values = [
+    currentUrl,
+    step?.name,
+    step?.description,
+    step?.assertion?.value,
+    step?.assertion?.expected,
+    step?.assertion?.urlContains,
+    JSON.stringify(step?.expectedSignals ?? []),
+    scenario?.scenarioId,
+    scenario?.scenarioName,
+    scenario?.description,
+    ...(scenario?.tags ?? []),
+  ];
+  const text = values.filter(Boolean).join(' ').toLowerCase();
+  return /login|sign[-_ ]?in|auth|authsensitive|auth_funnel|로그인|인증/.test(text);
 }
 
 function isSuccessfulStatus(status) {

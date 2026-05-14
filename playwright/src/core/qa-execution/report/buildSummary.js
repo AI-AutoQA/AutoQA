@@ -13,6 +13,7 @@ export function buildSummary(stepResults) {
   let totalDuration   = 0;
   let slowestStep     = null;
   let fallbackCount   = 0;
+  let selfHealingCount = 0;
   let locatorAttemptCount = 0;
   let ambiguousLocatorCount = 0;
   let lowConfidenceLocatorCount = 0;
@@ -36,6 +37,7 @@ export function buildSummary(stepResults) {
     if (r.resolutionResult) {
       locatorAttemptCount++;
       if (r.resolutionResult.wasFallbackUsed) fallbackCount++;
+      if (r.resolutionResult.method === 'selfHealing') selfHealingCount++;
       if (r.resolutionResult.ambiguousLocator) ambiguousLocatorCount++;
       if (r.resolutionResult.adaptiveConfidence === 'low') lowConfidenceLocatorCount++;
     }
@@ -70,6 +72,7 @@ export function buildSummary(stepResults) {
     averageStepDurationMs:   total > 0 ? Math.round(totalDuration / total) : 0,
     slowestStepId:           slowestStep?.stepId ?? null,
     fallbackLocatorUsageCount: fallbackCount,
+    selfHealingCount,
     errorClassification,
     flakeAnalytics,
   };

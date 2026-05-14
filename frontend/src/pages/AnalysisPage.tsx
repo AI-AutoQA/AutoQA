@@ -76,7 +76,7 @@ const INITIAL_STEPS: InitialStep[] = [
   { label: '사이트 분석 완료', status: 'pending' },
   { label: 'AI 모델 로드 중', status: 'pending' },
   { label: '시나리오 생성 중', status: 'pending' },
-  { label: '시나리오 생성 완료', status: 'pending' },
+  { label: '검증 및 준비', status: 'pending' },
 ]
 
 function formatStepTime(s: InitialStep, now: number): string {
@@ -527,6 +527,9 @@ export default function AnalysisPage() {
   const [abortConfirmOpen, setAbortConfirmOpen] = useState(false)
   const [aborting, setAborting] = useState(false)
   const [abortError, setAbortError] = useState<string | null>(null)
+  // 시나리오 생성 실패 / 페이지 분석 실패 / pipeline FAILED 상태 — 모달로 알린다.
+  const [failureModalOpen, setFailureModalOpen] = useState(false)
+  const [failureReason, setFailureReason] = useState<string | null>(null)
   const [selectedNode, setSelectedNode] = useState<SelectedNodeInfo | null>(null)
   const [graphNodes, setGraphNodes] = useState<AnalysisGraphNode[]>([])
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -551,6 +554,12 @@ export default function AnalysisPage() {
   }, [scenarioReady])
   // WS (재)연결 시 pipeline-state 를 한 번 더 호출해 놓친 status 전환을 보강.
   const pipelineRefetchRef = useRef<(() => void) | null>(null)
+  // 진행 단계의 최고치를 monotonic 하게 유지. 재시도(SCENARIO_GENERATING 으로
+  // 백엔드가 status 되돌리는 경우) 가 와도 한 번 도달한 단계 아래로는 내려가지 않게.
+  const maxStageIdxRef = useRef(0)
+  // 실패 모달은 reportId 별로 최초 1회만 — 동일 reportId 에서 FAILED snapshot 과
+  // SCENARIO_GENERATE_FAILED WS 가 둘 다 와도 중복 오픈 안 되게.
+  const failureNotifiedRef = useRef(false)
 
   // Restore prior progress state from sessionStorage on mount / reportId change
   useEffect(() => {
@@ -666,8 +675,15 @@ export default function AnalysisPage() {
       }
 
       if (status === 'FAILED' || status === 'CANCELLED') {
-        setEta(data.failure_reason || (status === 'CANCELLED' ? '취소됨' : '실패'))
+        const reason =
+          data.failure_reason || (status === 'CANCELLED' ? '취소됨' : '실패')
+        setEta(reason)
         progressRestoredRef.current = true
+        if (status === 'FAILED' && !failureNotifiedRef.current) {
+          failureNotifiedRef.current = true
+          setFailureReason(data.failure_reason ?? null)
+          setFailureModalOpen(true)
+        }
         return
       }
 
@@ -675,11 +691,15 @@ export default function AnalysisPage() {
       if (data.detail_stage) {
         const stepIdx = DETAIL_STAGE_TO_STEP[data.detail_stage]
         if (typeof stepIdx === 'number') {
+          // 재시도 시 backend 가 detail_stage 를 이전 단계로 되돌려도 UI 는
+          // 한 번 도달한 최고 단계를 유지한다 (setStage 와 동일 정책).
+          const effective = Math.max(stepIdx, maxStageIdxRef.current)
+          maxStageIdxRef.current = effective
           const now = Date.now()
           setSteps((prev) =>
             prev.map((s, i) => {
               const newStatus: 'done' | 'active' | 'pending' =
-                i < stepIdx ? 'done' : i === stepIdx ? 'active' : 'pending'
+                i < effective ? 'done' : i === effective ? 'active' : 'pending'
               const next: InitialStep = { ...s, status: newStatus }
               if (newStatus !== 'pending' && next.startedAtMs == null) {
                 next.startedAtMs = now
@@ -760,6 +780,8 @@ export default function AnalysisPage() {
     readyNotifiedRef.current = false
     incrementalActiveRef.current = false
     lastDetailStageRef.current = null
+    maxStageIdxRef.current = 0
+    failureNotifiedRef.current = false
 
     // Restore the previously rendered graph from session cache.
     // 같은 탭 새로고침은 sessionStorage로, 새 탭/다른 브라우저에서의 진입은
@@ -795,11 +817,16 @@ export default function AnalysisPage() {
     }
 
     const setStage = (stageIdx: number) => {
+      // 재시도로 detail_stage 가 이전 단계로 되돌아오는 경우(예: 백엔드가
+      // SCENARIO_GENERATING 으로 status 리셋)에도 UI 는 이미 도달한 최고 단계를
+      // 유지한다. "검증 및 준비"(idx 5) 까지 갔다면 재시도 중에도 5 로 고정.
+      const effective = Math.max(stageIdx, maxStageIdxRef.current)
+      maxStageIdxRef.current = effective
       const now = Date.now()
       setSteps((prev) =>
         prev.map((s, i) => {
           const newStatus: 'done' | 'active' | 'pending' =
-            i < stageIdx ? 'done' : i === stageIdx ? 'active' : 'pending'
+            i < effective ? 'done' : i === effective ? 'active' : 'pending'
           const next: InitialStep = { ...s, status: newStatus }
           if (newStatus !== 'pending' && next.startedAtMs == null) {
             next.startedAtMs = now
@@ -934,6 +961,11 @@ export default function AnalysisPage() {
         case 'PAGE_ANALYSIS_FAILED':
           setEta('실패')
           pushLog('warn', `⚠ 페이지 분석 실패 · ${event.message ?? ''}`)
+          if (!failureNotifiedRef.current) {
+            failureNotifiedRef.current = true
+            setFailureReason(event.message ?? null)
+            setFailureModalOpen(true)
+          }
           break
       }
     }
@@ -958,6 +990,11 @@ export default function AnalysisPage() {
         case 'SCENARIO_GENERATE_FAILED':
           setEta('실패')
           pushLog('warn', `⚠ 시나리오 생성 실패 · ${event.message ?? ''}`)
+          if (!failureNotifiedRef.current) {
+            failureNotifiedRef.current = true
+            setFailureReason(event.message ?? null)
+            setFailureModalOpen(true)
+          }
           break
       }
     }
@@ -1821,6 +1858,26 @@ export default function AnalysisPage() {
       {selectedNode && (
         <NodeDetailModal node={selectedNode} onClose={() => setSelectedNode(null)} />
       )}
+
+      {failureModalOpen && (
+        <FailureModal
+          reason={failureReason}
+          onClose={() => {
+            // 파이프라인은 이미 백엔드에서 FAILED 로 종결됐으므로 /cancel 호출 없이
+            // 세션 캐시만 정리하고 메인으로 이동.
+            if (typeof window !== 'undefined') {
+              sessionStorage.removeItem(REPORT_ID_KEY)
+              if (reportId) {
+                sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
+                sessionStorage.removeItem(`autoqa.progress.${reportId}`)
+                sessionStorage.removeItem(`autoqa.graph.${reportId}`)
+              }
+            }
+            setFailureModalOpen(false)
+            navigate('/main')
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -1910,6 +1967,73 @@ function AbortConfirmModal({
             onClick={onConfirm}
           >
             {submitting ? '중단 중...' : '중단'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface FailureModalProps {
+  reason: string | null
+  onClose: () => void
+}
+
+function FailureModal({ reason, onClose }: FailureModalProps) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Enter') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  return (
+    <div
+      className="modal-bg show"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div className="glass modal abort-confirm-modal" role="dialog" aria-modal>
+        <div className="modal-head">
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="modal-title">페이지 분석에 실패했습니다</div>
+            <div className="abort-confirm-sub">
+              재시도까지 모두 실패해 파이프라인이 중단되었습니다. 메인에서 다시
+              시작해 주세요.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="modal-close"
+            onClick={onClose}
+            aria-label="닫기"
+          >
+            ×
+          </button>
+        </div>
+
+        {reason && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'rgba(255, 134, 153, 0.1)',
+              boxShadow: 'inset 0 0 0 1px rgba(255, 134, 153, 0.3)',
+              color: 'var(--err)',
+              fontSize: 13,
+              wordBreak: 'break-word',
+            }}
+          >
+            {reason}
+          </div>
+        )}
+
+        <div className="abort-confirm-actions">
+          <Button type="button" variant="danger" fullWidth onClick={onClose}>
+            메인으로
           </Button>
         </div>
       </div>

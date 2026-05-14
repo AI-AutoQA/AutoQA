@@ -233,55 +233,86 @@ export default function QAProgressPage() {
   const startedAtRef = useRef<number>(Date.now())
   const userSelectedRef = useRef(false)
   const notifiedRef = useRef(false)
-  // 시나리오별 REST /scenarios/:id 조회를 1회만 수행하도록 중복 방지
-  const videoFetchedRef = useRef<Set<string>>(new Set())
   // 최신 scenarios 를 setState updater 밖에서 읽기 위한 미러
   const scenariosRef = useRef<ScenarioState[]>([])
   useEffect(() => {
     scenariosRef.current = scenarios
   }, [scenarios])
+  // 동일 reportId 에서 video 백필을 1회만 수행하도록 가드 (재시도 시 release).
+  const videoBackfillInFlightRef = useRef(false)
+  // backfill 재시도 setTimeout 들 — unmount / reportId 변경 시 일괄 clear.
+  const backfillTimersRef = useRef<number[]>([])
+  useEffect(() => {
+    return () => {
+      backfillTimersRef.current.forEach((id) => window.clearTimeout(id))
+      backfillTimersRef.current = []
+    }
+  }, [reportId])
 
-  // 시나리오가 terminal 상태가 되면 REST 로 scenarioVideoUrl 을 가져온다.
-  // 실시간 WS 이벤트의 artifacts 에는 S3 업로드 완료 시점 차이로 video URL 이
-  // 누락되는 경우가 많아서 REST 가 권위 있는 소스.
-  const fetchScenarioVideo = (scenarioId: string) => {
-    if (!scenarioId) return
-    if (videoFetchedRef.current.has(scenarioId)) return
-    videoFetchedRef.current.add(scenarioId)
-    // eslint-disable-next-line no-console
-    console.log('[QA VIDEO DEBUG] → REST fetch /scenarios/:id', { scenarioId })
-    qaApi
-      .getScenario(scenarioId)
-      .then((detail) => {
-        // eslint-disable-next-line no-console
-        console.log('[QA VIDEO DEBUG] ← REST response', {
-          scenarioId,
-          scenarioVideoUrl: detail.scenarioVideoUrl,
-          scenarioStatus: detail.scenarioStatus,
-          detail,
-        })
-        if (!detail.scenarioVideoUrl) {
-          // eslint-disable-next-line no-console
-          console.warn('[QA VIDEO DEBUG] REST 응답에 영상 URL 없음', {
-            scenarioId,
-          })
-          // 다음 기회(QA_EXECUTE_DONE 백필 등)에 다시 시도 가능하도록 해제
-          videoFetchedRef.current.delete(scenarioId)
-          return
+  // QA 실행 완료 시점에 한 번 호출해 DB persist 된 모든 시나리오의 video URL 을
+  // 끌어와 화면 state 에 머지한다.
+  //
+  // 왜 per-scenario 가 아니라 일괄인가:
+  //   1) realtime WS 의 scenarioId 는 Redis 문자열 ID ('search_flow_001' 등).
+  //   2) backend `/scenarios/:id` 는 숫자 DB ID 만 받음 → 문자열 ID 호출은 500.
+  //   3) DB scenario 엔티티는 실행 종료 후 QaScenarioResultConsumer 가 persist —
+  //      즉, 개별 시나리오 종료 시점엔 호출해도 의미가 없다.
+  //   4) `/reports/:id/pages` + `/pages/:id/scenarios` 흐름으로 DB 시나리오를
+  //      읽어 scenarioName 매칭으로 frontend state 의 title 과 연결.
+  const backfillVideoUrls = async () => {
+    if (!reportId) return
+    if (videoBackfillInFlightRef.current) return
+    videoBackfillInFlightRef.current = true
+    try {
+      // eslint-disable-next-line no-console
+      console.log('[QA VIDEO DEBUG] → REST 일괄 백필 시작', { reportId })
+      const reportPages = await qaApi.getReportPages(reportId)
+      const perPage = await Promise.all(
+        reportPages.pages.map((p) =>
+          qaApi
+            .getPageScenarios(p.pageId)
+            .then((r) => r.scenarios)
+            .catch((err: unknown) => {
+              // eslint-disable-next-line no-console
+              console.warn('[QA VIDEO DEBUG] page scenarios 실패', {
+                pageId: p.pageId,
+                err,
+              })
+              return []
+            }),
+        ),
+      )
+      const allDbScenarios = perPage.flat()
+      // scenarioName → videoUrl 매핑 (DB persist 된 시나리오만)
+      const videoByName = new Map<string, string>()
+      allDbScenarios.forEach((s) => {
+        if (s.scenarioName && s.scenarioVideoUrl) {
+          videoByName.set(s.scenarioName, s.scenarioVideoUrl)
         }
-        setScenarios((prev) =>
-          prev.map((s) =>
-            s.scenarioId === scenarioId && !s.videoUrl
-              ? { ...s, videoUrl: detail.scenarioVideoUrl }
-              : s,
-          ),
-        )
       })
-      .catch((err: unknown) => {
-        // eslint-disable-next-line no-console
-        console.warn('[QA VIDEO DEBUG] REST fetch 실패', { scenarioId, err })
-        videoFetchedRef.current.delete(scenarioId)
+      // eslint-disable-next-line no-console
+      console.log('[QA VIDEO DEBUG] ← REST 일괄 백필 응답', {
+        dbScenarioCount: allDbScenarios.length,
+        withVideo: videoByName.size,
+        sampleNames: Array.from(videoByName.keys()).slice(0, 5),
       })
+      if (videoByName.size === 0) {
+        // 아직 persist 가 끝나기 전 — 다음 트리거에서 재시도 가능하도록 해제.
+        videoBackfillInFlightRef.current = false
+        return
+      }
+      setScenarios((prev) =>
+        prev.map((s) => {
+          if (s.videoUrl) return s
+          const hit = videoByName.get(s.title)
+          return hit ? { ...s, videoUrl: hit } : s
+        }),
+      )
+    } catch (err: unknown) {
+      // eslint-disable-next-line no-console
+      console.warn('[QA VIDEO DEBUG] 일괄 백필 실패', { err })
+      videoBackfillInFlightRef.current = false
+    }
   }
 
   // ============ 새로고침 대응 — Redis 스냅샷으로 현재 단계 복구 (스펙 §14) ============
@@ -393,10 +424,21 @@ export default function QAProgressPage() {
           setScenarios((prev) =>
             prev.map((s) => (s.status === 'running' ? { ...s, status: 'pass' } : s)),
           )
-          // 비어 있는 videoUrl 일괄 백필. ref 로 최신 목록을 읽어 사이드이펙트 분리.
-          scenariosRef.current.forEach((s) => {
-            if (!s.videoUrl) fetchScenarioVideo(s.scenarioId)
-          })
+          // backend 의 QaScenarioResultConsumer 가 DB persist + video URL 업데이트를
+          // 비동기로 수행하기 때문에 즉시 호출하면 빈 응답이 올 수 있다. 약간 지연 후
+          // 백필, 빈 응답이면 한 번 더 재시도.
+          const tryBackfill = (delay: number, attempt: number) => {
+            const tid = window.setTimeout(() => {
+              void backfillVideoUrls().then(() => {
+                const hasAnyVideo = scenariosRef.current.some((s) => !!s.videoUrl)
+                if (!hasAnyVideo && attempt < 3) {
+                  tryBackfill(delay * 2, attempt + 1)
+                }
+              })
+            }, delay)
+            backfillTimersRef.current.push(tid)
+          }
+          tryBackfill(800, 0)
           break
         }
         case 'QA_EXECUTE_FAILED': {
@@ -491,13 +533,10 @@ export default function QAProgressPage() {
           })
         }
 
-        // terminal 전환 시 video URL 이 WS 에 없으면 REST 로 보강.
-        if (
-          (nextStatus === 'pass' || nextStatus === 'warn' || nextStatus === 'err') &&
-          !videoHit?.url
-        ) {
-          fetchScenarioVideo(sid)
-        }
+        // per-scenario REST 보강은 더 이상 안 한다 — backend `/scenarios/:id` 는
+        // 숫자 DB ID 만 받는데 WS scenarioId 는 Redis 문자열이라 500. DB persist
+        // 도 QA 실행 종료 후 (QaScenarioResultConsumer) 일괄로 일어나므로 개별
+        // 시점 호출이 의미 없음. video 백필은 QA_EXECUTE_DONE 핸들러에서 일괄.
       }
 
       // 스텝 상태 갱신
@@ -952,52 +991,23 @@ export default function QAProgressPage() {
                 </>
               )}
             </div>
-          </Card>
-
-          {/* RIGHT: Live log feed */}
-          <div className="qalive-right">
-            <Card padding="none" className="qalive-feed">
-              <div className="section-head">
-                <div className="section-title">실행 로그</div>
-                <div className="live-pill">
-                  <span className="live-dot" />
-                  <span>{completed ? 'DONE' : 'LIVE'}</span>
-                </div>
+            {executeError && (
+              <div
+                style={{
+                  margin: '12px 16px 0',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: 'rgba(255, 134, 153, 0.08)',
+                  boxShadow: 'inset 0 0 0 1px rgba(255, 134, 153, 0.25)',
+                  fontSize: 12,
+                  color: 'var(--err)',
+                  fontFamily: 'var(--font-mono)',
+                }}
+              >
+                ⚠ {executeError}
               </div>
-              <div className="qalive-feed-list" ref={feedListRef}>
-                {logs.length === 0 ? (
-                  <div className="line empty">
-                    아직 이벤트가 없어요. 실행이 시작되면 여기에 표시됩니다.
-                  </div>
-                ) : (
-                  logs.map((l, i) => (
-                    <div
-                      key={`${l.time}-${i}`}
-                      className={['line', l.cls, i === logs.length - 1 ? 'new' : '']
-                        .filter(Boolean)
-                        .join(' ')}
-                    >
-                      [{l.time}] {l.text}
-                    </div>
-                  ))
-                )}
-              </div>
-              {executeError && (
-                <div
-                  style={{
-                    marginTop: 8,
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    background: 'rgba(255, 134, 153, 0.08)',
-                    boxShadow: 'inset 0 0 0 1px rgba(255, 134, 153, 0.25)',
-                    fontSize: 12,
-                    color: 'var(--err)',
-                    fontFamily: 'var(--font-mono)',
-                  }}
-                >
-                  ⚠ {executeError}
-                </div>
-              )}
+            )}
+            <div style={{ padding: '12px 16px 16px' }}>
               <Button
                 type="button"
                 fullWidth
@@ -1009,8 +1019,8 @@ export default function QAProgressPage() {
                   ? `완료 → (${executeSummary.passed}/${executeSummary.totalScenarios})`
                   : '완료 →'}
               </Button>
-            </Card>
-          </div>
+            </div>
+          </Card>
         </div>
       </div>
     </div>

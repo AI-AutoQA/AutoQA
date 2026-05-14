@@ -11,7 +11,7 @@
 | **프론트 변경** | ❌ 없음 — `READY_TO_EXECUTE` 도달까지 자동 |
 | **재시도 한도** | 최대 3회 (처음 생성 1회 + 자동 retry 2회) |
 | **검증 위치** | `QaPipelineOrchestrator.onScenarioGenerateDone` (시나리오 결과 큐 수신 직후) |
-| **검증 명세** | [docs/qa-suite-validation.md](./qa-suite-validation.md) + Playwright `validator.js` 와 동일 |
+| **검증 명세** | [docs/playwright/qa-suite-validation.md](../playwright/qa-suite-validation.md) + Playwright `validator.js` 와 동일 |
 | **3회 도달 후 실패 시** | 진짜 `FAILED` 로 마감, `failureReason` 에 누적 오류 기록 |
 
 ---

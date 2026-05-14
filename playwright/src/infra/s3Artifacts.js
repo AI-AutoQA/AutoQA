@@ -267,7 +267,7 @@ export async function uploadQaExecutionArtifacts({ jobId, suiteReport }) {
           filePath: artifact?.path,
           type: artifact?.type,
           label: artifact?.label,
-          isFailureArtifact: scenarioReport.status === 'failed' && artifact?.type === 'screenshot',
+          isFailureArtifact: isFailureScreenshotArtifact(artifact, stepResult),
         });
         nextStep.artifacts.push(uploaded ? { ...artifact, s3Url: uploaded.s3Url } : artifact);
       }
@@ -601,6 +601,12 @@ function artifactDirectory(type) {
     default:
       return 'artifacts';
   }
+}
+
+function isFailureScreenshotArtifact(artifact, stepResult) {
+  if (artifact?.type !== 'screenshot') return false;
+  if (stepResult?.status === 'failed' || stepResult?.status === 'blocked') return true;
+  return /^failure:/i.test(String(artifact?.label ?? ''));
 }
 
 function contentTypeForFile(filePath) {

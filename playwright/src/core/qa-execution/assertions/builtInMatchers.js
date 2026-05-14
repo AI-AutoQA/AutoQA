@@ -1,5 +1,6 @@
 import { resolveTarget } from '../target-resolution/resolveTarget.js';
 import { ERROR_CODES }   from '../errors/errorCodes.js';
+import { compareUrlAttributeValues, readPageUrl } from '../../shared/urlCompare.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -209,13 +210,15 @@ const MATCHERS = {
     }
   },
 
-  async toHaveAttribute(_p, locator, assertion, _s, _m, timeout) {
+  async toHaveAttribute(page, locator, assertion, _s, _m, timeout) {
     if (!locator) return fail(ERROR_CODES.TARGET_NOT_FOUND, 'No locator resolved for toHaveAttribute');
     const { attribute, value, contains } = assertion;
     if (!attribute) return fail(ERROR_CODES.ASSERTION_FAILED, 'toHaveAttribute requires "attribute" field');
     try {
       const actual = await locator.getAttribute(attribute, { timeout });
       if (actual === value) return ok({ actual, expected: value, attribute });
+      const urlMatch = compareUrlAttributeValues(attribute, actual, value, readPageUrl(page));
+      if (urlMatch) return ok({ actual, expected: value, attribute, ...urlMatch });
 
       const exp = String(value ?? '');
       // Class-list semantics: token-presence is a strict pass.

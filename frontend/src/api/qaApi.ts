@@ -76,7 +76,8 @@ export interface QaReportPages {
   pages: QaPage[]
 }
 
-export type QaScenarioStatus = 'DONE' | 'FAILED' | 'RUNNING' | 'PENDING' | string
+// 백엔드 enum 은 PASSED (ScenarioStatus.java), mock/legacy 는 DONE 사용 — 둘 다 성공으로 취급
+export type QaScenarioStatus = 'DONE' | 'PASSED' | 'FAILED' | 'RUNNING' | 'PENDING' | string
 
 export interface QaScenario {
   scenarioId: number
@@ -237,7 +238,8 @@ export interface QaExecuteResponse {
   test_browser: string
 }
 
-export type QaStepStatus = 'SUCCESS' | 'FAILED' | 'RUNNING' | 'SKIPPED' | string
+// 백엔드 enum 은 PASSED (StepStatus.java), mock/legacy 는 SUCCESS 사용 — 둘 다 성공으로 취급
+export type QaStepStatus = 'SUCCESS' | 'PASSED' | 'FAILED' | 'RUNNING' | 'SKIPPED' | string
 export type QaStepType = 'NAVIGATE' | 'INPUT' | 'CLICK' | 'WAIT' | 'ASSERT' | string
 
 export interface QaStep {

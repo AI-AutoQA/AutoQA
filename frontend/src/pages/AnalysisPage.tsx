@@ -220,6 +220,10 @@ interface SelectedNodeInfo {
 interface AnalysisGraphNode extends PageType {
   id: string
   parent: string | null
+  // 동일 페이지가 여러 부모에서 발견된 경우, 1차 parent 외 추가 부모 id 리스트.
+  // 렌더링은 parent 로 1차 엣지를 그린 뒤 extraParents 의 각 parent 에 대해서도
+  // 보조 엣지를 그린다. 노드 중복 생성 대신 다중 엣지로 표현.
+  extraParents?: string[]
 }
 
 interface AnalysisLocationState {
@@ -279,16 +283,26 @@ function buildAnalysisGraph(
   const graph = detail?.pageGraph
 
   if (graph?.nodes?.length) {
-    const parentByChild = new Map<string | number, string | number | null>()
-    graph.edges?.forEach((edge) => parentByChild.set(edge.to, edge.from))
+    // 동일 child 에 여러 edge 가 있을 수 있다 (페이지가 여러 부모에서 도달 가능).
+    // 첫 edge 의 from 을 1차 parent, 나머지는 extraParents 로 보존.
+    const parentsByChild = new Map<string | number, (string | number)[]>()
+    graph.edges?.forEach((edge) => {
+      const list = parentsByChild.get(edge.to) ?? []
+      list.push(edge.from)
+      parentsByChild.set(edge.to, list)
+    })
     const ids = new Set<string | number>(graph.nodes.map((node) => node.id))
 
     return graph.nodes.map((node, index) => {
       const matchedPage = pages.find(
         (page) => page.pageId === node.pageId || page.pageUrl === node.url,
       )
-      const rawParent = parentByChild.has(node.id) ? parentByChild.get(node.id)! : null
-      const validParent = rawParent != null && ids.has(rawParent) ? String(rawParent) : null
+      const rawParents = parentsByChild.get(node.id) ?? []
+      const validParents = rawParents
+        .filter((p) => p != null && ids.has(p))
+        .map((p) => String(p))
+      const validParent = validParents[0] ?? null
+      const extras = validParents.slice(1)
       const url = node.url || matchedPage?.pageUrl || fallbackUrl || '/'
       const status =
         node.status ||
@@ -299,6 +313,7 @@ function buildAnalysisGraph(
       return {
         id: String(node.id ?? matchedPage?.pageId ?? index),
         parent: validParent,
+        extraParents: extras.length ? extras : undefined,
         name: node.title || url,
         type: node.type || derivePageType(url),
         status,
@@ -534,6 +549,8 @@ export default function AnalysisPage() {
   useEffect(() => {
     scenarioReadyRef.current = scenarioReady
   }, [scenarioReady])
+  // WS (재)연결 시 pipeline-state 를 한 번 더 호출해 놓친 status 전환을 보강.
+  const pipelineRefetchRef = useRef<(() => void) | null>(null)
 
   // Restore prior progress state from sessionStorage on mount / reportId change
   useEffect(() => {
@@ -608,10 +625,26 @@ export default function AnalysisPage() {
     // /pages REST 호출은 이 화면에서는 항상 404 — 제거.
 
     const applyPipelineState = (data: PipelineStateResponse) => {
-      // eslint-disable-next-line no-console
-      console.log('[QA pipeline-state]', data)
-
       const status = data.status
+      const willMarkReady =
+        status === 'READY_TO_EXECUTE' ||
+        status === 'COMPLETED' ||
+        status === 'EXECUTING'
+      // 핵심 필드만 풀어서 찍는다 — Chrome console truncation 대비.
+      // 전체 data 는 두 번째 인자로 같이 출력 (DevTools 에서 펼쳐 보기).
+      // eslint-disable-next-line no-console
+      console.log('[QA pipeline-state]', {
+        status,
+        detail_stage: data.detail_stage,
+        detail_order: data.detail_order,
+        detail_message: data.detail_message,
+        suite_s3_url: data.suite_s3_url,
+        result_s3_url: data.result_s3_url,
+        failure_reason: data.failure_reason,
+        scenarioReady_current: scenarioReadyRef.current,
+        willMarkReady,
+      }, data)
+
       // 분석 단계는 끝났다고 볼 수 있는 상태들 — 그래프 폴링 로직이 동작하도록
       // 플래그를 켜둔다 (WS 이펙트의 setInterval이 REST에서 그래프를 끌어옴).
       if (
@@ -623,11 +656,7 @@ export default function AnalysisPage() {
         pageAnalysisDoneRef.current = true
       }
       // 시나리오 준비 끝났거나 그 이후 단계면 완료 화면으로.
-      if (
-        status === 'READY_TO_EXECUTE' ||
-        status === 'COMPLETED' ||
-        status === 'EXECUTING'
-      ) {
+      if (willMarkReady) {
         setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
         setPercent(100)
         setEta('완료')
@@ -691,22 +720,12 @@ export default function AnalysisPage() {
     }
 
     fetchOnce()
-
-    // WS SCENARIO_GENERATE_DONE를 놓쳤거나, status가 READY_TO_EXECUTE로 전환된
-    // 시점이 마운트보다 늦은 경우를 위해 주기적으로 status를 재확인한다.
-    // scenarioReady가 true가 되면 폴링을 중단.
-    const pollId = window.setInterval(() => {
-      if (cancelled) return
-      if (scenarioReadyRef.current) {
-        window.clearInterval(pollId)
-        return
-      }
-      fetchOnce()
-    }, 5000)
+    // WS connect 시점에 한 번 더 보강 호출하기 위해 ref 에 보관.
+    pipelineRefetchRef.current = fetchOnce
 
     return () => {
       cancelled = true
-      window.clearInterval(pollId)
+      pipelineRefetchRef.current = null
     }
   }, [reportId])
 
@@ -998,32 +1017,61 @@ export default function AnalysisPage() {
           findScreenshotUrl(event)
 
         const isError = page.status !== 'analyzed_successfully'
-        const nodeId = `page-${page.pageIndex}`
+        // URL 을 canonical node id 로 사용 — 동일 페이지가 여러 부모에서 발견되어
+        // ANALYSIS_PAGE_COMPLETED 가 서로 다른 pageIndex 로 두 번 도착해도 한 노드로
+        // 머지된다. URL 이 비면 pageIndex fallback.
+        const nodeId = page.url || `page-${page.pageIndex}`
+        // 부모도 URL 기반으로 우선 매칭 — discoveredFrom.url 이 비면 pageIndex fallback.
         const parentId =
-          page.discoveredFrom?.pageIndex != null
+          page.discoveredFrom?.url ??
+          (page.discoveredFrom?.pageIndex != null
             ? `page-${page.discoveredFrom.pageIndex}`
-            : null
+            : null)
         incrementalActiveRef.current = true
         graphLoadedRef.current = true
         setGraphNodes((prev) => {
-          const idx = prev.findIndex((n) => n.id === nodeId)
-          const prevShot = idx >= 0 ? prev[idx].screenshotUrl ?? null : null
-          const nextNode: AnalysisGraphNode = {
-            id: nodeId,
-            parent: parentId,
-            name: page.title || page.url,
-            type: derivePageType(page.url),
-            status: isError ? page.failureReason ?? 'ERROR' : 'ANALYZED',
-            url: page.url,
-            isError,
-            screenshotUrl: rtShot ?? prevShot,
-          }
+          // 동일 URL 노드를 우선 찾는다 (id 비교만으론 legacy 캐시(page-X) 와
+          // 새 URL 기반 id 가 섞일 수 있음).
+          const idx = prev.findIndex(
+            (n) => n.id === nodeId || n.url === page.url,
+          )
           if (idx >= 0) {
+            const existing = prev[idx]
+            // 새 부모가 기존 parent / extraParents / 자기 자신과 다르면 추가.
+            const extras = new Set<string>(existing.extraParents ?? [])
+            if (
+              parentId &&
+              parentId !== existing.parent &&
+              parentId !== existing.id
+            ) {
+              extras.add(parentId)
+            }
             const updated = prev.slice()
-            updated[idx] = nextNode
+            updated[idx] = {
+              ...existing,
+              // 메타 갱신만 — id/parent 는 기존 값 유지
+              name: page.title || page.url || existing.name,
+              type: derivePageType(page.url),
+              status: isError ? page.failureReason ?? 'ERROR' : 'ANALYZED',
+              isError,
+              screenshotUrl: rtShot ?? existing.screenshotUrl ?? null,
+              extraParents: extras.size > 0 ? Array.from(extras) : undefined,
+            }
             return updated
           }
-          return [...prev, nextNode]
+          return [
+            ...prev,
+            {
+              id: nodeId,
+              parent: parentId,
+              name: page.title || page.url,
+              type: derivePageType(page.url),
+              status: isError ? page.failureReason ?? 'ERROR' : 'ANALYZED',
+              url: page.url,
+              isError,
+              screenshotUrl: rtShot ?? null,
+            },
+          ]
         })
       }
 
@@ -1039,6 +1087,12 @@ export default function AnalysisPage() {
           setEta('분석 요청됨')
         }
         pushLog('info', `▸ WebSocket 연결됨 · report ${reportId.slice(0, 8)}…`)
+        // (재)연결 시점에 pipeline-state 한 번만 재조회 — 끊겨 있던 동안 놓친
+        // status 전환(SCENARIO_GENERATING → READY_TO_EXECUTE)을 따라잡는다.
+        // scenarioReady 가 이미 true 면 호출 생략.
+        if (!scenarioReadyRef.current) {
+          pipelineRefetchRef.current?.()
+        }
       },
       onSubscribe: (destination) => {
         pushLog('info', `SUBSCRIBE ${destination}`)
@@ -1373,6 +1427,32 @@ export default function AnalysisPage() {
           queue.push({ parentId: child.id, parentRec: childRec })
         })
       }
+
+      // BFS 가 끝난 뒤, 한 페이지가 여러 부모에서 도달 가능한 경우의 보조 엣지를
+      // 그린다. 노드는 1차 parent 위치에 한 번만 배치되고, 추가 부모들에서는
+      // 라인만 추가로 연결한다.
+      graphNodes.forEach((node) => {
+        if (!node.extraParents?.length) return
+        const childRec = recById.get(node.id)
+        if (!childRec) return
+        node.extraParents.forEach((extraParentId) => {
+          const parentRec = recById.get(extraParentId)
+          if (!parentRec || parentRec === childRec) return
+          const lineMat = new THREE.LineBasicMaterial({
+            color: node.isError ? 0xff5577 : 0xa8d8ff,
+            transparent: true,
+            // 보조 엣지는 1차 엣지보다 살짝 흐리게 — 시각적 우선순위 구분.
+            opacity: 0.55,
+          })
+          const lineGeo = new THREE.BufferGeometry().setFromPoints([
+            parentRec.group.position.clone(),
+            childRec.group.position.clone(),
+          ])
+          const line = new THREE.Line(lineGeo, lineMat)
+          scene.add(line)
+          edges.push({ line, from: parentRec, to: childRec, progress: 0 })
+        })
+      })
     }
 
     // ---------- Interaction handlers ----------

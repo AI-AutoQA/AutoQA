@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import * as THREE from 'three'
 import Button from '@/components/common/Button'
@@ -1992,20 +1993,37 @@ function FailureModal({ reason, onClose }: FailureModalProps) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  return (
+  // AppLayout 의 main 요소가 `relative z-10` 으로 stacking context 를 만들기 때문에
+  // 내부에서 렌더되면 modal-bg 의 z-index 200 이 부모 스택(=z-10) 안에서만 유효해
+  // BrandLogo / 프로필 (z-50, AppLayout 직속) 위로 못 올라간다. portal 로
+  // document.body 에 붙여 stacking context 를 탈출 — 헤더까지 backdrop 으로 가린다.
+  const modal = (
     <div
       className="modal-bg show"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="glass modal abort-confirm-modal" role="dialog" aria-modal>
+      <div
+        className="glass modal"
+        role="dialog"
+        aria-modal
+        style={{ width: '100%', maxWidth: 760, padding: '44px 40px' }}
+      >
         <div className="modal-head">
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="modal-title">페이지 분석에 실패했습니다</div>
-            <div className="abort-confirm-sub">
-              재시도까지 모두 실패해 파이프라인이 중단되었습니다. 메인에서 다시
-              시작해 주세요.
+            <div
+              style={{
+                marginTop: 14,
+                fontFamily: 'var(--font-body)',
+                fontSize: 15,
+                color: 'rgba(220, 235, 255, 0.72)',
+                lineHeight: 1.6,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              재시도까지 모두 실패해 파이프라인이 중단되었습니다. 메인에서 다시 시작해 주세요.
             </div>
           </div>
           <button
@@ -2021,7 +2039,7 @@ function FailureModal({ reason, onClose }: FailureModalProps) {
         {reason && (
           <div
             style={{
-              marginTop: 12,
+              marginTop: 16,
               padding: '10px 14px',
               borderRadius: 10,
               background: 'rgba(255, 134, 153, 0.1)',
@@ -2035,7 +2053,7 @@ function FailureModal({ reason, onClose }: FailureModalProps) {
           </div>
         )}
 
-        <div className="abort-confirm-actions">
+        <div style={{ marginTop: 40 }}>
           <Button type="button" variant="danger" fullWidth onClick={onClose}>
             메인으로
           </Button>
@@ -2043,6 +2061,9 @@ function FailureModal({ reason, onClose }: FailureModalProps) {
       </div>
     </div>
   )
+
+  if (typeof document === 'undefined') return modal
+  return createPortal(modal, document.body)
 }
 
 interface NodeDetailModalProps {

@@ -84,7 +84,6 @@ export async function runScenario({ suite, scenario, analysisReport, defaults, c
 async function runSteps(page, steps, state, elementMap, policy, defaults, phase = 'step', outputDir, realtime = {}) {
   const results = [];
   let blocked   = false;
-  let ssIndex   = 0;
 
   for (const [localIndex, step] of steps.entries()) {
     const absoluteStepIndex = (realtime.stepOffset ?? 0) + localIndex + 1;
@@ -188,115 +187,19 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
       }
     }
 
-    // Screenshot on failure
-    if (result.status === 'failed' && defaults.captureOnFailure !== false && outputDir) {
-      try {
-        ssIndex++;
-        const ssName = `fail-${String(ssIndex).padStart(2, '0')}-${(step.stepId ?? step.type).replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
-        const ssPath = join(outputDir, ssName);
-
-        // Build a Korean explanation of what failed.
-        const failNotes = buildFailureExplanationKo(step, result);
-
-        // Compute a target bbox (page-coordinate rect) we can highlight in red.
-        // Priority: resolutionResult.bboxCenter → live locator.boundingBox().
-        const bbox = await resolveFailureBbox(page, result.resolutionResult, step, result);
-
-        try {
-          await page.evaluate(({ msg, lines, rect }) => {
-            const ID_BANNER  = '__qa_fail_banner__';
-            const ID_HIGHLIGHT = '__qa_fail_highlight__';
-            const ID_LABEL   = '__qa_fail_label__';
-            document.getElementById(ID_BANNER)?.remove();
-            document.getElementById(ID_HIGHLIGHT)?.remove();
-            document.getElementById(ID_LABEL)?.remove();
-
-            // Highlight box around the target element (page coordinates).
-            if (rect && rect.w > 0 && rect.h > 0) {
-              const hl = document.createElement('div');
-              hl.id = ID_HIGHLIGHT;
-              hl.style.cssText = [
-                'position:absolute',
-                `left:${rect.x}px`,
-                `top:${rect.y}px`,
-                `width:${rect.w}px`,
-                `height:${rect.h}px`,
-                'border:4px solid #ef4444',
-                'box-shadow:0 0 0 3px rgba(239,68,68,0.35), 0 0 24px 4px rgba(239,68,68,0.55)',
-                'background:rgba(239,68,68,0.10)',
-                'border-radius:4px',
-                'z-index:2147483646',
-                'pointer-events:none',
-              ].join(';');
-              document.documentElement.appendChild(hl);
-
-              const lbl = document.createElement('div');
-              lbl.id = ID_LABEL;
-              const labelTop = Math.max(0, rect.y - 28);
-              lbl.style.cssText = [
-                'position:absolute',
-                `left:${rect.x}px`,
-                `top:${labelTop}px`,
-                'background:#ef4444',
-                'color:#fff',
-                'font:bold 12px/1 system-ui,Segoe UI,Arial,sans-serif',
-                'padding:4px 8px',
-                'border-radius:3px',
-                'z-index:2147483647',
-                'pointer-events:none',
-                'white-space:nowrap',
-              ].join(';');
-              lbl.textContent = '⛔ 검증 실패 대상';
-              document.documentElement.appendChild(lbl);
-            }
-
-            // Top banner with structured Korean explanation.
-            const n = document.createElement('div');
-            n.id = ID_BANNER;
-            n.style.cssText = [
-              'position:fixed',
-              'left:0', 'top:0', 'right:0',
-              'z-index:2147483647',
-              'background:rgba(127,29,29,0.96)',
-              'color:#fff',
-              'font:14px/1.5 system-ui,Segoe UI,Arial,sans-serif',
-              'padding:10px 16px',
-              'pointer-events:none',
-              'border-bottom:3px solid #ef4444',
-              'box-shadow:0 4px 16px rgba(0,0,0,0.4)',
-            ].join(';');
-            const titleHtml = `<div style="font-weight:800;font-size:15px;margin-bottom:4px">❌ ${msg}</div>`;
-            const linesHtml = (lines || []).map(l =>
-              `<div style="font-size:12.5px;opacity:0.95;margin-top:2px">• ${l}</div>`
-            ).join('');
-            n.innerHTML = titleHtml + linesHtml;
-            document.documentElement.appendChild(n);
-          }, {
-            msg: `검증 실패: ${step.stepId ?? step.type} (${step.type})`,
-            lines: failNotes,
-            rect: bbox,
-          }).catch(() => {});
-        } catch {}
-
-        await page.screenshot({ path: ssPath, fullPage: false }).catch(() => {});
-
-        try {
-          await page.evaluate(() => {
-            document.getElementById('__qa_fail_banner__')?.remove();
-            document.getElementById('__qa_fail_highlight__')?.remove();
-            document.getElementById('__qa_fail_label__')?.remove();
-          }).catch(() => {});
-        } catch {}
-
-        result.artifacts = result.artifacts ?? [];
-        result.artifacts.push({
-          type: 'screenshot',
-          path: ssPath.replace(/\\/g, '/'),
-          label: `failure: ${step.stepId ?? step.type}`,
-          explanation: failNotes,
-        });
-        log(`┃     📷 스크린샷 저장 → ${ssName}`);
-      } catch { /* non-critical */ }
+    const screenshotArtifact = await captureStepScreenshot({
+      page,
+      step,
+      result,
+      defaults,
+      outputDir,
+      phase,
+      stepIndex: absoluteStepIndex,
+    });
+    if (screenshotArtifact) {
+      result.artifacts = result.artifacts ?? [];
+      result.artifacts.push(screenshotArtifact);
+      log(`┃     📷 스크린샷 저장 → ${screenshotArtifact.fileName}`);
     }
 
     results.push(result);
@@ -468,6 +371,145 @@ function skippedResult(step) {
     expectedSignalResults: [],
     artifacts:            [],
   };
+}
+
+// ── Step screenshot helpers ──────────────────────────────────────────────────
+
+async function captureStepScreenshot({ page, step, result, defaults, outputDir, phase, stepIndex }) {
+  if (!outputDir || result.status === 'skipped') return null;
+  const failureLike = isFailureLikeStatus(result.status);
+  if (failureLike) {
+    if (defaults.captureOnFailure === false) return null;
+  } else if (defaults.captureOnSuccess === false) {
+    return null;
+  }
+
+  try {
+    const status = normalizeStatusForFileName(result.status);
+    const stepKey = sanitizeFileName(step.stepId ?? step.type ?? 'step');
+    const ssName = `${phase}-${String(stepIndex).padStart(2, '0')}-${status}-${stepKey}.png`;
+    const ssPath = join(outputDir, ssName);
+    let failNotes = null;
+
+    if (failureLike) {
+      failNotes = buildFailureExplanationKo(step, result);
+      const bbox = await resolveFailureBbox(page, result.resolutionResult, step, result);
+      await installFailureScreenshotOverlay(page, step, result, failNotes, bbox);
+    }
+
+    await page.screenshot({ path: ssPath, fullPage: false });
+
+    if (failureLike) {
+      await removeFailureScreenshotOverlay(page);
+    }
+
+    const labelPrefix = failureLike ? 'failure' : 'step';
+    const artifact = {
+      type: 'screenshot',
+      path: ssPath.replace(/\\/g, '/'),
+      label: `${labelPrefix}: ${step.stepId ?? step.type}`,
+      status: result.status,
+      phase,
+      stepIndex,
+      fileName: ssName,
+    };
+    if (failNotes) artifact.explanation = failNotes;
+    return artifact;
+  } catch {
+    await removeFailureScreenshotOverlay(page);
+    return null;
+  }
+}
+
+async function installFailureScreenshotOverlay(page, step, result, lines, rect) {
+  const msg = `${result.status === 'blocked' ? '실행 차단' : '검증 실패'}: ${step.stepId ?? step.type} (${step.type})`;
+  await page.evaluate(({ msg, lines, rect }) => {
+    const ID_BANNER  = '__qa_fail_banner__';
+    const ID_HIGHLIGHT = '__qa_fail_highlight__';
+    const ID_LABEL   = '__qa_fail_label__';
+    document.getElementById(ID_BANNER)?.remove();
+    document.getElementById(ID_HIGHLIGHT)?.remove();
+    document.getElementById(ID_LABEL)?.remove();
+
+    if (rect && rect.w > 0 && rect.h > 0) {
+      const hl = document.createElement('div');
+      hl.id = ID_HIGHLIGHT;
+      hl.style.cssText = [
+        'position:absolute',
+        `left:${rect.x}px`,
+        `top:${rect.y}px`,
+        `width:${rect.w}px`,
+        `height:${rect.h}px`,
+        'border:4px solid #ef4444',
+        'box-shadow:0 0 0 3px rgba(239,68,68,0.35), 0 0 24px 4px rgba(239,68,68,0.55)',
+        'background:rgba(239,68,68,0.10)',
+        'border-radius:4px',
+        'z-index:2147483646',
+        'pointer-events:none',
+      ].join(';');
+      document.documentElement.appendChild(hl);
+
+      const lbl = document.createElement('div');
+      lbl.id = ID_LABEL;
+      const labelTop = Math.max(0, rect.y - 28);
+      lbl.style.cssText = [
+        'position:absolute',
+        `left:${rect.x}px`,
+        `top:${labelTop}px`,
+        'background:#ef4444',
+        'color:#fff',
+        'font:bold 12px/1 system-ui,Segoe UI,Arial,sans-serif',
+        'padding:4px 8px',
+        'border-radius:3px',
+        'z-index:2147483647',
+        'pointer-events:none',
+        'white-space:nowrap',
+      ].join(';');
+      lbl.textContent = '⛔ 검증 실패 대상';
+      document.documentElement.appendChild(lbl);
+    }
+
+    const n = document.createElement('div');
+    n.id = ID_BANNER;
+    n.style.cssText = [
+      'position:fixed',
+      'left:0', 'top:0', 'right:0',
+      'z-index:2147483647',
+      'background:rgba(127,29,29,0.96)',
+      'color:#fff',
+      'font:14px/1.5 system-ui,Segoe UI,Arial,sans-serif',
+      'padding:10px 16px',
+      'pointer-events:none',
+      'border-bottom:3px solid #ef4444',
+      'box-shadow:0 4px 16px rgba(0,0,0,0.4)',
+    ].join(';');
+    const titleHtml = `<div style="font-weight:800;font-size:15px;margin-bottom:4px">❌ ${msg}</div>`;
+    const linesHtml = (lines || []).map(l =>
+      `<div style="font-size:12.5px;opacity:0.95;margin-top:2px">• ${l}</div>`
+    ).join('');
+    n.innerHTML = titleHtml + linesHtml;
+    document.documentElement.appendChild(n);
+  }, { msg, lines, rect }).catch(() => {});
+}
+
+async function removeFailureScreenshotOverlay(page) {
+  await page.evaluate(() => {
+    document.getElementById('__qa_fail_banner__')?.remove();
+    document.getElementById('__qa_fail_highlight__')?.remove();
+    document.getElementById('__qa_fail_label__')?.remove();
+  }).catch(() => {});
+}
+
+function isFailureLikeStatus(status) {
+  return status === 'failed' || status === 'blocked';
+}
+
+function normalizeStatusForFileName(status) {
+  return sanitizeFileName(status || 'unknown');
+}
+
+function sanitizeFileName(value) {
+  return String(value ?? 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 // ── Failure visualization helpers ────────────────────────────────────────────

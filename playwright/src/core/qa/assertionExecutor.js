@@ -14,6 +14,7 @@
  */
 
 import { resolveTarget } from './locatorResolver.js';
+import { compareUrlAttributeValues, readPageUrl } from '../shared/urlCompare.js';
 
 // ── Matcher implementations ───────────────────────────────────────────────────
 
@@ -143,7 +144,7 @@ const MATCHERS = {
     }
   },
 
-  async toHaveAttribute(_page, locator, assertion, _context, timeout) {
+  async toHaveAttribute(page, locator, assertion, _context, timeout) {
     if (!locator) return fail('target_not_found', 'Could not resolve element for toHaveAttribute', {});
     const { attribute, value } = assertion;
     if (!attribute) {
@@ -152,6 +153,8 @@ const MATCHERS = {
     try {
       const actual = await locator.getAttribute(attribute, { timeout });
       if (actual === value) return ok({ actual, expected: value, attribute });
+      const urlMatch = compareUrlAttributeValues(attribute, actual, value, readPageUrl(page));
+      if (urlMatch) return ok({ actual, expected: value, attribute, ...urlMatch });
       return fail('assertion_failed',
         `Expected attribute "${attribute}" to equal "${value}" but got "${actual}"`,
         { actual, expected: value, attribute });

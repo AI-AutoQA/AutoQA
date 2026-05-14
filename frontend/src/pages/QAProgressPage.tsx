@@ -233,6 +233,56 @@ export default function QAProgressPage() {
   const startedAtRef = useRef<number>(Date.now())
   const userSelectedRef = useRef(false)
   const notifiedRef = useRef(false)
+  // 시나리오별 REST /scenarios/:id 조회를 1회만 수행하도록 중복 방지
+  const videoFetchedRef = useRef<Set<string>>(new Set())
+  // 최신 scenarios 를 setState updater 밖에서 읽기 위한 미러
+  const scenariosRef = useRef<ScenarioState[]>([])
+  useEffect(() => {
+    scenariosRef.current = scenarios
+  }, [scenarios])
+
+  // 시나리오가 terminal 상태가 되면 REST 로 scenarioVideoUrl 을 가져온다.
+  // 실시간 WS 이벤트의 artifacts 에는 S3 업로드 완료 시점 차이로 video URL 이
+  // 누락되는 경우가 많아서 REST 가 권위 있는 소스.
+  const fetchScenarioVideo = (scenarioId: string) => {
+    if (!scenarioId) return
+    if (videoFetchedRef.current.has(scenarioId)) return
+    videoFetchedRef.current.add(scenarioId)
+    // eslint-disable-next-line no-console
+    console.log('[QA VIDEO DEBUG] → REST fetch /scenarios/:id', { scenarioId })
+    qaApi
+      .getScenario(scenarioId)
+      .then((detail) => {
+        // eslint-disable-next-line no-console
+        console.log('[QA VIDEO DEBUG] ← REST response', {
+          scenarioId,
+          scenarioVideoUrl: detail.scenarioVideoUrl,
+          scenarioStatus: detail.scenarioStatus,
+          detail,
+        })
+        if (!detail.scenarioVideoUrl) {
+          // eslint-disable-next-line no-console
+          console.warn('[QA VIDEO DEBUG] REST 응답에 영상 URL 없음', {
+            scenarioId,
+          })
+          // 다음 기회(QA_EXECUTE_DONE 백필 등)에 다시 시도 가능하도록 해제
+          videoFetchedRef.current.delete(scenarioId)
+          return
+        }
+        setScenarios((prev) =>
+          prev.map((s) =>
+            s.scenarioId === scenarioId && !s.videoUrl
+              ? { ...s, videoUrl: detail.scenarioVideoUrl }
+              : s,
+          ),
+        )
+      })
+      .catch((err: unknown) => {
+        // eslint-disable-next-line no-console
+        console.warn('[QA VIDEO DEBUG] REST fetch 실패', { scenarioId, err })
+        videoFetchedRef.current.delete(scenarioId)
+      })
+  }
 
   // ============ 새로고침 대응 — Redis 스냅샷으로 현재 단계 복구 (스펙 §14) ============
   useEffect(() => {
@@ -343,6 +393,10 @@ export default function QAProgressPage() {
           setScenarios((prev) =>
             prev.map((s) => (s.status === 'running' ? { ...s, status: 'pass' } : s)),
           )
+          // 비어 있는 videoUrl 일괄 백필. ref 로 최신 목록을 읽어 사이드이펙트 분리.
+          scenariosRef.current.forEach((s) => {
+            if (!s.videoUrl) fetchScenarioVideo(s.scenarioId)
+          })
           break
         }
         case 'QA_EXECUTE_FAILED': {
@@ -435,6 +489,14 @@ export default function QAProgressPage() {
             if (target) setExpandedUrls((urls) => new Set([...urls, target.url]))
             return prev
           })
+        }
+
+        // terminal 전환 시 video URL 이 WS 에 없으면 REST 로 보강.
+        if (
+          (nextStatus === 'pass' || nextStatus === 'warn' || nextStatus === 'err') &&
+          !videoHit?.url
+        ) {
+          fetchScenarioVideo(sid)
         }
       }
 

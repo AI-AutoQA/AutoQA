@@ -1,5 +1,6 @@
 package com.autoqa.backend.domain.qa.service;
 
+import java.util.List;
 import java.util.Map;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -62,10 +63,18 @@ public class QaPipelineOrchestrator {
     private final StringRedisTemplate stringRedisTemplate;
     private final QaSuiteValidationService suiteValidationService;
     private final QaScenarioRetryService scenarioRetryService;
+    private final GmsScenarioFixerService gmsScenarioFixerService;
     private final GmsDescriptionService gmsDescriptionService;
 
     /** 시나리오 생성 최대 시도 횟수 (처음 1회 + 자동 retry 2회). */
     private static final int MAX_SCENARIO_ATTEMPTS = 3;
+
+    /**
+     * description 가공 진행 중 마커. 검증 통과 → describeAndCache 호출 전에 detailMessage 에 set.
+     * 동일 reportId 의 두 번째 스레드가 진입했을 때 이 마커를 보고 description 중복 호출 skip.
+     * READY_TO_EXECUTE 전이 시 detailMessage 가 null 로 clear 됨 → 다음 cycle 영향 없음.
+     */
+    private static final String DETAIL_MSG_DESCRIBING = "AI 요약 생성 중...";
 
     /**
      * SQS 결과 큐 컨슈머가 동기적으로 호출. 처리 완료까지 대기 후 deleteMessage 되도록
@@ -142,18 +151,32 @@ public class QaPipelineOrchestrator {
         }
 
         if (!validation.isValid()) {
-            int currentAttempt = snapshot.getScenarioAttemptCount() == null
-                    ? 1 : snapshot.getScenarioAttemptCount();
-            log.warn("Suite validation FAILED (attempt {}/{}): reportId={}, errors={}",
-                    currentAttempt, MAX_SCENARIO_ATTEMPTS, reportId, validation.getErrors());
+            final List<String> errorsSnapshot = validation.getErrors();
+            log.warn("Suite validation FAILED: reportId={}, errors={}", reportId, errorsSnapshot);
 
-            if (currentAttempt < MAX_SCENARIO_ATTEMPTS) {
-                redisStateService.modify(reportId, s -> {
-                    s.setLastValidationErrors(validation.getErrors());
-                    s.setScenarioAttemptCount(currentAttempt + 1);
-                });
-                log.info("Auto-retry scenario generation: reportId={}, nextAttempt={}",
-                        reportId, currentAttempt + 1);
+            // attempt 증가 + lastValidationErrors 갱신을 atomic 으로 (modify 락 안에서 check-and-act).
+            // 동시 진입 (SQS 풀 3개) 시 한 스레드만 nextAttempt 받고 나머지는 -1 → skip.
+            final java.util.concurrent.atomic.AtomicInteger nextAttemptHolder =
+                    new java.util.concurrent.atomic.AtomicInteger(-1);
+            redisStateService.modify(reportId, s -> {
+                int curr = s.getScenarioAttemptCount() == null ? 1 : s.getScenarioAttemptCount();
+                if (curr >= MAX_SCENARIO_ATTEMPTS) return; // 다른 스레드가 이미 최종 처리 진입
+                int next = curr + 1;
+                s.setLastValidationErrors(errorsSnapshot);
+                s.setScenarioAttemptCount(next);
+                nextAttemptHolder.set(next);
+            });
+            int nextAttempt = nextAttemptHolder.get();
+            if (nextAttempt < 0) {
+                log.info("Skip duplicate processing — another thread already advanced to MAX attempts: reportId={}",
+                        reportId);
+                return;
+            }
+
+            if (nextAttempt < MAX_SCENARIO_ATTEMPTS) {
+                // 1차/2차 실패: AI worker 에 재요청 (비동기 — SQS 재배달로 다시 진입)
+                log.info("Auto-retry scenario generation via AI worker: reportId={}, nextAttempt={}",
+                        reportId, nextAttempt);
                 try {
                     scenarioRetryService.retry(reportId);
                 } catch (Exception e) {
@@ -163,22 +186,88 @@ public class QaPipelineOrchestrator {
                 return;
             }
 
-            // 시도 횟수 소진 → 진짜 FAILED
-            redisStateService.modify(reportId, s -> s.setLastValidationErrors(validation.getErrors()));
-            markFailedAfterRetry(reportId,
-                    "Suite validation failed after " + MAX_SCENARIO_ATTEMPTS + " attempts: "
-                            + String.join("; ", validation.getErrors()));
-            return;
+            // 마지막 시도 (3차): AI worker 호출 대신 백엔드가 GMS 로 직접 보정.
+            // 토큰/시간 절감: 실패한 시나리오만 GMS 에 보내고 보정본으로 Redis 덮어쓰기 후 재검증.
+            log.info("Auto-fix scenarios via GMS (attempt {}/{}): reportId={}",
+                    nextAttempt, MAX_SCENARIO_ATTEMPTS, reportId);
+
+            // cancel 체크 — GMS fix (5~15초) 직전. 토큰 낭비 방지.
+            if (cancelFlagStore.isCancelled(reportId)) {
+                markCancelled(reportId, "SCENARIO_GENERATING", "scenario-generate");
+                return;
+            }
+
+            try {
+                gmsScenarioFixerService.fixInRedis(reportId, errorsSnapshot);
+            } catch (Exception e) {
+                log.error("GMS scenario fix failed for reportId={}: {}", reportId, e.getMessage(), e);
+                markFailedAfterRetry(reportId, "GMS scenario fix failed: " + e.getMessage());
+                return;
+            }
+
+            SuiteValidationResult revalidation;
+            try {
+                revalidation = suiteValidationService.validate(reportId);
+            } catch (Exception e) {
+                log.error("Re-validation after GMS fix threw for reportId={}: {}",
+                        reportId, e.getMessage(), e);
+                markFailedAfterRetry(reportId, "Re-validation exception: " + e.getMessage());
+                return;
+            }
+
+            if (!revalidation.isValid()) {
+                final List<String> revalidationErrors = revalidation.getErrors();
+                redisStateService.modify(reportId, s -> s.setLastValidationErrors(revalidationErrors));
+                log.warn("Validation FAILED even after GMS fix (attempt {}/{}): reportId={}, errors={}",
+                        nextAttempt, MAX_SCENARIO_ATTEMPTS, reportId, revalidationErrors);
+                markFailedAfterRetry(reportId,
+                        "Suite validation failed after GMS auto-fix: "
+                                + String.join("; ", revalidationErrors));
+                return;
+            }
+
+            // GMS 보정 + 재검증 통과 → 잔재 stale 검증 에러 clear 후 정상 흐름으로 fall-through
+            // (clear 안 하면 READY_TO_EXECUTE 인데 state 에 검증 실패 흔적이 남아 프론트 혼란)
+            redisStateService.modify(reportId, s -> s.setLastValidationErrors(null));
+            log.info("GMS fix succeeded → continue with description + READY_TO_EXECUTE: reportId={}", reportId);
+            validation = revalidation;
         }
 
         // 검증 통과 → 검토 페이지 진입 전에 GMS 자연어 가공까지 끝낸 후 READY_TO_EXECUTE 전이.
         // 가공 중에는 detailMessage 로 진행 상태를 사용자에게 알리고, 가공 완료 후에야 status 가 바뀌어
         // 프론트가 검토 페이지로 이동하게 만든다 (description 누락 상태로 검토 페이지에 들어가는 일 없음).
-        redisStateService.modifyWithDetailStage(reportId, state -> redisStateService.applyDetailStage(
-                state,
-                QaPipelineDetailStage.VALIDATING_AND_PREPARING,
-                "AI 요약 생성 중...",
-                "backend"));
+        //
+        // SQS at-least-once 로 같은 reportId 의 SCENARIO_GENERATE_DONE 메시지가 동시 진입 시,
+        // 첫 스레드만 descirbeAndCache + READY 전이 진행하도록 idempotency 가드:
+        //   - detailMessage 에 DETAIL_MSG_DESCRIBING 마커 set (atomic)
+        //   - 두 번째 스레드는 이 마커 또는 status==READY 보고 skip
+        //   - 1·2차 통과 시 lastValidationErrors 잔재도 같은 modify 안에서 clear
+        final java.util.concurrent.atomic.AtomicBoolean shouldProceed =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        redisStateService.modifyWithDetailStage(reportId, state -> {
+            if (STATUS_READY_TO_EXECUTE.equals(state.getStatus())
+                    || DETAIL_MSG_DESCRIBING.equals(state.getDetailMessage())) {
+                return false; // 이미 다른 스레드가 description 단계 진입
+            }
+            shouldProceed.set(true);
+            state.setLastValidationErrors(null);
+            return redisStateService.applyDetailStage(
+                    state,
+                    QaPipelineDetailStage.VALIDATING_AND_PREPARING,
+                    DETAIL_MSG_DESCRIBING,
+                    "backend");
+        });
+        if (!shouldProceed.get()) {
+            log.info("Skip duplicate description+ready transition — another thread already advanced: reportId={}",
+                    reportId);
+            return;
+        }
+
+        // cancel 체크 — describeAndCache (60~90초) 직전. 가장 큰 GMS 토큰 비용 보호.
+        if (cancelFlagStore.isCancelled(reportId)) {
+            markCancelled(reportId, "SCENARIO_GENERATING", "scenario-generate");
+            return;
+        }
 
         // GMS 가공은 락 밖에서 (60~90초 소요 — 같은 reportId 의 다른 progress 이벤트가 차단되지 않게)
         try {
@@ -186,6 +275,12 @@ public class QaPipelineOrchestrator {
         } catch (Exception e) {
             // GMS 가공 실패해도 흐름은 계속 — 검토 페이지엔 raw 시나리오만 노출됨.
             log.warn("GMS description failed (continue without): reportId={}, reason={}", reportId, e.getMessage());
+        }
+
+        // cancel 체크 — READY_TO_EXECUTE 전이 직전 (UX 정확성).
+        if (cancelFlagStore.isCancelled(reportId)) {
+            markCancelled(reportId, "SCENARIO_GENERATING", "scenario-generate");
+            return;
         }
 
         // 가공 완료 → READY_TO_EXECUTE 전이 (atomic)

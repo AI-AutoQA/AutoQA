@@ -205,6 +205,13 @@ function formatDuration(seconds: number): string {
   return `${pad2(m)}:${pad2(s)}`
 }
 
+// 백엔드 enum (StepStatus.PASSED) 과 mock/legacy (SUCCESS) 를 모두 성공으로 취급
+function stepRowClass(status: string): 'fail' | 'ok' | 'idle' {
+  if (status === 'FAILED' || status === 'ERROR') return 'fail'
+  if (status === 'SUCCESS' || status === 'PASSED') return 'ok'
+  return 'idle'
+}
+
 function buildReportTree(detail: QaReportDetail | null, pages: QaPage[]): ReportNode[] {
   if (pages.length === 0) return []
 
@@ -1397,13 +1404,7 @@ function ReportLayout({
                       <button
                         type="button"
                         key={s.stepId}
-                        className={`step-row ${
-                          s.status === 'FAILED'
-                            ? 'fail'
-                            : s.status === 'SUCCESS'
-                              ? 'ok'
-                              : 'idle'
-                        }`}
+                        className={`step-row ${stepRowClass(s.status)}`}
                         onClick={() => onSelectStep(s.stepId)}
                       >
                         <span className="step-row-idx">{pad2(i + 1)}</span>
@@ -1754,9 +1755,7 @@ function ScenarioDetailModal({ scenarioId, onClose }: ScenarioDetailModalProps) 
                     <button
                       type="button"
                       key={s.stepId}
-                      className={`step-row ${
-                        s.status === 'FAILED' ? 'fail' : s.status === 'SUCCESS' ? 'ok' : 'idle'
-                      }`}
+                      className={`step-row ${stepRowClass(s.status)}`}
                       onClick={() => setSelectedStepId(s.stepId)}
                     >
                       <span className="step-row-idx">{String(i + 1).padStart(2, '0')}</span>

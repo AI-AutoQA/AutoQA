@@ -530,6 +530,10 @@ export default function AnalysisPage() {
   const progressRestoredRef = useRef(false)
   const incrementalActiveRef = useRef(false)
   const lastDetailStageRef = useRef<string | null>(null)
+  const scenarioReadyRef = useRef(false)
+  useEffect(() => {
+    scenarioReadyRef.current = scenarioReady
+  }, [scenarioReady])
 
   // Restore prior progress state from sessionStorage on mount / reportId change
   useEffect(() => {
@@ -671,23 +675,38 @@ export default function AnalysisPage() {
       progressRestoredRef.current = true
     }
 
-    qaApi
-      .getPipelineState(reportId)
-      .then((data) => {
-        if (cancelled || !data) return
-        applyPipelineState(data)
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        // 404 = TTL 만료, 그 외 = 네트워크 오류. 기존 캐시/WS로 진행.
-        // eslint-disable-next-line no-console
-        console.warn('[QA pipeline-state] 복원 실패', err)
-      })
+    const fetchOnce = () => {
+      qaApi
+        .getPipelineState(reportId)
+        .then((data) => {
+          if (cancelled || !data) return
+          applyPipelineState(data)
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return
+          // 404 = TTL 만료, 그 외 = 네트워크 오류. 기존 캐시/WS로 진행.
+          // eslint-disable-next-line no-console
+          console.warn('[QA pipeline-state] 복원 실패', err)
+        })
+    }
 
+    fetchOnce()
 
+    // WS SCENARIO_GENERATE_DONE를 놓쳤거나, status가 READY_TO_EXECUTE로 전환된
+    // 시점이 마운트보다 늦은 경우를 위해 주기적으로 status를 재확인한다.
+    // scenarioReady가 true가 되면 폴링을 중단.
+    const pollId = window.setInterval(() => {
+      if (cancelled) return
+      if (scenarioReadyRef.current) {
+        window.clearInterval(pollId)
+        return
+      }
+      fetchOnce()
+    }, 5000)
 
     return () => {
       cancelled = true
+      window.clearInterval(pollId)
     }
   }, [reportId])
 

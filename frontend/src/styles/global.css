@@ -1879,21 +1879,13 @@
     margin-right: 6px;
   }
 
-  /* 3-column body */
+  /* 2-column body — 우측 로그 패널 제거로 센터를 넓게. */
   .qalive-grid {
     display: grid;
-    grid-template-columns: 280px minmax(0, 1.4fr) 360px;
+    grid-template-columns: 280px minmax(0, 1fr);
     gap: 16px;
     flex: 1;
     min-height: 0;
-  }
-  @media (max-width: 1280px) {
-    .qalive-grid {
-      grid-template-columns: 1fr 1fr;
-    }
-    .qalive-pages {
-      grid-column: 1 / -1;
-    }
   }
   @media (max-width: 780px) {
     .qalive-grid {

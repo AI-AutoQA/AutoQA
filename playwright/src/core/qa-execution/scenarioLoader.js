@@ -28,7 +28,41 @@ export async function loadAnalysisReport(suite) {
     if (pageReport) return pageReport;
   }
 
+  const dataReport = await tryReadDataReport(jobId);
+  if (dataReport) return dataReport;
+
   return null;
+}
+
+async function tryReadDataReport(jobId) {
+  const dataDir = join(OUTPUTS_DIR, 'data');
+  const candidates = await findFinalReports(dataDir, 3);
+  for (const candidate of candidates) {
+    const report = await tryReadJson(candidate);
+    if (report?.jobId === jobId) return report;
+  }
+  return null;
+}
+
+async function findFinalReports(dir, depth) {
+  if (depth < 0) return [];
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+
+  const found = [];
+  for (const entry of entries) {
+    const fullPath = join(dir, entry.name);
+    if (entry.isFile() && entry.name === 'final-report.json') {
+      found.push(fullPath);
+    } else if (entry.isDirectory()) {
+      found.push(...await findFinalReports(fullPath, depth - 1));
+    }
+  }
+  return found;
 }
 
 async function tryReadFirstPageReport(jobDir) {

@@ -164,7 +164,7 @@ SERVER_ENV = {
     # 서버 스펙(4 vCPU / 16 GB)에 맞게 처리량을 상향 조정합니다.
 
     # BFS가 분석할 최대 페이지 수 (코드 기본값: 20)
-    'MAX_PAGES':                      '50',
+    'MAX_PAGES':                      '200',
 
     # BFS 한 frontier 레벨에서 동시에 분석할 최대 페이지 수 (코드 기본값: 3)
     # Chromium 인스턴스당 ~400 MB 소모 → 4 vCPU 기준 5개가 적절

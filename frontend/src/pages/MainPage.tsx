@@ -216,6 +216,10 @@ export default function MainPage() {
     let bestPercent = 0
     let bestUrl: string | null = null
     let bestStartMs: number | null = null
+    // MainPage 자신의 progress cache 만 신뢰 — autoqa.analysis cache 는
+    // AnalysisPage 가 SCENARIO_GENERATE_DONE 시 percent=100, eta='완료' 로
+    // 셋업해두기 때문에 MainPage 의 전체 진행률과 충돌. fallback 으로 쓰면
+    // 시나리오 생성 이후 단계에서 100% 가 되어버리는 버그가 생긴다.
     try {
       const raw = sessionStorage.getItem(cacheKey)
       if (raw) {
@@ -237,44 +241,61 @@ export default function MainPage() {
     } catch {
       // ignore corrupt cache
     }
-    // AnalysisPage maintains a richer progress cache — fall back to it when
-    // it carries newer percent/stage than our own cache.
-    try {
-      const analysisRaw = sessionStorage.getItem(`autoqa.analysis.${activeReportId}`)
-      if (analysisRaw) {
-        const data = JSON.parse(analysisRaw) as { eta?: string; percent?: number }
-        if (typeof data.percent === 'number' && data.percent > bestPercent) {
-          bestPercent = Math.max(0, Math.min(100, data.percent))
-        }
-        if (
-          typeof data.eta === 'string' &&
-          data.eta &&
-          data.eta !== '대기 중' &&
-          bestMessage === '분석 시작 중'
-        ) {
-          bestMessage = data.eta
-        }
-      }
-    } catch {
-      // ignore
-    }
     setStageMessage(bestMessage)
     setStagePercent(bestPercent)
     setFallbackUrl(bestUrl)
     setFallbackStartMs(bestStartMs)
+
+    let cancelled = false
+    // 재진입 시 권위 있는 현재 상태를 한 번만 가져온다 (폴링 X). WS 는 구독
+    // 시점 이후 이벤트만 받기 때문에, 분석 단계 이후 (시나리오 생성 / 실행)
+    // 에 MainPage 로 돌아왔을 때 cache 만으로는 stale 한 상태가 표시된다.
+    qaApi
+      .getPipelineState(activeReportId)
+      .then((data) => {
+        if (cancelled || !data) return
+        if (data.status === 'COMPLETED') {
+          setStagePercent(100)
+          setStageMessage('실행 완료')
+          setExecuteDone(true)
+          return
+        }
+        if (data.status === 'FAILED' || data.status === 'CANCELLED') {
+          setStageMessage(
+            data.failure_reason ||
+              (data.status === 'CANCELLED' ? '취소됨' : '실패'),
+          )
+          return
+        }
+        if (
+          typeof data.detail_order === 'number' &&
+          data.detail_order !== 900
+        ) {
+          setStagePercent(Math.max(0, Math.min(100, data.detail_order)))
+        }
+        if (data.detail_message) setStageMessage(data.detail_message)
+        if (data.status === 'READY_TO_EXECUTE') {
+          // 시나리오 검토 대기 — analysisDone 만 켜고 percent 는 detail_order(60) 유지
+          setAnalysisDone(true)
+        }
+      })
+      .catch(() => {
+        // 스냅샷 없으면 WS 이벤트만으로 진행
+      })
+
     const handleEvent = (event: QaWsEvent) => {
       if (event.eventType === 'SCENARIO_GENERATE_DONE') {
         setAnalysisDone(true)
-        // /analysis로 다시 들어왔을 때도 "완료" 상태로 보이도록 AnalysisPage의
-        // 캐시에 완료 플래그를 머지해둔다. WS는 지나간 이벤트를 replay 안 함.
+        // /analysis 로 다시 들어왔을 때 버튼이 "시나리오 보기" 로 보이도록
+        // scenarioReady 플래그만 머지한다. percent/eta 는 AnalysisPage 가
+        // 자체적으로 채우므로 여기서 덮어쓰지 않는다 — MainPage 의 progress
+        // 계산에 영향을 주지 않기 위함.
         try {
           const key = `autoqa.analysis.${activeReportId}`
           const existing = sessionStorage.getItem(key)
           const merged = {
             ...(existing ? JSON.parse(existing) : {}),
             scenarioReady: true,
-            percent: 100,
-            eta: '완료',
           }
           sessionStorage.setItem(key, JSON.stringify(merged))
         } catch {
@@ -285,6 +306,8 @@ export default function MainPage() {
         const data = event.data as QaExecuteDoneData | undefined
         if (data) setExecuteSummary(data)
         setExecuteDone(true)
+        setStagePercent(100)
+        setStageMessage('실행 완료')
       }
       if (event.eventType === 'QA_EXECUTE_FAILED') {
         const data = event.data as QaExecuteFailedData | undefined
@@ -306,6 +329,7 @@ export default function MainPage() {
       onExecute: handleEvent,
     })
     return () => {
+      cancelled = true
       client.deactivate()
     }
   }, [isRunning, activeReportId])
@@ -812,10 +836,6 @@ export default function MainPage() {
                   <div className="mb-3.5 flex items-center justify-between gap-2">
                     <span className="font-mono text-sm font-semibold tracking-wide text-ink-dim">
                       {e.date}
-                    </span>
-                    {/* DEBUG: reportId 식별용 — 검증 끝나면 제거 */}
-                    <span className="rounded bg-[rgba(96,165,250,0.18)] px-2 py-0.5 font-mono text-xs font-bold tracking-wider text-[#93c5fd]">
-                      {e.id}
                     </span>
                   </div>
                   <div

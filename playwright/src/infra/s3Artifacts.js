@@ -1,4 +1,4 @@
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -75,6 +75,22 @@ export async function fetchJsonArtifact(s3Url) {
   return JSON.parse(text);
 }
 
+export async function fetchFileArtifact(s3Url, destinationPath) {
+  const { bucket, key } = parseS3Url(s3Url);
+  const response = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  const body = await bodyToBuffer(response.Body);
+  await mkdir(path.dirname(destinationPath), { recursive: true });
+  await writeFile(destinationPath, body);
+  return destinationPath;
+}
+
+export async function deleteS3Artifact(s3Url) {
+  if (!s3Url) return false;
+  const { bucket, key } = parseS3Url(s3Url);
+  await s3Client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+  return true;
+}
+
 export async function uploadPageScreenshotImmediate({ jobId, artifactSafeName, localImagePath, expiresIn = 3600 }) {
   if (!isS3Configured()) return null;
   const bucket = resolveBucket();
@@ -124,8 +140,12 @@ export async function uploadPageAnalysisArtifacts({ jobId, outputPath, finalRepo
     prefix,
   });
   const graphArtifacts = await uploadCrawlGraphArtifacts({ jobId, outputPath, prefix, finalReport: effectiveFinalReport });
+  const authSessionArtifact = await uploadAuthSessionArtifact({ jobId, outputPath, prefix, finalReport: effectiveFinalReport });
   const reportForS3 = attachGraphArtifacts(
-    attachPageImageArtifacts(effectiveFinalReport, pageImageArtifacts),
+    attachAuthSessionArtifact(
+      attachPageImageArtifacts(effectiveFinalReport, pageImageArtifacts),
+      authSessionArtifact,
+    ),
     graphArtifacts,
   );
 
@@ -142,6 +162,7 @@ export async function uploadPageAnalysisArtifacts({ jobId, outputPath, finalRepo
     analysisS3Url,
     pageImageArtifacts,
     graphArtifacts,
+    authSessionArtifact,
     artifactPrefix: buildS3Url(bucket, prefix),
   };
 }
@@ -366,6 +387,41 @@ async function uploadCrawlGraphArtifacts({ jobId, outputPath, prefix, finalRepor
   return files.length ? { ...uploaded, files } : null;
 }
 
+async function uploadAuthSessionArtifact({ jobId, outputPath, prefix, finalReport }) {
+  const authSession = finalReport?.authSession ?? {};
+  if (!authSession.reuseAvailable && !authSession.storageStateGenerated) return null;
+
+  const sourceFileName = authSession.storageStateFileName || `session-${jobId}.json`;
+  const sourcePath = path.join(outputPath, sourceFileName);
+  try {
+    await stat(sourcePath);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      console.warn(`[S3] auth storageState 없음, 업로드 건너뜀 (${sourceFileName})`);
+      return null;
+    }
+    throw error;
+  }
+
+  const fileName = 'storage-state.json';
+  const s3Url = await uploadFileArtifact({
+    jobId,
+    stage: 'analysis',
+    fileName,
+    filePath: sourcePath,
+    key: `${prefix}/private/${fileName}`,
+    contentType: 'application/json; charset=utf-8',
+  });
+
+  return {
+    type: 'auth-storage-state',
+    fileName,
+    localPath: sourceFileName,
+    s3Url,
+    contentType: 'application/json; charset=utf-8',
+  };
+}
+
 function collectPageArtifacts(finalReport) {
   const byName = new Map();
   for (const page of finalReport?.pageReports ?? []) {
@@ -420,6 +476,19 @@ function attachGraphArtifacts(finalReport, graphArtifacts) {
   };
 }
 
+function attachAuthSessionArtifact(finalReport, authSessionArtifact) {
+  if (!authSessionArtifact) return finalReport;
+  return {
+    ...finalReport,
+    authSession: {
+      ...(finalReport?.authSession ?? {}),
+      reuseAvailable: true,
+      storageStateS3Url: authSessionArtifact.s3Url,
+      storageStateArtifact: authSessionArtifact,
+    },
+  };
+}
+
 function resolveGraphLocalPath(outputPath, graphPath, fileName) {
   if (graphPath) {
     const normalized = String(graphPath).replaceAll('\\', '/');
@@ -452,16 +521,21 @@ function parseS3Url(s3Url) {
 }
 
 async function bodyToString(body) {
-  if (!body) return '';
-  if (typeof body.transformToString === 'function') {
-    return body.transformToString('utf8');
+  const buffer = await bodyToBuffer(body);
+  return buffer.toString('utf8');
+}
+
+async function bodyToBuffer(body) {
+  if (!body) return Buffer.alloc(0);
+  if (typeof body.transformToByteArray === 'function') {
+    return Buffer.from(await body.transformToByteArray());
   }
 
   const chunks = [];
   for await (const chunk of body) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
 
 async function ensureJsonFile(filePath, fallbackPayload) {

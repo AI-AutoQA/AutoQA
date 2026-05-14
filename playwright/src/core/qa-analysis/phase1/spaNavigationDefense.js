@@ -407,8 +407,10 @@ export async function waitForPostAuthStability(page, opts = {}) {
 //     passedSignals: string[], // which signal names passed
 //     failedSignals: string[], // which signal names failed
 //     evaluateFailures: number,// how many probe() calls threw
+//     consecutiveEvaluateFailures: number,
 //     waitedMs: number,
 //     reason: string,
+//     preferCdpSnapshot: boolean,
 //   }
 
 /**
@@ -419,6 +421,7 @@ export async function waitForPostAuthStability(page, opts = {}) {
  *   maxWaitMs?:               number,   // total budget (default 12000)
  *   quietWindowMs?:           number,   // quiet window between probe rounds (default 600)
  *   expectedUrl?:             string,   // URL we expect the page to be on (optional)
+ *   maxEvaluateFailuresBeforeFallback?: number, // early fallback threshold (default 5)
  * }} opts
  * @returns {Promise<object>}
  */
@@ -429,13 +432,16 @@ export async function probePostAuthReadiness(page, opts = {}) {
     maxWaitMs            = 12_000,
     quietWindowMs        = 600,
     expectedUrl          = null,
+    maxEvaluateFailuresBeforeFallback = 5,
   } = opts;
 
   const startedAt       = Date.now();
   const deadline        = startedAt + maxWaitMs;
+  const evaluateFallbackThreshold = Math.max(1, Number(maxEvaluateFailuresBeforeFallback) || 5);
   const passedSignals   = new Set();
   const failedSignals   = new Set();
   let evaluateFailures  = 0;
+  let consecutiveEvaluateFailures = 0;
   let consecutivePass   = 0;
   let round             = 0;
 
@@ -477,11 +483,24 @@ export async function probePostAuthReadiness(page, opts = {}) {
       }, minElementCount);
     } catch (err) {
       evaluateFailures++;
+      consecutiveEvaluateFailures++;
       consecutivePass = 0;  // reset — evaluate failures mean context may be unstable
       failedSignals.add('body_present');
       failedSignals.add('title_present');
       failedSignals.add('element_count');
-      console.log(`[post-auth-readiness] evaluate failed (${err.message.slice(0, 80)}) — failures=${evaluateFailures}`);
+      if (consecutiveEvaluateFailures === 1 || consecutiveEvaluateFailures >= evaluateFallbackThreshold) {
+        console.log(`[post-auth-readiness] evaluate unstable (${err.message.slice(0, 80)}) — consecutive=${consecutiveEvaluateFailures}/${evaluateFallbackThreshold}`);
+      }
+      if (consecutiveEvaluateFailures >= evaluateFallbackThreshold) {
+        return _buildPostAuthProbeFallbackResult({
+          startedAt,
+          passedSignals,
+          failedSignals,
+          evaluateFailures,
+          consecutiveEvaluateFailures,
+          reason: `evaluate unstable after ${consecutiveEvaluateFailures} consecutive failure(s)`,
+        });
+      }
       await new Promise((r) => setTimeout(r, quietWindowMs));
       continue;
     }
@@ -491,14 +510,29 @@ export async function probePostAuthReadiness(page, opts = {}) {
     // thrown error so we do not crash on probeResult.hasBody.
     if (!probeResult) {
       evaluateFailures++;
+      consecutiveEvaluateFailures++;
       consecutivePass = 0;
       failedSignals.add('body_present');
       failedSignals.add('title_present');
       failedSignals.add('element_count');
-      console.log(`[post-auth-readiness] evaluate returned null/undefined (context destroyed?) — failures=${evaluateFailures}`);
+      if (consecutiveEvaluateFailures === 1 || consecutiveEvaluateFailures >= evaluateFallbackThreshold) {
+        console.log(`[post-auth-readiness] evaluate returned null/undefined (context destroyed?) — consecutive=${consecutiveEvaluateFailures}/${evaluateFallbackThreshold}`);
+      }
+      if (consecutiveEvaluateFailures >= evaluateFallbackThreshold) {
+        return _buildPostAuthProbeFallbackResult({
+          startedAt,
+          passedSignals,
+          failedSignals,
+          evaluateFailures,
+          consecutiveEvaluateFailures,
+          reason: `evaluate returned no result for ${consecutiveEvaluateFailures} consecutive attempt(s)`,
+        });
+      }
       await new Promise((r) => setTimeout(r, quietWindowMs));
       continue;
     }
+
+    consecutiveEvaluateFailures = 0;
 
     if (probeResult.hasBody)        { passedSignals.add('body_present');  roundPassed++; }
     else                            { failedSignals.add('body_present'); }
@@ -525,6 +559,9 @@ export async function probePostAuthReadiness(page, opts = {}) {
         passedSignals: [...passedSignals],
         failedSignals: [...failedSignals],
         evaluateFailures,
+        consecutiveEvaluateFailures,
+        preferCdpSnapshot: false,
+        earlyFallback: false,
         reason: 'all required signals passed',
       };
     }
@@ -541,6 +578,27 @@ export async function probePostAuthReadiness(page, opts = {}) {
     passedSignals: [...passedSignals],
     failedSignals: [...failedSignals],
     evaluateFailures,
+    consecutiveEvaluateFailures,
+    preferCdpSnapshot: evaluateFailures > 0,
+    earlyFallback: false,
     reason: ready ? 'timeout but basic signals present' : `timeout with ${evaluateFailures} evaluate failure(s)`,
+  };
+}
+
+function _buildPostAuthProbeFallbackResult({ startedAt, passedSignals, failedSignals, evaluateFailures, consecutiveEvaluateFailures, reason }) {
+  const waitedMs = Date.now() - startedAt;
+  const score = passedSignals.size;
+  console.log(`[post-auth-readiness] EARLY FALLBACK — ${reason}; score=${score} evalFail=${evaluateFailures} waited=${waitedMs}ms`);
+  return {
+    ready: false,
+    score,
+    waitedMs,
+    passedSignals: [...passedSignals],
+    failedSignals: [...failedSignals],
+    evaluateFailures,
+    consecutiveEvaluateFailures,
+    preferCdpSnapshot: true,
+    earlyFallback: true,
+    reason,
   };
 }

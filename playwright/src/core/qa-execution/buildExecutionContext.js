@@ -70,6 +70,10 @@ export async function createScenarioContext(browser, defaults, opts = {}) {
     };
   }
 
+  if (defaults.storageStatePath) {
+    contextOptions.storageState = defaults.storageStatePath;
+  }
+
   if (opts.videoDir) {
     contextOptions.recordVideo = {
       dir:  opts.videoDir,

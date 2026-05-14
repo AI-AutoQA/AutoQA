@@ -12,6 +12,16 @@ import { processWithConcurrency } from '../shared/concurrencyPool.js';
 import { prepareSuiteForExecution } from './suitePreprocessor.js';
 
 const QA_RUNS_DIR = 'outputs/qa-runs';
+const AUTH_MODE_ANONYMOUS = 'anonymous';
+const AUTH_MODE_AUTHENTICATED = 'authenticated';
+
+function resolveScenarioAuthMode(scenario) {
+  const explicit = scenario?.authMode ?? scenario?.metadata?.authMode;
+  if (explicit === AUTH_MODE_AUTHENTICATED) return AUTH_MODE_AUTHENTICATED;
+  if (explicit === AUTH_MODE_ANONYMOUS) return AUTH_MODE_ANONYMOUS;
+  if (scenario?.requiresAuth === true) return AUTH_MODE_AUTHENTICATED;
+  return AUTH_MODE_ANONYMOUS;
+}
 
 function makeLogger() {
   const lines = [];
@@ -22,7 +32,7 @@ function makeLogger() {
   return { log, lines };
 }
 
-export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, headless, stopOnFailure, maxParallelScenarios, record = true, runType, selection, onEvent = null } = {}) {
+export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, storageStatePath = null, headless, stopOnFailure, maxParallelScenarios, record = true, runType, selection, onEvent = null } = {}) {
   const { log, lines: executionLog } = makeLogger();
   const emit = async (event) => {
     if (typeof onEvent !== 'function') return;
@@ -105,6 +115,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
 
   // 5. Launch browser (reused, one context per scenario for video isolation)
   log(`브라우저: headless=${suiteDefaults.headless}  baseURL=${suiteDefaults.baseURL}`);
+  if (storageStatePath) log('인증 세션: authMode=authenticated 시나리오에서만 분석 단계 storageState 재사용');
   const browser = await launchBrowser(suiteDefaults);
   const parallelBudget = Math.max(1, Number(suiteDefaults.maxParallelScenarios) || 1);
   log(`브라우저 실행 완료  (record=${record}, 병렬 시나리오=${parallelBudget})`);
@@ -124,11 +135,25 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
       headless,
       stopOnFailure,
     });
+    const scenarioAuthMode = resolveScenarioAuthMode(scenario);
+    const shouldUseStorageState = scenarioAuthMode === AUTH_MODE_AUTHENTICATED && !!storageStatePath;
+    const baseContextDefaults = scenarioAuthMode === AUTH_MODE_AUTHENTICATED
+      ? scenarioDefaults
+      : { ...scenarioDefaults, credentials: undefined };
+    const contextDefaults = shouldUseStorageState
+      ? { ...baseContextDefaults, storageStatePath }
+      : baseContextDefaults;
+    const scenarioCredentials = scenarioAuthMode === AUTH_MODE_AUTHENTICATED
+      ? (credentials ?? executableSuite.credentials ?? {})
+      : {};
 
     const videoDir         = record ? scenarioDir : null;
-    const traceOutputPath  = scenarioDefaults.saveTrace ? join(scenarioDir, 'trace.zip') : null;
+    const traceOutputPath  = contextDefaults.saveTrace ? join(scenarioDir, 'trace.zip') : null;
 
-    log(`\n[${indexInBatch + 1}/${scenarios.length}] 시나리오: ${scenario.scenarioId}  dir=${safeId}  (parallel)`);
+    log(`\n[${indexInBatch + 1}/${scenarios.length}] 시나리오: ${scenario.scenarioId}  authMode=${scenarioAuthMode}  dir=${safeId}  (parallel)`);
+    if (scenarioAuthMode === AUTH_MODE_AUTHENTICATED && !storageStatePath) {
+      log(`┃  ⚠ authenticated 시나리오지만 재사용 가능한 분석 세션이 없어 비로그인 컨텍스트로 실행합니다.`);
+    }
     const scenarioStartedLog = `${indexInBatch + 1}/${scenarios.length}번째 시나리오를 시작합니다: ${scenario.name ?? scenario.title ?? scenario.scenarioId}`;
     await emit({
       eventType: 'EXECUTION_SCENARIO_STARTED',
@@ -141,12 +166,13 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
         scenarioId: scenario.scenarioId ?? null,
         scenarioName: scenario.name ?? scenario.title ?? null,
         scenarioIndex: indexInBatch + 1,
+        authMode: scenarioAuthMode,
       },
     });
 
     let report;
     try {
-      const ctx = await createScenarioContext(browser, scenarioDefaults, {
+      const ctx = await createScenarioContext(browser, contextDefaults, {
         videoDir,
         traceOutputPath,
       });
@@ -155,8 +181,8 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
           suite: executableSuite,
           scenario,
           analysisReport:     analysis,
-          defaults:           scenarioDefaults,
-          credentials:        credentials ?? executableSuite.credentials ?? {},
+          defaults:           contextDefaults,
+          credentials:        scenarioCredentials,
           page:               ctx.page,
           validationWarnings: validation.warnings ?? [],
           outputDir:          scenarioDir,
@@ -195,6 +221,8 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
       };
     }
 
+    report.authMode = report.authMode ?? scenarioAuthMode;
+    report.storageStateApplied = shouldUseStorageState;
     report.outputDir = scenarioDir.replace(/\\/g, '/');
     await writeFile(join(scenarioDir, 'result.json'), JSON.stringify(report, null, 2));
     completedScenarios++;
@@ -211,6 +239,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
         scenarioId: report.scenarioId ?? scenario.scenarioId ?? null,
         scenarioName: report.scenarioName ?? scenario.name ?? scenario.title ?? null,
         scenarioIndex: indexInBatch + 1,
+        authMode: scenarioAuthMode,
         status: report.status ?? null,
         durationMs: report.durationMs ?? null,
       },

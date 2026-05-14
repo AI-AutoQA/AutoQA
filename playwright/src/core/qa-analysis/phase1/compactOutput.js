@@ -447,13 +447,15 @@ function buildCompactTriggerResults(triggerResults) {
 
     const hasNav   = r.navigationDetected;
     const hasAuth  = r.authDetected;
+    const hasSamePageOutcome = r.domChanged || r.modalOpened || r.dropdownOpened || r.tabChanged ||
+      (r.outcomeType && r.outcomeType !== 'no_observable_change');
     // Only count QA-relevant new elements (not raw mutation noise)
     const qaNewElements = (r.deltaLabelNodes ?? []).filter(isQaRelevant);
     const hasMeaningfulDelta = qaNewElements.length > 0;
 
     // Drop triggers with only raw mutations but no QA-relevant new elements
     // and no navigation/auth signal — pure animation/carousel noise
-    if (!hasMeaningfulDelta && !hasNav && !hasAuth) continue;
+    if (!hasMeaningfulDelta && !hasNav && !hasAuth && !hasSamePageOutcome) continue;
 
     const newElements = qaNewElements
       .slice(0, 15)
@@ -476,6 +478,16 @@ function buildCompactTriggerResults(triggerResults) {
       summary:         r.summary,
       newElementCount: qaNewElements.length,
     };
+    if (r.target?.nodeId) entry.targetNodeId = r.target.nodeId;
+    if (r.target?.text) entry.targetText = r.target.text;
+    if (r.target?.functionalCategory) entry.targetCategory = r.target.functionalCategory;
+    if (r.outcomeType) entry.outcomeType = r.outcomeType;
+    if (r.urlChangeKind) entry.urlChangeKind = r.urlChangeKind;
+    if (r.routeChanged != null) entry.routeChanged = !!r.routeChanged;
+    if (r.domChanged != null) entry.domChanged = !!r.domChanged;
+    if (r.modalOpened != null) entry.modalOpened = !!r.modalOpened;
+    if (r.dropdownOpened != null) entry.dropdownOpened = !!r.dropdownOpened;
+    if (r.tabChanged != null) entry.tabChanged = !!r.tabChanged;
     if (newElements.length > 0) entry.newElements = newElements;
     if (hasNav) {
       entry.navigationDetected = true;
@@ -821,9 +833,10 @@ export function buildCompactReport({
 // AI 시나리오 생성기에 전달할 초경량 brief 산출물.
 //
 // 설계 원칙 (REVISED):
-//   - 탐색 단계는 더 이상 동적 인터랙션 결과를 검증하지 않는다.
-//   - brief 는 "이 페이지에서 무엇을 테스트할 가치가 있는가" 만 알려준다.
-//   - 실제 클릭/호버/토글 이후의 결과 검증은 QA 실행 단계가 수행한다.
+//   - 탐색 단계는 안전한 navigation/discovery action 만 짧게 검증한다.
+//   - brief 는 "이 페이지에서 무엇을 테스트할 가치가 있는가" 와
+//     "어떤 상호작용으로 어떤 결과가 관찰/예상되는가" 를 알려준다.
+//   - 데이터 변경 가능성이 있는 기능은 자동 생성 안전성에서 제외한다.
 //
 // 새로운 핵심 출력 = `actionCandidates`
 //   각 후보는 다음을 기술한다:
@@ -834,12 +847,13 @@ export function buildCompactReport({
 //     - 기대 검증 힌트 (assertionHints)
 //     - 직접 navigational 인 경우 targetUrl
 //
-// `triggers` 필드는 더 이상 brief 에 포함되지 않는다 (탐색 단계에서 트리거 실행 안 함).
+// `functionalPaths` 는 actionCandidates 를 시나리오 생성 가능한 경로 단위로
+// 정규화한 primary handoff 이다.
 
 const BRIEF_TOP_PER_CATEGORY  = 5;
 const BRIEF_TOP_CANDIDATES    = 8;
 const BRIEF_TOP_ACTIONS       = 40;
-const BRIEF_VERSION           = '2.1';
+const BRIEF_VERSION           = '2.2';
 
 // ── Candidate-level confidence scoring ───────────────────────────────────────
 //
@@ -1061,6 +1075,7 @@ function toActionCandidate(el) {
     nodeId:               el.id,
     category:             el.category,
     purpose:              el.purpose,
+    actionType:            el.actionType ?? 'click',
     importance:           el.importance ?? 'low',
     interactionModel:     el.interactionModel ?? 'static_action',
     scenarioHints:        SCENARIO_HINTS[el.purpose] ?? [],
@@ -1070,6 +1085,9 @@ function toActionCandidate(el) {
     confidenceBasis:      basis,
     autoScenarioEligible,
   };
+  if (el.tag)                                  candidate.tag       = el.tag;
+  if (el.role)                                 candidate.role      = el.role;
+  if (el.type)                                 candidate.inputType = el.type;
   if (el.text)                                 candidate.text      = el.text;
   if (el.group)                                candidate.group     = el.group;
   if (el.href && /^https?:|^\//.test(el.href)) candidate.targetUrl = el.href;
@@ -1093,6 +1111,273 @@ function toAssertionTarget(el) {
   };
 }
 
+const DATA_MUTATION_PURPOSES = new Set([
+  'auth_action',
+  'form_submit',
+]);
+
+const DATA_MUTATION_TEXT_RE = /(삭제|탈퇴|결제|구매|주문|취소|저장|생성|등록|제출|보내기|수정|변경|승인|반려|delete|remove|withdraw|pay|payment|purchase|buy|order|cancel|save|create|submit|send|update|modify|approve|reject)/i;
+
+function addRuntimeContext(item, authMode, storageStateApplied) {
+  return {
+    ...item,
+    authMode,
+    storageStateApplied,
+  };
+}
+
+function compactPageRef(page, authMode, storageStateApplied) {
+  return {
+    url: page?.finalUrl ?? page?.url ?? null,
+    normalizedPath: page?.normalizedPath ?? null,
+    title: page?.title ?? null,
+    authMode,
+    storageStateApplied,
+  };
+}
+
+function buildTriggerLookup(triggerResults) {
+  const byNodeId = new Map();
+  const byText = new Map();
+  for (const trigger of triggerResults || []) {
+    if (!trigger || typeof trigger !== 'object') continue;
+    if (trigger.targetNodeId && !byNodeId.has(trigger.targetNodeId)) {
+      byNodeId.set(trigger.targetNodeId, trigger);
+    }
+    const text = normalizeBriefText(trigger.targetText);
+    if (text && !byText.has(text)) byText.set(text, trigger);
+  }
+  return { byNodeId, byText };
+}
+
+function findObservedTrigger(candidate, triggerLookup) {
+  if (!candidate || !triggerLookup) return null;
+  if (candidate.nodeId && triggerLookup.byNodeId.has(candidate.nodeId)) {
+    return triggerLookup.byNodeId.get(candidate.nodeId);
+  }
+  const text = normalizeBriefText(candidate.text);
+  if (text && triggerLookup.byText.has(text)) return triggerLookup.byText.get(text);
+  return null;
+}
+
+function normalizeBriefText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function describeInteraction(candidate) {
+  const purpose = candidate.purpose ?? '';
+  const category = candidate.category ?? '';
+  const tag = String(candidate.tag ?? '').toLowerCase();
+  const nodeId = candidate.nodeId ?? null;
+
+  if (purpose === 'search_input') {
+    return {
+      primaryAction: 'fill',
+      sequence: [
+        { type: 'fill', targetNodeId: nodeId, dataKey: 'searchQuery' },
+        { type: 'press', targetNodeId: nodeId, key: 'Enter' },
+      ],
+      inputRequired: true,
+      suggestedData: { searchQuery: candidate.text || '테스트' },
+    };
+  }
+
+  if (category === 'dropdown' && tag === 'select') {
+    return {
+      primaryAction: 'select',
+      sequence: [{ type: 'select', targetNodeId: nodeId, valueSource: 'options[].value' }],
+      inputRequired: true,
+    };
+  }
+
+  if (category === 'checkbox' || purpose === 'toggle_state') {
+    return {
+      primaryAction: 'check',
+      sequence: [{ type: 'check', targetNodeId: nodeId }],
+      inputRequired: false,
+    };
+  }
+
+  const primaryAction = candidate.actionType === 'navigate' ? 'click' : (candidate.actionType ?? 'click');
+  return {
+    primaryAction,
+    sequence: [{ type: primaryAction, targetNodeId: nodeId }],
+    inputRequired: primaryAction === 'fill' || primaryAction === 'select',
+  };
+}
+
+function describeFunctionalOutcome(candidate, observedTrigger, page) {
+  if (observedTrigger) {
+    return {
+      source: 'observed_safe_probe',
+      kind: observedTrigger.outcomeType ?? outcomeKindFromTriggerStatus(observedTrigger.status),
+      status: observedTrigger.status,
+      summary: observedTrigger.summary ?? null,
+      urlChanged: observedTrigger.navigationDetected === true,
+      routeChanged: observedTrigger.routeChanged === true,
+      domChanged: observedTrigger.domChanged === true || (observedTrigger.newElementCount ?? 0) > 0,
+      modalOpened: observedTrigger.modalOpened === true,
+      dropdownOpened: observedTrigger.dropdownOpened === true,
+      tabChanged: observedTrigger.tabChanged === true,
+      targetUrl: observedTrigger.navigatedToUrl ?? candidate.targetUrl ?? null,
+      urlChangeKind: observedTrigger.urlChangeKind ?? null,
+      assertionHints: candidate.assertionHints ?? [],
+    };
+  }
+
+  const purpose = candidate.purpose ?? '';
+  const model = candidate.interactionModel ?? '';
+  const targetUrl = candidate.targetUrl ?? null;
+
+  if (targetUrl) {
+    return {
+      source: 'static_target_url',
+      kind: targetUrlLooksExternal(targetUrl, page?.hostname) ? 'external_navigation' : 'route_navigation',
+      targetUrl,
+      urlChanged: true,
+      routeChanged: true,
+      domChanged: false,
+      assertionHints: candidate.assertionHints ?? [],
+    };
+  }
+
+  if (purpose === 'search_input' || purpose === 'search_submit') {
+    return {
+      source: 'static_interaction_model',
+      kind: 'search_results_after_enter',
+      targetUrl: null,
+      urlChanged: null,
+      routeChanged: null,
+      domChanged: true,
+      assertionHints: candidate.assertionHints?.length ? candidate.assertionHints : ['visible_content_changed'],
+    };
+  }
+
+  const dynamicKindByPurpose = {
+    modal_open: 'modal_opened',
+    modal_close: 'modal_closed',
+    tab_switch: 'tab_content_changed',
+    accordion_toggle: 'region_expanded',
+    dropdown_toggle: 'dropdown_opened',
+    carousel_next: 'slide_changed',
+    carousel_prev: 'slide_changed',
+    expand_more: 'visible_content_changed',
+  };
+
+  if (model === 'deferred_dynamic_check' || dynamicKindByPurpose[purpose]) {
+    return {
+      source: 'static_interaction_model',
+      kind: dynamicKindByPurpose[purpose] ?? 'same_page_content_changed',
+      targetUrl: null,
+      urlChanged: false,
+      routeChanged: false,
+      domChanged: true,
+      assertionHints: candidate.assertionHints ?? [],
+    };
+  }
+
+  return {
+    source: 'static_interaction_model',
+    kind: 'same_page_action',
+    targetUrl: null,
+    urlChanged: false,
+    routeChanged: false,
+    domChanged: false,
+    assertionHints: candidate.assertionHints ?? [],
+  };
+}
+
+function outcomeKindFromTriggerStatus(status) {
+  switch (status) {
+    case 'navigated_to_login_same_host':
+    case 'navigated_to_login_auth_host':
+      return 'auth_gate_navigation';
+    case 'navigated_to_in_scope_page':
+      return 'route_navigation';
+    case 'navigated_out_of_scope':
+      return 'external_navigation';
+    case 'navigated_to_unknown':
+      return 'unknown_navigation';
+    case 'success':
+      return 'same_page_action';
+    default:
+      return 'unverified_action';
+  }
+}
+
+function targetUrlLooksExternal(targetUrl, pageHost) {
+  if (!targetUrl || !pageHost) return false;
+  try {
+    const parsed = new URL(targetUrl, `https://${pageHost}`);
+    return parsed.hostname && parsed.hostname !== pageHost;
+  } catch {
+    return false;
+  }
+}
+
+function assessFunctionalPathSafety(candidate, outcome) {
+  const text = candidate.text ?? '';
+  const purpose = candidate.purpose ?? '';
+  const mutationRisk = DATA_MUTATION_PURPOSES.has(purpose) || DATA_MUTATION_TEXT_RE.test(text);
+  const noObservableOutcome = !outcome.kind || ['same_page_action', 'no_observable_change', 'unverified_action'].includes(outcome.kind);
+  const hasExecutableOutcome = !noObservableOutcome || outcome.domChanged || outcome.urlChanged || outcome.routeChanged;
+  const safeForAutoScenario = candidate.autoScenarioEligible === true && !mutationRisk && hasExecutableOutcome;
+  const reasons = [];
+  if (!candidate.autoScenarioEligible) reasons.push(candidate.exclusionReason ?? 'candidate_not_auto_eligible');
+  if (mutationRisk) reasons.push('possible_data_mutation_or_session_change');
+  if (!hasExecutableOutcome) reasons.push('no_observable_outcome_for_assertion');
+  if (outcome.kind === 'external_navigation') reasons.push('requires_popup_or_external_navigation_guard');
+  return {
+    safeForAutoScenario,
+    dataMutationRisk: mutationRisk,
+    requiresPopupHandling: outcome.kind === 'external_navigation',
+    confidence: candidate.candidateConfidence ?? null,
+    reason: reasons.length ? reasons.join(';') : 'safe_discovery_path',
+  };
+}
+
+function buildFunctionalPaths({ page, actionCandidates, triggerResults, authMode, storageStateApplied }) {
+  const triggerLookup = buildTriggerLookup(triggerResults);
+  const sourcePage = compactPageRef(page, authMode, storageStateApplied);
+
+  return actionCandidates.map((candidate, index) => {
+    const observedTrigger = findObservedTrigger(candidate, triggerLookup);
+    const interaction = describeInteraction(candidate);
+    const outcome = describeFunctionalOutcome(candidate, observedTrigger, page);
+    const safety = assessFunctionalPathSafety(candidate, outcome);
+    return {
+      pathId: `fp-${String(index + 1).padStart(3, '0')}`,
+      authMode,
+      storageStateApplied,
+      sourcePage,
+      feature: {
+        nodeId: candidate.nodeId,
+        text: candidate.text ?? null,
+        category: candidate.category ?? null,
+        purpose: candidate.purpose ?? null,
+        group: candidate.group ?? null,
+      },
+      interaction,
+      outcome,
+      safety,
+      evidence: {
+        candidateConfidence: candidate.candidateConfidence ?? null,
+        confidenceBasis: candidate.confidenceBasis ?? null,
+        observedByProbe: !!observedTrigger,
+        triggerId: observedTrigger?.triggerId ?? null,
+        interactionModel: candidate.interactionModel ?? null,
+        scenarioHints: candidate.scenarioHints ?? [],
+        assertionHints: candidate.assertionHints ?? [],
+      },
+    };
+  }).sort((a, b) => {
+    if (a.safety.safeForAutoScenario !== b.safety.safeForAutoScenario) {
+      return a.safety.safeForAutoScenario ? -1 : 1;
+    }
+    return (b.safety.confidence ?? 0) - (a.safety.confidence ?? 0);
+  });
+}
+
 /**
  * Build a minimal analysis-summary.json suitable for direct AI consumption.
  * Pure function over an already-built compact report.
@@ -1102,6 +1387,8 @@ function toAssertionTarget(el) {
  */
 export function buildAnalysisSummary(compactReport) {
   const elements = Array.isArray(compactReport.elements) ? compactReport.elements : [];
+  const pageAuthMode = compactReport.page?.authContextUsed ? 'authenticated' : 'anonymous';
+  const storageStateApplied = pageAuthMode === 'authenticated';
 
   // ── Legacy `elements` field (kept for backward compatibility) ───────────
   // 카테고리별 대표 N개. 새로운 소비자는 actionCandidates / assertionTargets 를
@@ -1120,6 +1407,8 @@ export function buildAnalysisSummary(compactReport) {
         nodeId:     el.id         ?? null,
         category:   cat,
         importance: el.importance ?? null,
+        authMode:   pageAuthMode,
+        storageStateApplied,
       };
       if (el.text)    entry.text    = el.text;
       if (el.purpose) entry.purpose = el.purpose;
@@ -1132,6 +1421,7 @@ export function buildAnalysisSummary(compactReport) {
   const actionCandidates = elements
     .map(toActionCandidate)
     .filter(Boolean)
+    .map((candidate) => addRuntimeContext(candidate, pageAuthMode, storageStateApplied))
     .sort((a, b) => priorityOf(b) - priorityOf(a))
     .slice(0, BRIEF_TOP_ACTIONS);
 
@@ -1139,6 +1429,7 @@ export function buildAnalysisSummary(compactReport) {
   const assertionTargets = elements
     .map(toAssertionTarget)
     .filter(Boolean)
+    .map((target) => addRuntimeContext(target, pageAuthMode, storageStateApplied))
     .sort((a, b) => (IMPORTANCE_WEIGHT[b.importance] ?? 0) - (IMPORTANCE_WEIGHT[a.importance] ?? 0))
     .slice(0, 15);
 
@@ -1180,9 +1471,18 @@ export function buildAnalysisSummary(compactReport) {
 
   const intro = compactReport.pageReadiness?.introOverlay ?? null;
 
+  const functionalPaths = buildFunctionalPaths({
+    page: compactReport.page,
+    actionCandidates,
+    triggerResults: Array.isArray(compactReport.triggerResults) ? compactReport.triggerResults : [],
+    authMode: pageAuthMode,
+    storageStateApplied,
+  }).slice(0, BRIEF_TOP_ACTIONS);
+
   // ── Candidate eligibility summary ────────────────────────────────────────────
   const directCandidateCount = actionCandidates.filter((c) => c.autoScenarioEligible).length;
   const recheckCandidateCount = actionCandidates.filter((c) => !c.autoScenarioEligible).length;
+  const safeFunctionalPathCount = functionalPaths.filter((p) => p.safety?.safeForAutoScenario === true).length;
 
   return {
     briefVersion: BRIEF_VERSION,
@@ -1192,6 +1492,8 @@ export function buildAnalysisSummary(compactReport) {
       title:          compactReport.page?.title    ?? null,
       hostname:       compactReport.page?.hostname ?? null,
       normalizedPath: compactReport.page?.normalizedPath ?? null,
+      authMode:       pageAuthMode,
+      storageStateApplied,
     },
     pageReadiness: {
       requiresWaitBeforeAssertions: !!compactReport.pageReadiness?.requiresWaitBeforeAssertions,
@@ -1202,6 +1504,7 @@ export function buildAnalysisSummary(compactReport) {
     // ── NEW primary outputs ────────────────────────────────────────────────
     actionCandidates,
     assertionTargets,
+    functionalPaths,
 
     // ── Legacy elements list (kept for backward compatibility) ────────────
     elements: briefElements,
@@ -1224,18 +1527,20 @@ export function buildAnalysisSummary(compactReport) {
       summaryFirstRequired:                 true,
       directScenarioFromBriefAlone:         false,
       autoEligibleCandidateCount:           directCandidateCount,
+      safeFunctionalPathCount,
       recheckRequiredCandidateCount:        recheckCandidateCount,
-      note: 'Apply site-summary.json directGenerationAllowed / requiresPageBriefRecheck before consuming this brief. Filter actionCandidates to autoScenarioEligible=true for direct use. Candidates with autoScenarioEligible=false require manual review or summary-level recheck first.',
+      note: 'Apply site-summary.json directGenerationAllowed / requiresPageBriefRecheck before consuming this brief. Prefer functionalPaths where safety.safeForAutoScenario=true. If functionalPaths are absent, filter actionCandidates to autoScenarioEligible=true. Candidates with autoScenarioEligible=false require manual review or summary-level recheck first.',
     },
 
     // ── Exploration policy ────────────────────────────────────────────────
-    // Exploration phase NEVER executes triggers. Any element classified as
-    // `interactionModel: deferred_dynamic_check` must be validated by the
+    // Exploration phase only executes isolated safe-discovery probes. Any
+    // unprobed deferred_dynamic_check element must still be validated by the
     // QA executor — its assertionHints describe what to look for.
     explorationPolicy: {
       dynamicExpansionDuringCrawl: false,
+      safeDiscoveryProbeDuringCrawl: true,
       deferredDynamicCheckCount:   deferredDynamicCount,
-      note: 'Exploration is candidate-discovery only. Dynamic verification (accordions, tabs, modals, dropdowns, carousels) is deferred to the QA execution phase.',
+      note: 'Exploration is safe candidate-discovery only. Navigation/modal/tab/dropdown probes run in isolated contexts when selected; destructive or data-mutating actions are not executed. Unprobed dynamic verification is deferred to the QA execution phase.',
     },
 
     counts: {
@@ -1243,6 +1548,8 @@ export function buildAnalysisSummary(compactReport) {
       briefElements:         briefElements.length,
       actionCandidates:      actionCandidates.length,
       assertionTargets:      assertionTargets.length,
+      functionalPaths:       functionalPaths.length,
+      safeFunctionalPaths:   safeFunctionalPathCount,
       nextCandidates:        candidates.length,
       interactionBreakdown,
     },

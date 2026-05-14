@@ -2,7 +2,7 @@
  * core/runAnalysis.js
  *
  * Orchestrates a single-page analysis: Phase 1 (DOM extraction + trigger
- * exploration) → graph update → Phase 3 (URL extraction + pre-flight).
+      if (result.newNodes?.length > 0 || result.mutationCount > 0 || result.domChanged || result.modalOpened || result.dropdownOpened || result.tabChanged) changedCount++;
  *
  * One URL in → artifacts + graph update out.
  * Does NOT recurse into discovered URLs — that is crawlRunner's job.
@@ -97,8 +97,12 @@ const CONFIG = {
   POST_AUTH_READY_QUIET_WINDOW_MS:        parseInt(process.env.POST_AUTH_READY_QUIET_WINDOW || '600',   10),
   MIN_EVALUATE_SUCCESSES_BEFORE_ANALYSIS: parseInt(process.env.MIN_EVALUATE_SUCCESSES       || '2',     10),
   MAX_POST_AUTH_READINESS_WAIT_MS:        parseInt(process.env.MAX_POST_AUTH_READINESS_WAIT  || '12000', 10),
+  POST_AUTH_MAX_EVALUATE_FAILURES:        parseInt(process.env.POST_AUTH_MAX_EVALUATE_FAILURES || '5',   10),
   AUTOMATION_CHALLENGE_DETECTION_ENABLED: process.env.AUTOMATION_CHALLENGE_DETECTION !== 'false',
   STOP_ON_AUTOMATION_CHALLENGE: process.env.STOP_ON_AUTOMATION_CHALLENGE !== 'false',
+  NAV_TRIGGER_DISCOVERY_ENABLED: process.env.NAV_TRIGGER_DISCOVERY !== 'false',
+  MAX_NAV_TRIGGER_PROBES:        parseInt(process.env.MAX_NAV_TRIGGER_PROBES || '6', 10),
+  NAV_TRIGGER_TIMEOUT_MS:        parseInt(process.env.NAV_TRIGGER_TIMEOUT_MS || '8000', 10),
   // Attempt one fresh-context retry when DOM extraction returns 0 nodes
   ANALYSIS_RETRY_ON_EMPTY_DOM:    process.env.ANALYSIS_RETRY_ON_EMPTY_DOM !== 'false',
   // Output mode: 'compact' (default, QA-oriented) | 'debug' (full extraction detail)
@@ -274,6 +278,7 @@ export async function runAnalysis({
     let linksExtractedAtUrl       = null;
     let linksExtractedAtTime      = null;
     let postAuthDomProbeResult    = null;
+    let preferCdpSnapshotExtraction = false;
 
     baseCtx = await createFreshContext(browser, { storageState: storageStatePath, blockResources });
     // Nav defense starts in ALLOW mode — SPA can redirect freely during initial load
@@ -329,23 +334,39 @@ export async function runAnalysis({
           maxWaitMs:            CONFIG.MAX_POST_AUTH_READINESS_WAIT_MS,
           quietWindowMs:        CONFIG.POST_AUTH_READY_QUIET_WINDOW_MS,
           expectedUrl:          finalEffectiveAnalysisUrl,
+          maxEvaluateFailuresBeforeFallback: CONFIG.POST_AUTH_MAX_EVALUATE_FAILURES,
         });
         if (!postAuthDomProbeResult.ready) {
           console.log(`[post-auth-readiness] WARNING — DOM not ready: ${postAuthDomProbeResult.reason}`);
           if (!analysisQualityNote) {
-            analysisQualityNote =
-              `post-auth DOM readiness probe failed (${postAuthDomProbeResult.reason}); ` +
-              `evaluate failures=${postAuthDomProbeResult.evaluateFailures} — extraction may be empty`;
+            analysisQualityNote = postAuthDomProbeResult.preferCdpSnapshot
+              ? `post-auth evaluate context unstable (${postAuthDomProbeResult.reason}); CDP snapshot extraction preferred`
+              : `post-auth DOM readiness probe failed (${postAuthDomProbeResult.reason}); ` +
+                `evaluate failures=${postAuthDomProbeResult.evaluateFailures} — extraction may be empty`;
           }
         } else {
           console.log(`[post-auth-readiness] ready — score=${postAuthDomProbeResult.score} waited=${postAuthDomProbeResult.waitedMs}ms`);
         }
+        preferCdpSnapshotExtraction = postAuthDomProbeResult.preferCdpSnapshot === true;
       }
     }
 
     // Render readiness check — gates Phase 1 until the page has settled sufficiently
-    console.log('[render-readiness] checking …');
-    const readinessResult = await checkRenderReadiness(basePage);
+    let readinessResult;
+    if (preferCdpSnapshotExtraction) {
+      console.log('[render-readiness] skipped — post-auth evaluate context is unstable; CDP snapshot fallback preferred');
+      readinessResult = {
+        degradedMode: true,
+        readinessScore: 0,
+        passedSignals: 0,
+        totalSignals: 0,
+        message: 'skipped because post-auth evaluate context is unstable; CDP snapshot fallback preferred',
+        warnings: [postAuthDomProbeResult?.reason ?? 'post-auth evaluate context unstable'],
+      };
+    } else {
+      console.log('[render-readiness] checking …');
+      readinessResult = await checkRenderReadiness(basePage);
+    }
     if (CONFIG.OUTPUT_MODE !== 'compact') {
       await writeJson(path.join(outDir, 'render-readiness.json'), readinessResult);
     }
@@ -556,41 +577,70 @@ export async function runAnalysis({
       extractStaticNodes:   { degraded: false, reason: null },
       getPageLinks:         { degraded: false, reason: null },
     };
+    let liteExtractionUsed = false;
+    let locatorFallbackExtractionUsed = false;
+    let cdpSnapshotExtractionUsed = false;
 
     console.log('[phase1] extracting static nodes, metadata and links …');
-    const pageMeta = (await getPageMeta(basePage).catch((err) => {
-      if (_isNavErr(err)) {
-        const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
-        console.log(`[phase1] getPageMeta: ${msg} — using fallback`);
-        evaluateDegradation.getPageMeta = { degraded: true, reason: msg };
-        return null;
-      }
-      throw err;
-    })) ?? { finalUrl: requestUrl, title: '', description: '', lang: '', canonical: null,
-             ogUrl: null, viewport: null, robots: null, metaTags: [] };
+    let pageMeta = { finalUrl: finalEffectiveAnalysisUrl || requestUrl, title: '', description: '', lang: '', canonical: null,
+                     ogUrl: null, viewport: null, robots: null, metaTags: [] };
+    let nodeResult = { nodes: [], droppedNodes: [], visibilityMismatches: [] };
+    let pageLinks = { anchors: [], areas: [], formActions: [] };
 
-    const nodeResult = (await extractStaticNodes(basePage, CONFIG.NODE_FILTER).catch((err) => {
-      if (_isNavErr(err)) {
-        const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
-        console.log(`[phase1] extractStaticNodes: ${msg} — using empty result`);
-        evaluateDegradation.extractStaticNodes = { degraded: true, reason: msg };
-        return null;
+    if (preferCdpSnapshotExtraction) {
+      const reason = postAuthDomProbeResult?.reason ?? 'post-auth evaluate context unstable';
+      console.log(`[phase1-cdp] post-auth evaluate unstable — skipping JS DOM extraction and using CDP snapshot first (${reason})`);
+      evaluateDegradation.getPageMeta = { degraded: true, reason: `skipped_due_to_unstable_evaluate_context:${reason}` };
+      evaluateDegradation.extractStaticNodes = { degraded: true, reason: `cdp_snapshot_preferred:${reason}` };
+      evaluateDegradation.getPageLinks = { degraded: true, reason: `skipped_due_to_unstable_evaluate_context:${reason}` };
+      const cdpResult = await extractStaticNodesCdpSnapshotFallback(basePage);
+      if (cdpResult.nodes.length > 0) {
+        nodeResult = cdpResult;
+        cdpSnapshotExtractionUsed = true;
+        evaluateDegradation.extractStaticNodes.cdpSnapshotRecovery = true;
+        console.log(`[phase1-cdp] recovered ${cdpResult.nodes.length} nodes via early CDP DOMSnapshot (layout=${cdpResult.cdpSnapshotStats?.layoutCount ?? 0})`);
+      } else {
+        nodeResult = cdpResult;
+        console.log(`[phase1-cdp] early CDP snapshot yielded 0 nodes (${cdpResult.extractedVia}) — falling back to JS extraction`);
       }
-      throw err;
-    })) ?? { nodes: [], droppedNodes: [], visibilityMismatches: [] };
+    }
+
+    if (!cdpSnapshotExtractionUsed) {
+      pageMeta = (await getPageMeta(basePage).catch((err) => {
+        if (_isNavErr(err)) {
+          const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
+          console.log(`[phase1] getPageMeta: ${msg} — using fallback`);
+          evaluateDegradation.getPageMeta = { degraded: true, reason: msg };
+          return null;
+        }
+        throw err;
+      })) ?? pageMeta;
+
+      nodeResult = (await extractStaticNodes(basePage, CONFIG.NODE_FILTER).catch((err) => {
+        if (_isNavErr(err)) {
+          const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
+          console.log(`[phase1] extractStaticNodes: ${msg} — using empty result`);
+          evaluateDegradation.extractStaticNodes = { degraded: true, reason: msg };
+          return null;
+        }
+        throw err;
+      })) ?? { nodes: [], droppedNodes: [], visibilityMismatches: [] };
+    }
     // Record URL/time after static node extraction
     staticNodesExtractedAtUrl  = (() => { try { return basePage.url(); } catch { return finalEffectiveAnalysisUrl; } })();
     staticNodesExtractedAtTime = new Date().toISOString();
 
-    const pageLinks = (await getPageLinks(basePage).catch((err) => {
-      if (_isNavErr(err)) {
-        const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
-        console.log(`[phase1] getPageLinks: ${msg} — using empty result`);
-        evaluateDegradation.getPageLinks = { degraded: true, reason: msg };
-        return null;
-      }
-      throw err;
-    })) ?? { anchors: [], areas: [], formActions: [] };
+    if (!preferCdpSnapshotExtraction || !cdpSnapshotExtractionUsed) {
+      pageLinks = (await getPageLinks(basePage).catch((err) => {
+        if (_isNavErr(err)) {
+          const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
+          console.log(`[phase1] getPageLinks: ${msg} — using empty result`);
+          evaluateDegradation.getPageLinks = { degraded: true, reason: msg };
+          return null;
+        }
+        throw err;
+      })) ?? pageLinks;
+    }
     // Record URL/time after link extraction
     linksExtractedAtUrl  = (() => { try { return basePage.url(); } catch { return finalEffectiveAnalysisUrl; } })();
     linksExtractedAtTime = new Date().toISOString();
@@ -609,9 +659,6 @@ export async function runAnalysis({
     }
 
     // Lite-mode fallback: when full extraction degraded, try fast semantic-only extraction on same page.
-    let liteExtractionUsed = false;
-    let locatorFallbackExtractionUsed = false;
-    let cdpSnapshotExtractionUsed = false;
     if (nodeResult.nodes.length === 0 && evaluateDegradation.extractStaticNodes.degraded) {
       console.log('[phase1-lite] full extraction degraded — trying lite semantic fallback on same page …');
       const liteResult = await extractStaticNodesLite(basePage);
@@ -734,6 +781,7 @@ export async function runAnalysis({
           maxWaitMs:            CONFIG.MAX_POST_AUTH_READINESS_WAIT_MS,
           quietWindowMs:        CONFIG.POST_AUTH_READY_QUIET_WINDOW_MS,
           expectedUrl:          retryStability.finalUrl,
+          maxEvaluateFailuresBeforeFallback: CONFIG.POST_AUTH_MAX_EVALUATE_FAILURES,
         });
         console.log(`[phase1-retry] DOM probe: ready=${retryReadiness.ready} score=${retryReadiness.score}`);
 
@@ -973,18 +1021,38 @@ export async function runAnalysis({
       console.log(`[phase1] visibility-debug.json saved — ${visibilityMismatches.length} mismatch(es)`);
     }
 
-    // ── Trigger exploration: DISABLED ─────────────────────────────────────────
-    // Per requirements, baseline analysis must proceed directly to the final
-    // report. No trigger candidates are discovered or executed; downstream
-    // counters and report fields use empty stubs.
-    // Context is closed after final defense-state collection below.
+    // ── Lightweight navigation trigger discovery ─────────────────────────────
+    // Heavy UI mutation exploration remains disabled. This pass only probes a
+    // tiny set of navigation-looking buttons/links in isolated contexts so SPA
+    // routes such as button-driven /login or /main can join the BFS queue.
 
-    const allCandidates = [];
-    const triggerResults = [];
+    const allCandidates = CONFIG.NAV_TRIGGER_DISCOVERY_ENABLED
+      ? selectNavigationTriggerCandidates(allNodes, CONFIG.MAX_NAV_TRIGGER_PROBES)
+      : [];
+    let triggerResults = [];
     const triggerMetrics = {
       workers: 0, totalMs: 0, contextCreateMs: 0, navigateMs: 0,
       runTriggerMs: 0, perTriggerMs: [],
     };
+
+    if (allCandidates.length > 0) {
+      console.log(`[phase1] probing ${allCandidates.length} navigation trigger candidate(s)`);
+      const probe = await probeNavigationTriggers({
+        browser,
+        requestUrl,
+        originalUrl,
+        rootHost,
+        candidates: allCandidates,
+        storageStatePath,
+        blockResources,
+        timeoutMs: CONFIG.NAV_TRIGGER_TIMEOUT_MS,
+      });
+      triggerResults = probe.results;
+      triggerMetrics.workers = 1;
+      triggerMetrics.totalMs = probe.totalMs;
+      triggerMetrics.runTriggerMs = probe.totalMs;
+      triggerMetrics.perTriggerMs = probe.perTriggerMs;
+    }
 
     let executedCount = 0, changedCount = 0, navigatedAwayCount = 0;
     let navigatedToLoginSameHostCount = 0;
@@ -995,6 +1063,7 @@ export async function runAnalysis({
     let authDetectedTriggerCount      = 0;
 
     for (const result of triggerResults) {
+      if (result.status !== 'skipped') executedCount++;
       switch (result.status) {
         case 'navigated_to_login_same_host': navigatedToLoginSameHostCount++; navigatedAwayCount++; break;
         case 'navigated_to_login_auth_host': navigatedToLoginAuthHostCount++; navigatedAwayCount++; break;
@@ -1003,8 +1072,6 @@ export async function runAnalysis({
         case 'navigated_to_unknown':         navigatedToUnknownCount++;        navigatedAwayCount++; break;
         // Legacy status — kept for backward compatibility with any stored results
         case 'navigated_away':               navigatedAwayCount++; break;
-        default:
-          if (result.status !== 'skipped') executedCount++;
       }
       if (result.authDetected)                               authDetectedTriggerCount++;
       if (result.newNodes?.length > 0 || result.mutationCount > 0) changedCount++;
@@ -1059,11 +1126,15 @@ export async function runAnalysis({
         stabilizationSucceeded: stabResult.stabilizationSucceeded,
         partiallyBlocked:      stabResult.partiallyBlocked,
       },
+      postAuthEvaluateUnstable:       preferCdpSnapshotExtraction,
+      postAuthEvaluateFailureCount:   postAuthDomProbeResult?.evaluateFailures ?? 0,
+      postAuthEvaluateEarlyFallback:  postAuthDomProbeResult?.earlyFallback === true,
       evaluateDegradation,
       fallbackExtraction: {
         liteExtractionUsed,
         locatorFallbackExtractionUsed,
         cdpSnapshotExtractionUsed,
+        cdpSnapshotPreferred: preferCdpSnapshotExtraction,
         extractedVia: nodeResult.extractedVia ?? null,
       },
     };
@@ -1478,6 +1549,9 @@ export async function runAnalysis({
               passedSignals:   postAuthDomProbeResult.passedSignals,
               failedSignals:   postAuthDomProbeResult.failedSignals,
               evaluateFailures:postAuthDomProbeResult.evaluateFailures,
+              consecutiveEvaluateFailures: postAuthDomProbeResult.consecutiveEvaluateFailures ?? 0,
+              preferCdpSnapshot: postAuthDomProbeResult.preferCdpSnapshot === true,
+              earlyFallback:    postAuthDomProbeResult.earlyFallback === true,
               reason:          postAuthDomProbeResult.reason,
             }
           : null,
@@ -1500,6 +1574,7 @@ export async function runAnalysis({
         liteExtractionUsed,
         locatorFallbackExtractionUsed,
         cdpSnapshotExtractionUsed,
+        cdpSnapshotPreferred: preferCdpSnapshotExtraction,
         // Quality gate fields
         phase1QualityState:       finalQuality.phase1QualityState,
         domExtractionSucceeded:   finalQuality.domExtractionSucceeded,
@@ -1535,9 +1610,9 @@ export async function runAnalysis({
           role: n.role, selectorHint: n.selectorHint, bbox: n.bbox, group: n.group,
         })),
         triggerCandidates: allCandidates.map((c) => ({
-          triggerId: c.triggerId, action: c.triggerType, text: c.text,
-          role: c.role, selectorHint: c.selectorHint, bbox: c.bbox,
-          priority: c.priority, reason: c.reason,
+          triggerId: c.triggerId, action: c.action, text: c.target?.text ?? null,
+          role: c.target?.role ?? null, selectorHint: c.target?.selectorHint ?? null, bbox: c.target?.bbox ?? null,
+          priority: c.priorityScore ?? null, reason: c.reason ?? null,
           probeMode: c.probeMode ?? null,
           authSensitiveHint: c.authSensitiveHint ?? false,
         })),
@@ -1802,6 +1877,423 @@ function buildManualVerificationReport({
     candidateSummary: null,
     queueSummary: null,
   };
+}
+
+const NAV_TRIGGER_ALLOW_RE = /로그인|이미\s*계정|회원가입|시작|무료로\s*시작|계속|다음|자세히|보기|열기|이동|마이페이지|대시보드|login|log\s*in|sign\s*in|sign\s*up|already\s+have|start|continue|next|details?|learn\s+more|view|open|dashboard|my\s*page/i;
+const NAV_TRIGGER_BLOCK_RE = /로그아웃|삭제|탈퇴|결제|구매|주문|취소|저장|생성|제출|보내기|logout|log\s*out|delete|remove|withdraw|pay|payment|purchase|buy|order|cancel|save|create|submit|send/i;
+const AUTH_URL_PATH_RE = /\/(login|signin|sign-in|sign_in|auth|oauth|sso|account\/login|session\/new|users\/sign_in)(?:\/|$)/i;
+const AUTH_URL_HOST_RE = /^(accounts|login|auth|sso|id|passport)\./i;
+const SAFE_DISCOVERY_CATEGORIES = new Set(['login', 'nav', 'link', 'tab', 'dropdown', 'modal', 'pagination']);
+
+function selectNavigationTriggerCandidates(nodes, maxCount) {
+  const candidates = [];
+  const seen = new Set();
+
+  for (const node of nodes || []) {
+    if (!node || typeof node !== 'object') continue;
+    const text = normalizeProbeText(node.text ?? node.accessibleName ?? node.label ?? '');
+    if (!text || text.length > 90) continue;
+    if (NAV_TRIGGER_BLOCK_RE.test(text)) continue;
+
+    const tag = String(node.tagName ?? '').toLowerCase();
+    const role = String(node.role ?? '').toLowerCase();
+    const category = String(node.functionalCategory ?? '').toLowerCase();
+    const interactive = tag === 'button' || tag === 'a' || role === 'button' || role === 'link' || category === 'button' || SAFE_DISCOVERY_CATEGORIES.has(category);
+    if (!interactive) continue;
+
+    const hasHref = typeof node.href === 'string' && node.href.trim().length > 0;
+    const safeDiscoveryCategory = SAFE_DISCOVERY_CATEGORIES.has(category) && category !== 'link';
+    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'login' || category === 'nav' || (category === 'link' && hasHref);
+    if (!looksNavigational && !safeDiscoveryCategory) continue;
+
+    const key = `${tag}|${role}|${category}|${text.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const authSensitiveHint = /로그인|이미\s*계정|login|log\s*in|sign\s*in|already\s+have/i.test(text) || category === 'login';
+    const discoveryBonus = safeDiscoveryCategory ? 30 : 0;
+    const hrefBonus = hasHref ? 15 : 0;
+    const score = (authSensitiveHint ? 100 : 0) + discoveryBonus + hrefBonus + (tag === 'button' || role === 'button' ? 20 : 0) + Math.min(20, text.length);
+    candidates.push({
+      triggerId: `nav-probe-${candidates.length + 1}`,
+      action: 'click',
+      probeMode: safeDiscoveryCategory && !looksNavigational ? 'safe_discovery' : 'navigation_or_discovery',
+      authSensitiveHint,
+      priorityScore: score,
+      target: {
+        nodeId: node.nodeId ?? node.id ?? null,
+        tagName: tag || null,
+        role: role || null,
+        text,
+        href: node.href ?? null,
+        selectorHint: node.selectorHint ?? null,
+        group: node.group ?? null,
+        bbox: node.bbox ?? null,
+        functionalCategory: node.functionalCategory ?? null,
+      },
+    });
+  }
+
+  return candidates
+    .sort((a, b) => b.priorityScore - a.priorityScore)
+    .slice(0, Math.max(0, Number(maxCount) || 0))
+    .map((candidate, index) => ({ ...candidate, triggerId: `nav-probe-${index + 1}` }));
+}
+
+async function probeNavigationTriggers({
+  browser,
+  requestUrl,
+  originalUrl,
+  rootHost,
+  candidates,
+  storageStatePath,
+  blockResources,
+  timeoutMs,
+}) {
+  const started = Date.now();
+  const results = [];
+  const perTriggerMs = [];
+
+  for (const candidate of candidates) {
+    const t0 = Date.now();
+    const result = await probeSingleNavigationTrigger({
+      browser,
+      requestUrl,
+      originalUrl,
+      rootHost,
+      candidate,
+      storageStatePath,
+      blockResources,
+      timeoutMs,
+    });
+    perTriggerMs.push(Date.now() - t0);
+    results.push(result);
+    console.log(`[phase1] navigation probe ${candidate.triggerId} → ${result.status} | ${result.summary}`);
+  }
+
+  return { results, totalMs: Date.now() - started, perTriggerMs };
+}
+
+async function probeSingleNavigationTrigger({
+  browser,
+  requestUrl,
+  originalUrl,
+  rootHost,
+  candidate,
+  storageStatePath,
+  blockResources,
+  timeoutMs,
+}) {
+  let ctx = null;
+  const startedAt = new Date().toISOString();
+  const t0 = Date.now();
+
+  try {
+    ctx = await createFreshContext(browser, {
+      ...(storageStatePath ? { storageState: storageStatePath } : {}),
+      blockResources,
+    });
+    const page = await ctx.newPage();
+    await navigateTo(page, requestUrl);
+
+    const beforeUrl = page.url();
+    const beforeState = await captureProbeState(page);
+    const locator = await resolveProbeLocator(page, candidate);
+    if (!locator) {
+      return buildProbeResult(candidate, {
+        status: 'skipped',
+        summary: 'target not found for navigation probe',
+        startedAt,
+        durationMs: Date.now() - t0,
+      });
+    }
+
+    await locator.click({ timeout: Math.min(4_000, timeoutMs) });
+    await Promise.race([
+      page.waitForURL((url) => stripUrlHash(url.href) !== stripUrlHash(beforeUrl), { timeout: timeoutMs }).catch(() => null),
+      page.waitForTimeout(1_200),
+    ]);
+    await waitForPageSettled(page, { networkIdleTimeoutMs: 2_000, stabilityTimeoutMs: 1_000 }).catch(() => {});
+
+    const afterUrl = page.url();
+    const afterState = await captureProbeState(page);
+    const classification = classifyProbeNavigation({ beforeUrl, afterUrl, beforeState, afterState, candidate, originalUrl, rootHost });
+    return buildProbeResult(candidate, {
+      ...classification,
+      startedAt,
+      durationMs: Date.now() - t0,
+    });
+  } catch (err) {
+    return buildProbeResult(candidate, {
+      status: 'skipped',
+      summary: `navigation probe failed: ${err.message}`,
+      startedAt,
+      durationMs: Date.now() - t0,
+    });
+  } finally {
+    if (ctx) await ctx.close().catch(() => {});
+  }
+}
+
+async function resolveProbeLocator(page, candidate) {
+  const text = candidate.target?.text;
+  if (!text) return null;
+
+  const textLiteral = cssTextLiteral(text);
+  const locators = [
+    page.getByRole('button', { name: text }).first(),
+    page.getByRole('link', { name: text }).first(),
+    page.locator(`button:has-text(${textLiteral})`).first(),
+    page.locator(`[role="button"]:has-text(${textLiteral})`).first(),
+    page.locator(`a:has-text(${textLiteral})`).first(),
+    page.getByText(text, { exact: true }).first(),
+  ];
+
+  for (const locator of locators) {
+    try {
+      if ((await locator.count()) > 0 && await locator.isVisible()) return locator;
+    } catch (_) {}
+  }
+
+  return null;
+}
+
+async function captureProbeState(page) {
+  try {
+    return await page.evaluate(() => {
+      const isVisible = (el) => {
+        if (!el || !el.isConnected) return false;
+        const style = window.getComputedStyle(el);
+        if (!style || style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+      const text = document.body?.innerText || '';
+      let hash = 0;
+      for (let i = 0; i < Math.min(text.length, 4000); i++) {
+        hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+      }
+      const dialogs = [...document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"], .modal, .popup, .layer, .overlay')]
+        .filter(isVisible);
+      const expanded = [...document.querySelectorAll('[aria-expanded="true"], details[open], select:focus')]
+        .filter(isVisible);
+      const selectedTabs = [...document.querySelectorAll('[role="tab"][aria-selected="true"], .active, .selected, .on')]
+        .filter(isVisible)
+        .slice(0, 8)
+        .map((el) => (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 80))
+        .join('|');
+      return {
+        url: location.href,
+        title: document.title || '',
+        bodyTextLength: text.length,
+        bodyTextHash: hash,
+        dialogCount: dialogs.length,
+        expandedCount: expanded.length,
+        selectedTabSignature: selectedTabs,
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+function classifyProbeNavigation({ beforeUrl, afterUrl, beforeState, afterState, candidate, originalUrl, rootHost }) {
+  if (beforeUrl === afterUrl) {
+    return classifySamePageProbeOutcome({ beforeState, afterState, candidate });
+  }
+
+  let parsed;
+  try { parsed = new URL(afterUrl); } catch {
+    return {
+      status: 'navigated_to_unknown',
+      navigationDetected: true,
+      navigatedToUrl: afterUrl,
+      outcomeType: 'unknown_navigation',
+      urlChangeKind: 'unknown_url_change',
+      routeChanged: true,
+      summary: `navigation detected but destination URL could not be parsed: ${afterUrl}`,
+    };
+  }
+
+  const authLike = isAuthLikeUrl(afterUrl, rootHost);
+  const sameHost = parsed.hostname === rootHost;
+  const urlChangeKind = classifyUrlChangeKind(beforeUrl, afterUrl, rootHost);
+  const routeChanged = sameHost && urlChangeKind !== 'unknown_url_change';
+  if (sameHost && authLike) {
+    return {
+      status: 'navigated_to_login_same_host',
+      navigationDetected: true,
+      navigatedToUrl: afterUrl,
+      navigatedToHost: parsed.hostname,
+      navigatedToPath: parsed.pathname,
+      outcomeType: 'auth_gate_navigation',
+      urlChangeKind,
+      routeChanged,
+      authDetected: true,
+      authScore: 5,
+      authConfidence: 'high',
+      authSignals: ['auth_like_url'],
+      requiresAuth: true,
+      summary: `trigger navigated to same-host auth page: ${parsed.pathname}`,
+    };
+  }
+  if (!sameHost && authLike) {
+    return {
+      status: 'navigated_to_login_auth_host',
+      navigationDetected: true,
+      navigatedToUrl: afterUrl,
+      navigatedToHost: parsed.hostname,
+      navigatedToPath: parsed.pathname,
+      outcomeType: 'auth_gate_navigation',
+      urlChangeKind,
+      routeChanged: false,
+      authDetected: true,
+      authScore: 5,
+      authConfidence: 'high',
+      authSignals: ['auth_like_url'],
+      requiresAuth: true,
+      summary: `trigger navigated to auth host: ${parsed.hostname}`,
+    };
+  }
+  if (sameHost) {
+    return {
+      status: 'navigated_to_in_scope_page',
+      navigationDetected: true,
+      navigatedToUrl: afterUrl,
+      navigatedToHost: parsed.hostname,
+      navigatedToPath: parsed.pathname,
+      outcomeType: urlChangeKind === 'hash_route_change' ? 'spa_route_change' : 'route_navigation',
+      urlChangeKind,
+      routeChanged,
+      summary: `trigger navigated to in-scope page: ${parsed.pathname || '/'}`,
+    };
+  }
+
+  return {
+    status: 'navigated_out_of_scope',
+    navigationDetected: true,
+    navigatedToUrl: afterUrl,
+    navigatedToHost: parsed.hostname,
+    navigatedToPath: parsed.pathname,
+    outcomeType: 'external_navigation',
+    urlChangeKind,
+    routeChanged: false,
+    summary: `trigger navigated out of scope: ${parsed.hostname}`,
+  };
+}
+
+function classifySamePageProbeOutcome({ beforeState, afterState, candidate }) {
+  const before = beforeState ?? {};
+  const after = afterState ?? {};
+  const category = String(candidate?.target?.functionalCategory ?? '').toLowerCase();
+  const modalOpened = Number(after.dialogCount ?? 0) > Number(before.dialogCount ?? 0);
+  const expandedCountIncreased = Number(after.expandedCount ?? 0) > Number(before.expandedCount ?? 0);
+  const tabChanged = !!after.selectedTabSignature && after.selectedTabSignature !== before.selectedTabSignature && category === 'tab';
+  const textChanged = after.bodyTextHash != null && before.bodyTextHash != null && after.bodyTextHash !== before.bodyTextHash;
+  const lengthChanged = Math.abs(Number(after.bodyTextLength ?? 0) - Number(before.bodyTextLength ?? 0)) > 20;
+  const domChanged = modalOpened || expandedCountIncreased || tabChanged || textChanged || lengthChanged;
+  const dropdownOpened = expandedCountIncreased && category === 'dropdown';
+
+  let outcomeType = 'no_observable_change';
+  let summary = 'click completed without observable URL or DOM change';
+  if (modalOpened) {
+    outcomeType = 'modal_opened';
+    summary = 'click opened a modal/dialog-like surface';
+  } else if (dropdownOpened) {
+    outcomeType = 'dropdown_opened';
+    summary = 'click opened or expanded a dropdown/disclosure';
+  } else if (tabChanged) {
+    outcomeType = 'tab_content_changed';
+    summary = 'click changed the active tab/content state';
+  } else if (domChanged) {
+    outcomeType = 'same_page_content_changed';
+    summary = 'click changed visible same-page content without URL navigation';
+  }
+
+  return {
+    status: 'success',
+    navigationDetected: false,
+    outcomeType,
+    urlChangeKind: 'none',
+    routeChanged: false,
+    domChanged,
+    modalOpened,
+    dropdownOpened,
+    tabChanged,
+    summary,
+  };
+}
+
+function classifyUrlChangeKind(beforeUrl, afterUrl, rootHost) {
+  try {
+    const before = new URL(beforeUrl);
+    const after = new URL(afterUrl);
+    if (after.hostname !== rootHost) return 'external_url_change';
+    if (before.pathname !== after.pathname || before.search !== after.search) return 'path_or_query_route_change';
+    if (before.hash !== after.hash) return 'hash_route_change';
+    return 'url_changed';
+  } catch {
+    return 'unknown_url_change';
+  }
+}
+
+function buildProbeResult(candidate, data) {
+  return {
+    triggerId: candidate.triggerId,
+    action: candidate.action,
+    probeMode: candidate.probeMode,
+    target: candidate.target,
+    status: data.status,
+    navigationDetected: data.navigationDetected ?? false,
+    outcomeType: data.outcomeType ?? null,
+    urlChangeKind: data.urlChangeKind ?? null,
+    routeChanged: data.routeChanged ?? false,
+    domChanged: data.domChanged ?? false,
+    modalOpened: data.modalOpened ?? false,
+    dropdownOpened: data.dropdownOpened ?? false,
+    tabChanged: data.tabChanged ?? false,
+    navigatedToUrl: data.navigatedToUrl ?? null,
+    navigatedToHost: data.navigatedToHost ?? null,
+    navigatedToPath: data.navigatedToPath ?? null,
+    authDetected: data.authDetected ?? false,
+    authScore: data.authScore ?? null,
+    authConfidence: data.authConfidence ?? null,
+    authSignals: data.authSignals ?? [],
+    requiresAuth: data.requiresAuth ?? false,
+    newNodes: [],
+    deltaLabelNodes: [],
+    mutationCount: 0,
+    summary: data.summary,
+    startedAt: data.startedAt,
+    durationMs: data.durationMs,
+  };
+}
+
+function isAuthLikeUrl(url, rootHost) {
+  try {
+    const parsed = new URL(url);
+    return AUTH_URL_PATH_RE.test(parsed.pathname) || (parsed.hostname !== rootHost && AUTH_URL_HOST_RE.test(parsed.hostname));
+  } catch {
+    return false;
+  }
+}
+
+function normalizeProbeText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function cssTextLiteral(text) {
+  return `"${String(text).replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+}
+
+function stripUrlHash(url) {
+  try {
+    const parsed = new URL(url);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
 }
 
 async function writeJson(filePath, data) {

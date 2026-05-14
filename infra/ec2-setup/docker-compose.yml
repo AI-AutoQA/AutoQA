@@ -92,7 +92,7 @@ services:
       GMS_KEY: ${GMS_KEY}
       GMS_BASE_URL: ${GMS_BASE_URL:-https://gms.ssafy.io/gmsapi/api.openai.com/v1}
       GMS_MODEL: ${GMS_MODEL:-gpt-5-mini}
-      GMS_FIX_MODEL: ${GMS_FIX_MODEL:-}
+      GMS_FIX_MODEL: ${GMS_FIX_MODEL:-gpt-5}
       GMS_TIMEOUT_MS: ${GMS_TIMEOUT_MS:-30000}
 
     volumes:

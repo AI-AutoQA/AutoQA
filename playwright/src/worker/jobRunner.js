@@ -36,6 +36,7 @@
  */
 
 import { publishProgress, publishStatus } from '../infra/redisReporter.js';
+import path from 'node:path';
 import { runAnalysis }      from '../core/qa-analysis/runAnalysis.js';
 import { runCrawl }         from '../core/qa-analysis/crawl/crawlRunner.js';
 import { runScenarioSuite } from '../core/qa-execution/index.js';
@@ -43,6 +44,8 @@ import { generateJobId }    from '../core/qa-analysis/utils.js';
 import {
   buildArtifactPrefix,
   buildS3Url,
+  deleteS3Artifact,
+  fetchFileArtifact,
   fetchJsonArtifact,
   isS3Configured,
   uploadQaExecutionArtifacts,
@@ -422,6 +425,12 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     effectiveAnalysisReport = await fetchJsonArtifact(analysisS3Url);
   }
 
+  const authSessionState = await resolveAnalysisStorageState({
+    jobId,
+    analysisReport: effectiveAnalysisReport,
+    log,
+  });
+
   await log(`시나리오 스위트 실행: ${effectiveSuite.suiteId ?? '(unnamed)'}`);
   const executionRequestedLog = `QA 실행 준비가 완료되었습니다. 시나리오 묶음: ${effectiveSuite.name ?? effectiveSuite.title ?? effectiveSuite.suiteId ?? '이름 없음'}.`;
   await emitRealtime({
@@ -440,6 +449,7 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     suite: effectiveSuite,
     analysisReport: effectiveAnalysisReport,
     credentials: credentials ?? {},
+    storageStatePath: authSessionState?.storageStatePath ?? null,
     headless:    executionOptions?.headless ?? true,
     maxParallelScenarios: executionOptions?.maxParallelScenarios,
     onEvent:    emitRealtime,
@@ -486,6 +496,12 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     failureArtifacts,
   }));
 
+  if (authSessionState?.storageStateS3Url) {
+    await deleteS3Artifact(authSessionState.storageStateS3Url)
+      .then(() => log('분석 인증 세션 S3 artifact 정리 완료'))
+      .catch((error) => log(`분석 인증 세션 S3 artifact 정리 실패: ${error.message}`));
+  }
+
   return {
     status,
     totalTests:  total,
@@ -500,6 +516,34 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     failureArtifacts,
     summary,
   };
+}
+
+async function resolveAnalysisStorageState({ jobId, analysisReport, log }) {
+  const storageStateS3Url = analysisReport?.authSession?.storageStateS3Url
+    ?? analysisReport?.authSession?.storageStateArtifact?.s3Url
+    ?? null;
+
+  if (!storageStateS3Url) return null;
+
+  const destinationPath = path.join(
+    'outputs',
+    'qa-runs',
+    'auth-sessions',
+    `${safeFileSegment(jobId)}-storage-state.json`,
+  );
+
+  try {
+    await fetchFileArtifact(storageStateS3Url, destinationPath);
+    await log('분석 인증 세션 storageState 로드 완료 — QA 실행 컨텍스트에 재사용합니다');
+    return { storageStatePath: destinationPath, storageStateS3Url };
+  } catch (error) {
+    await log(`분석 인증 세션 storageState 로드 실패 — credentials 템플릿만 사용합니다: ${error.message}`);
+    return null;
+  }
+}
+
+function safeFileSegment(value) {
+  return String(value ?? 'unknown').replace(/[^a-zA-Z0-9._=-]/g, '_');
 }
 
 function normalizeJobType(jobType, testType) {

@@ -80,7 +80,11 @@ const CRAWL_DEFAULTS = {
   // Respect explicit robots.txt Disallow rules unless disabled for internal/owned targets.
   respectRobotsTxt:           process.env.RESPECT_ROBOTS_TXT !== 'false',
   robotsUserAgent:            process.env.ROBOTS_USER_AGENT || 'AutoQA',
+  includeAuthenticatedCrawl:    process.env.INCLUDE_AUTHENTICATED_CRAWL !== 'false',
 };
+
+const AUTH_MODE_ANONYMOUS = 'anonymous';
+const AUTH_MODE_AUTHENTICATED = 'authenticated';
 
 // ── Bounded-concurrency worker pool ───────────────────────────────────────────
 // Implementation moved to src/core/shared/concurrencyPool.js so that the QA
@@ -123,6 +127,38 @@ function withPageQualifiedId(item, pageSlug) {
   };
 }
 
+function scopedDedupKey(identity, authMode = AUTH_MODE_ANONYMOUS) {
+  const key = typeof identity === 'string' ? identity : identity?.dedupKey;
+  return `${normalizeAuthMode(authMode)}:${key ?? 'unknown'}`;
+}
+
+function normalizeAuthMode(authMode) {
+  return authMode === AUTH_MODE_AUTHENTICATED ? AUTH_MODE_AUTHENTICATED : AUTH_MODE_ANONYMOUS;
+}
+
+function buildPageSlug(pageIndex, identity, authMode) {
+  const slugRaw = identity.dedupKey.replace(/[^a-zA-Z0-9]/g, '_');
+  const slug = slugRaw.length > 70 ? slugRaw.slice(0, 70) : slugRaw;
+  const modeToken = normalizeAuthMode(authMode) === AUTH_MODE_AUTHENTICATED ? 'auth' : 'anon';
+  return `p${String(pageIndex).padStart(3, '0')}_${modeToken}_${slug}`;
+}
+
+function buildAuthModeSummary(pageResults) {
+  const initial = {
+    [AUTH_MODE_ANONYMOUS]: { pageCount: 0, analyzedCount: 0, failedCount: 0, manualVerificationCount: 0 },
+    [AUTH_MODE_AUTHENTICATED]: { pageCount: 0, analyzedCount: 0, failedCount: 0, manualVerificationCount: 0 },
+  };
+  return pageResults.reduce((summary, page) => {
+    const mode = normalizeAuthMode(page.authMode);
+    const bucket = summary[mode];
+    bucket.pageCount++;
+    if (String(page.status ?? '').startsWith('analyzed') || page.status === 'screenshot_only_no_dom') bucket.analyzedCount++;
+    if (page.status === 'failed' || page.status === 'failed_analysis') bucket.failedCount++;
+    if (page.status === 'manual_verification_required') bucket.manualVerificationCount++;
+    return summary;
+  }, initial);
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
 /**
@@ -141,7 +177,7 @@ function withPageQualifiedId(item, pageSlug) {
  *     blockResources?:      boolean,
  *     respectRobotsTxt?:    boolean,
  *   },
- *   credentials:  { username: string, password: string }|null,
+ *   credentials:  { username: string, password: string, loginUrl?: string }|null,
  *   authHints?:   {
  *     usernameSelector?:           string,
  *     passwordSelector?:           string,
@@ -159,6 +195,7 @@ function withPageQualifiedId(item, pageSlug) {
  */
 export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOptions = {}, credentials = null, authHints = null, onEvent = null }) {
   const opts       = { ...CRAWL_DEFAULTS, ...crawlOptions };
+  const includeAuthenticatedCrawl = !!credentials && opts.includeAuthenticatedCrawl !== false;
   const crawlOutDir = jobOutputDir(jobId);
   const pagesDir   = path.join(crawlOutDir, 'pages');
 
@@ -179,6 +216,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   console.log(`[crawl] blockResources   : ${opts.blockResources}`);
   console.log(`[crawl] robots.txt       : ${opts.respectRobotsTxt ? `enabled (${opts.robotsUserAgent})` : 'disabled'}`);
   console.log(`[crawl] auth             : ${credentials ? 'credentials provided' : 'unauthenticated'}`);
+  console.log(`[crawl] auth exploration : ${includeAuthenticatedCrawl ? 'enabled' : 'disabled'}`);
   console.log('[crawl] ═════════════════════════════════════════════════\n');
 
   // ── Frontier-based BFS state ─────────────────────────────────────────────────
@@ -253,15 +291,17 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
         stopReason = 'robots_txt_disallowed';
         console.log(`[crawl] robots.txt disallowed start URL — ${startUrl}`);
       } else {
-        discovered.add(startIdentity.dedupKey);
+        const authMode = AUTH_MODE_ANONYMOUS;
+        discovered.add(scopedDedupKey(startIdentity, authMode));
         pageIndex++;
-        const slugRaw  = startIdentity.dedupKey.replace(/[^a-zA-Z0-9]/g, '_');
-        const slug     = slugRaw.length > 70 ? slugRaw.slice(0, 70) : slugRaw;
-        const pageSlug = `p${String(pageIndex).padStart(3, '0')}_${slug}`;
+        const pageSlug = buildPageSlug(pageIndex, startIdentity, authMode);
         currentFrontier.push({
           url:      startUrl,
           depth:    0,
           identity: startIdentity,
+          authMode,
+          scopedDedupKey: scopedDedupKey(startIdentity, authMode),
+          storageStatePath: null,
           pageSlug,
           pageDir:  path.join(pagesDir, pageSlug),
           pageIndex,
@@ -295,9 +335,15 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     authenticatedSessionEstablished: false,
     storageStateGenerated:         false,
     storageStatePath:              null,
+    postAuthUrl:                   null,
+    authenticatedStartUrl:         null,
     crawlStartedAfterAuth:         false,
     stopReason:                    null,
   };
+
+  if (credentials && !includeAuthenticatedCrawl) {
+    bootstrapResult.preAuthReason = 'skipped_auth_exploration_disabled';
+  }
 
   try {
     if (currentFrontier.length > 0) {
@@ -317,7 +363,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     // pages as normal work items and produces analyzed=0 / authAttempted=0.
     // ─────────────────────────────────────────────────────────────────────────
 
-    if (browser && credentials) {
+    if (browser && includeAuthenticatedCrawl) {
       // Always run bootstrap when credentials are provided so we detect
       // auth-gated starts even before the first BFS page fails.
       const ssPath = path.join(crawlOutDir, `session-${jobId}.json`);
@@ -334,7 +380,51 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
         sessionStorageStatePath = bootstrapResult.storageStatePath;
         authAttempted++;
         authSucceeded++;
-        console.log('[crawl] pre-auth bootstrap succeeded — BFS will use authenticated contexts');
+        console.log('[crawl] pre-auth bootstrap succeeded — BFS will include authenticated contexts');
+
+        const authenticatedStartUrl = bootstrapResult.authenticatedStartUrl ?? bootstrapResult.postAuthUrl ?? startUrl;
+        const authenticatedIdentity = authenticatedStartUrl ? computePageIdentity(authenticatedStartUrl) : null;
+        if (
+          authenticatedStartUrl &&
+          authenticatedIdentity &&
+          authenticatedIdentity.hostname === rootHost
+        ) {
+          const robotsDecision = await robotsPolicy.isAllowed(authenticatedStartUrl);
+          if (robotsDecision.allowed) {
+            const authMode = AUTH_MODE_AUTHENTICATED;
+            const authScopedKey = scopedDedupKey(authenticatedIdentity, authMode);
+            if (!discovered.has(authScopedKey)) {
+              discovered.add(authScopedKey);
+              pageIndex++;
+              const pageSlug = buildPageSlug(pageIndex, authenticatedIdentity, authMode);
+              currentFrontier.push({
+                url:      authenticatedStartUrl,
+                depth:    0,
+                identity: authenticatedIdentity,
+                authMode,
+                scopedDedupKey: authScopedKey,
+                storageStatePath: sessionStorageStatePath,
+                pageSlug,
+                pageDir:  path.join(pagesDir, pageSlug),
+                pageIndex,
+                parentPageIndex: null,
+                parentDedupKey:  null,
+                parentUrl:       startUrl,
+              });
+              totalQueueEnqueued++;
+              console.log(`[crawl] authenticated start URL enqueued — ${authenticatedStartUrl}`);
+            }
+          } else {
+            robotsDisallowedCount++;
+            robotsSkippedUrls.push({
+              url: authenticatedStartUrl,
+              depth: 0,
+              reason: robotsDecision.reason,
+              rule: robotsDecision.rule,
+            });
+            console.log(`[crawl] robots.txt disallowed authenticated start URL — ${authenticatedStartUrl}`);
+          }
+        }
       } else if (bootstrapResult.preAuthAttempted && bootstrapResult.preAuthFailed) {
         authAttempted++;
         authFailed++;
@@ -393,7 +483,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       const depthLabel = `depth ${currentDepth}`;
       console.log(`\n[crawl] ── ${depthLabel}: ${activeFrontier.length} page(s) ── parallel≤${opts.maxParallelPages} ──────────`);
       for (const b of activeFrontier) {
-        console.log(`[crawl]   page ${b.pageIndex}  depth=${b.depth}  ${b.url}`);
+        console.log(`[crawl]   page ${b.pageIndex}  depth=${b.depth}  authMode=${b.authMode ?? AUTH_MODE_ANONYMOUS}  ${b.url}`);
       }
 
       // ── Run all pages in this frontier level with bounded concurrency ──────
@@ -420,7 +510,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               sharedBrowser:             browser,
               sharedGraph:               graph,
               pageOutDir:                item.pageDir,
-              storageStatePath:          sessionStorageStatePath,
+              storageStatePath:          item.authMode === AUTH_MODE_AUTHENTICATED ? item.storageStatePath : null,
               blockResources:            opts.blockResources,
               maxParallelPreflightChecks: opts.maxParallelPreflightChecks,
             });
@@ -440,7 +530,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       // ── Aggregate depth-level results ──────────────────────────────────────
       for (const { item, result, error, workerSlot, startedAt, finishedAt, durationMs } of levelResults) {
         const { url, depth, identity, pageSlug, pageIndex: bIdx, parentPageIndex, parentDedupKey, parentUrl } = item;
-        visited.add(identity.dedupKey);
+        const authMode = normalizeAuthMode(item.authMode);
+        const itemScopedDedupKey = item.scopedDedupKey ?? scopedDedupKey(identity, authMode);
+        visited.add(itemScopedDedupKey);
 
         if (error) {
           console.error(`[crawl] page ${url} FAILED: ${error.message}`);
@@ -452,6 +544,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             depth,
             status:          'failed',
             dedupKey:        identity.dedupKey,
+            scopedDedupKey:  itemScopedDedupKey,
+            authMode,
+            storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
             parentPageIndex,
             parentDedupKey,
             parentUrl,
@@ -490,6 +585,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               pageIndex: bIdx, url, depth,
               status:     'skipped_prior_run',
               dedupKey:   identity.dedupKey,
+              scopedDedupKey: itemScopedDedupKey,
+              authMode,
+              storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
               parentPageIndex,
               parentDedupKey,
               parentUrl,
@@ -512,6 +610,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               pageIndex: bIdx, url, depth,
               status:     result.currentPageStatus,
               dedupKey:   identity.dedupKey,
+              scopedDedupKey: itemScopedDedupKey,
+              authMode,
+              storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
               parentPageIndex,
               parentDedupKey,
               parentUrl,
@@ -533,6 +634,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               pageIndex: bIdx, url, depth,
               status:     result.currentPageStatus,
               dedupKey:   identity.dedupKey,
+              scopedDedupKey: itemScopedDedupKey,
+              authMode,
+              storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
               parentPageIndex,
               parentDedupKey,
               parentUrl,
@@ -567,7 +671,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           const nextId = computePageIdentity(nextUrl);
           if (!nextId)                          continue;
           if (nextId.hostname !== rootHost)     continue;
-          if (discovered.has(nextId.dedupKey))  continue;  // already in a frontier or visited
+          const nextAuthMode = authMode;
+          const nextScopedDedupKey = scopedDedupKey(nextId, nextAuthMode);
+          if (discovered.has(nextScopedDedupKey)) continue;  // already in a same-auth-mode frontier or visited
 
           const robotsDecision = await robotsPolicy.isAllowed(nextUrl);
           if (!robotsDecision.allowed) {
@@ -584,15 +690,16 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           }
 
           // Synchronously reserve this page identity
-          discovered.add(nextId.dedupKey);
+          discovered.add(nextScopedDedupKey);
           pageIndex++;
-          const slugRaw  = nextId.dedupKey.replace(/[^a-zA-Z0-9]/g, '_');
-          const slug     = slugRaw.length > 70 ? slugRaw.slice(0, 70) : slugRaw;
-          const pg2Slug  = `p${String(pageIndex).padStart(3, '0')}_${slug}`;
+          const pg2Slug  = buildPageSlug(pageIndex, nextId, nextAuthMode);
           nextFrontier.push({
             url:      nextUrl,
             depth:    depth + 1,
             identity: nextId,
+            authMode: nextAuthMode,
+            scopedDedupKey: nextScopedDedupKey,
+            storageStatePath: nextAuthMode === AUTH_MODE_AUTHENTICATED ? item.storageStatePath : null,
             pageSlug: pg2Slug,
             pageDir:  path.join(pagesDir, pg2Slug),
             pageIndex,
@@ -616,6 +723,8 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             url:              pageReport.page?.finalUrl ?? url,
             title:            pageReport.page?.title ?? null,
             status:           result.currentPageStatus,
+            authMode,
+            storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
             artifactSafeName: pageSlug,
             artifactPath:     pageReportPath,
             nodeCount:        pageNodes.length,
@@ -627,6 +736,8 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             aggregateNodes.push({
               ...withPageQualifiedId(node, pageSlug),
               pageIndex:            bIdx,
+              authMode,
+              storageStateApplied:   authMode === AUTH_MODE_AUTHENTICATED,
               pageUrl:              pageReport.page?.finalUrl ?? url,
               pageTitle:            pageReport.page?.title ?? null,
               pageArtifactSafeName: pageSlug,
@@ -639,6 +750,8 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             aggregateElements.push({
               ...withPageQualifiedId(element, pageSlug),
               pageIndex:            bIdx,
+              authMode,
+              storageStateApplied:   authMode === AUTH_MODE_AUTHENTICATED,
               pageUrl:              pageReport.page?.finalUrl ?? url,
               pageTitle:            pageReport.page?.title ?? null,
               pageArtifactSafeName: pageSlug,
@@ -653,6 +766,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           depth,
           status:          result.currentPageStatus,  // analyzed_successfully | analyzed_partially | screenshot_only_no_dom | context_destroyed_mid_analysis | post_auth_unstable | failed_analysis
           dedupKey:        identity.dedupKey,
+          scopedDedupKey:  itemScopedDedupKey,
+          authMode,
+          storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
           parentPageIndex,
           parentDedupKey,
           parentUrl,
@@ -694,7 +810,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       // ── Auth handling (post-level, single attempt per crawl) ──────────────
       // Collected from all pages in this level; attempt login once after all
       // results are in to avoid any parallel auth race.
-      if (levelAuthGatedUrls.length > 0 && credentials && !sessionStorageStatePath && authAttempted === 0) {
+      if (levelAuthGatedUrls.length > 0 && includeAuthenticatedCrawl && !sessionStorageStatePath && authAttempted === 0) {
         console.log(`[crawl] ${levelAuthGatedUrls.length} auth-gated URL(s) found — attempting login …`);
         for (const authUrl of levelAuthGatedUrls) {
           authAttempted++;
@@ -709,6 +825,50 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             authFailed++;
             console.log(`[crawl] auth failed: ${loginResult.reason}`);
           }
+        }
+      }
+
+      if (levelAuthGatedUrls.length > 0 && sessionStorageStatePath) {
+        for (const authUrl of levelAuthGatedUrls) {
+          const gatedIdentity = computePageIdentity(authUrl);
+          if (!gatedIdentity) continue;
+          if (gatedIdentity.hostname !== rootHost) continue;
+
+          const authMode = AUTH_MODE_AUTHENTICATED;
+          const gatedScopedKey = scopedDedupKey(gatedIdentity, authMode);
+          if (discovered.has(gatedScopedKey)) continue;
+
+          const robotsDecision = await robotsPolicy.isAllowed(authUrl);
+          if (!robotsDecision.allowed) {
+            robotsDisallowedCount++;
+            robotsSkippedUrls.push({
+              url: authUrl,
+              depth: currentDepth + 1,
+              reason: robotsDecision.reason,
+              rule: robotsDecision.rule,
+            });
+            console.log(`[crawl] robots.txt disallowed authenticated URL — ${authUrl}`);
+            continue;
+          }
+
+          discovered.add(gatedScopedKey);
+          pageIndex++;
+          const pageSlug = buildPageSlug(pageIndex, gatedIdentity, authMode);
+          nextFrontier.push({
+            url:      authUrl,
+            depth:    currentDepth + 1,
+            identity: gatedIdentity,
+            authMode,
+            scopedDedupKey: gatedScopedKey,
+            storageStatePath: sessionStorageStatePath,
+            pageSlug,
+            pageDir:  path.join(pagesDir, pageSlug),
+            pageIndex,
+            parentPageIndex: null,
+            parentDedupKey:  null,
+            parentUrl:       null,
+          });
+          totalQueueEnqueued++;
         }
       }
 
@@ -736,6 +896,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
   // ── Build aggregated final report ─────────────────────────────────────────────
   const finishedAt  = new Date().toISOString();
   const durationMs  = Date.now() - new Date(startedAt).getTime();
+  const authModeSummary = buildAuthModeSummary(pageResults);
 
   const finalReport = {
     jobId,
@@ -747,6 +908,27 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     stopReason,
     crawlOptions:        opts,
     authUsed:            !!sessionStorageStatePath,
+    analysisMode:        includeAuthenticatedCrawl ? 'anonymous_and_authenticated' : 'anonymous_only',
+    authModes: {
+      [AUTH_MODE_ANONYMOUS]: {
+        enabled: true,
+        storageStateApplied: false,
+        ...authModeSummary[AUTH_MODE_ANONYMOUS],
+      },
+      [AUTH_MODE_AUTHENTICATED]: {
+        enabled: includeAuthenticatedCrawl,
+        storageStateApplied: !!sessionStorageStatePath,
+        sessionEstablished: !!sessionStorageStatePath,
+        startUrl: bootstrapResult.authenticatedStartUrl ?? bootstrapResult.postAuthUrl ?? null,
+        ...authModeSummary[AUTH_MODE_AUTHENTICATED],
+      },
+    },
+    authSession: {
+      reuseAvailable:        !!sessionStorageStatePath,
+      storageStateGenerated:  !!sessionStorageStatePath,
+      storageStateFileName:   sessionStorageStatePath ? path.basename(sessionStorageStatePath) : null,
+      storageStateS3Url:      null,
+    },
     pageTraversalMode:   'frontier_bfs_parallel',
 
     // ── Pre-crawl auth bootstrap ──────────────────────────────────────────────
@@ -759,6 +941,8 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     preAuthAuthHost:               bootstrapResult.preAuthAuthHost,
     authenticatedSessionEstablished: bootstrapResult.authenticatedSessionEstablished,
     storageStateGenerated:         bootstrapResult.storageStateGenerated,
+    postAuthUrl:                   bootstrapResult.postAuthUrl,
+    authenticatedStartUrl:         bootstrapResult.authenticatedStartUrl,
     crawlStartedAfterAuth:         bootstrapResult.crawlStartedAfterAuth,
 
     crawlSummary: {
@@ -776,6 +960,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       authAttempted,
       authSucceeded,
       authFailed,
+      byAuthMode: authModeSummary,
     },
 
     graphStats: {

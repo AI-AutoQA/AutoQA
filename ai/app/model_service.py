@@ -208,7 +208,7 @@ def _strip_node_prefix(nid):
 
 
 def _iter_pages(b):
-    """brief 가 단일/멀티 페이지든 [(page_dict, cands, asserts, elems)] 시퀀스로 통일.
+    """brief 가 단일/멀티 페이지든 [(page_dict, cands, asserts, elems, paths)] 시퀀스로 통일.
     멀티 페이지(pageBriefs[]/pageSummaries[])일 때 각 페이지를 분리 보존한다."""
     if not isinstance(b, dict):
         return []
@@ -219,12 +219,14 @@ def _iter_pages(b):
         out = []
         for pb in pages:
             if not isinstance(pb, dict): continue
-            page = {k: pb.get(k) for k in ("url", "title", "hostname", "normalizedPath") if pb.get(k) is not None}
+            page_src = pb.get("page") if isinstance(pb.get("page"), dict) else pb
+            page = {k: page_src.get(k) for k in ("url", "title", "hostname", "normalizedPath", "authMode", "storageStateApplied") if page_src.get(k) is not None}
             out.append((
                 page,
                 pb.get("actionCandidates") or [],
                 pb.get("assertionTargets") or [],
                 pb.get("elements") or [],
+                pb.get("functionalPaths") or [],
             ))
         return out
     return [(
@@ -232,6 +234,7 @@ def _iter_pages(b):
         b.get("actionCandidates") or [],
         b.get("assertionTargets") or [],
         b.get("elements") or [],
+        b.get("functionalPaths") or [],
     )]
 
 
@@ -239,13 +242,19 @@ def _brief_has_qualified_ids(brief: dict | None) -> bool:
     """brief 의 어디든 qualified id (':' 포함) 가 한 개라도 있는지."""
     if not isinstance(brief, dict):
         return False
-    for _, raw_cands, raw_asserts, raw_elems in _iter_pages(brief):
+    for _, raw_cands, raw_asserts, raw_elems, raw_paths in _iter_pages(brief):
         for items in (raw_cands, raw_asserts, raw_elems):
             for item in items:
                 if isinstance(item, dict):
                     nid = item.get("nodeId")
                     if isinstance(nid, str) and ":" in nid:
                         return True
+        for path in raw_paths:
+            if not isinstance(path, dict):
+                continue
+            nid = (path.get("feature") or {}).get("nodeId")
+            if isinstance(nid, str) and ":" in nid:
+                return True
     return False
 
 
@@ -255,7 +264,7 @@ def _build_short_to_qualified_map(brief: dict | None) -> dict[str, str]:
     m: dict[str, str] = {}
     if not isinstance(brief, dict):
         return m
-    for _, raw_cands, raw_asserts, raw_elems in _iter_pages(brief):
+    for _, raw_cands, raw_asserts, raw_elems, raw_paths in _iter_pages(brief):
         for items in (raw_cands, raw_asserts, raw_elems):
             for item in items:
                 if not isinstance(item, dict):
@@ -266,14 +275,25 @@ def _build_short_to_qualified_map(brief: dict | None) -> dict[str, str]:
                 short = _strip_node_prefix(qualified)
                 if short and short not in m:
                     m[short] = qualified
+        for path in raw_paths:
+            if not isinstance(path, dict):
+                continue
+            qualified = (path.get("feature") or {}).get("nodeId") or (path.get("feature") or {}).get("qualifiedNodeId")
+            if not isinstance(qualified, str):
+                continue
+            short = _strip_node_prefix(qualified)
+            if short and short not in m:
+                m[short] = qualified
     return m
 
 
-def _slim_one_page(page, raw_cands, raw_asserts, raw_elems, *, strip_ids: bool) -> dict:
+def _slim_one_page(page, raw_cands, raw_asserts, raw_elems, raw_paths, *, strip_ids: bool) -> dict:
     """한 페이지의 후보를 슬리밍. strip_ids=True 일 때만 nodeId 접두사 제거 (단일 페이지 한정)."""
     ckeys = (
-        "nodeId", "category", "purpose", "importance", "interactionModel",
+        "nodeId", "category", "purpose", "actionType", "tag", "role", "inputType", "importance", "interactionModel",
         "scenarioHints", "assertionHints", "text", "group", "targetUrl",
+        "candidateConfidence", "confidenceBasis", "autoScenarioEligible", "reviewNeeded", "exclusionReason",
+        "authMode", "storageStateApplied",
     )
     def _maybe_strip(nid):
         return _strip_node_prefix(nid) if strip_ids else nid
@@ -289,7 +309,7 @@ def _slim_one_page(page, raw_cands, raw_asserts, raw_elems, *, strip_ids: bool) 
     for a in raw_asserts:
         if not isinstance(a, dict):
             continue
-        slim = {k: a[k] for k in ("nodeId", "category", "tag", "text", "importance") if a.get(k) not in (None, "")}
+        slim = {k: a[k] for k in ("nodeId", "category", "tag", "text", "importance", "authMode", "storageStateApplied") if a.get(k) not in (None, "")}
         if "nodeId" in slim:
             slim["nodeId"] = _maybe_strip(slim["nodeId"])
         asserts.append(slim)
@@ -297,15 +317,65 @@ def _slim_one_page(page, raw_cands, raw_asserts, raw_elems, *, strip_ids: bool) 
     for e in raw_elems:
         if not isinstance(e, dict):
             continue
-        slim = {k: e[k] for k in ("nodeId", "category", "importance", "text", "purpose") if e.get(k) not in (None, "")}
+        slim = {k: e[k] for k in ("nodeId", "category", "importance", "text", "purpose", "authMode", "storageStateApplied") if e.get(k) not in (None, "")}
         if "nodeId" in slim:
             slim["nodeId"] = _maybe_strip(slim["nodeId"])
         elems.append(slim)
+    paths = []
+    for p in raw_paths:
+        if not isinstance(p, dict):
+            continue
+        feature = p.get("feature") if isinstance(p.get("feature"), dict) else {}
+        interaction = p.get("interaction") if isinstance(p.get("interaction"), dict) else {}
+        outcome = p.get("outcome") if isinstance(p.get("outcome"), dict) else {}
+        safety = p.get("safety") if isinstance(p.get("safety"), dict) else {}
+        evidence = p.get("evidence") if isinstance(p.get("evidence"), dict) else {}
+        feature_slim = {k: feature[k] for k in ("nodeId", "text", "category", "purpose", "group") if feature.get(k) not in (None, "")}
+        if "nodeId" in feature_slim:
+            feature_slim["nodeId"] = _maybe_strip(feature_slim["nodeId"])
+        sequence = []
+        for step in interaction.get("sequence") or []:
+            if not isinstance(step, dict):
+                continue
+            slim_step = {k: step[k] for k in ("type", "key", "dataKey", "valueSource") if step.get(k) not in (None, "")}
+            if step.get("targetNodeId"):
+                slim_step["targetNodeId"] = _maybe_strip(step.get("targetNodeId"))
+            sequence.append(slim_step)
+        path_slim = {
+            "pathId": p.get("pathId"),
+            "authMode": p.get("authMode"),
+            "storageStateApplied": p.get("storageStateApplied"),
+            "feature": feature_slim,
+            "interaction": {
+                k: interaction[k]
+                for k in ("primaryAction", "inputRequired", "suggestedData")
+                if interaction.get(k) not in (None, "")
+            },
+            "outcome": {
+                k: outcome[k]
+                for k in ("kind", "source", "status", "summary", "targetUrl", "urlChanged", "routeChanged", "domChanged", "modalOpened", "dropdownOpened", "tabChanged", "urlChangeKind", "assertionHints")
+                if outcome.get(k) not in (None, "")
+            },
+            "safety": {
+                k: safety[k]
+                for k in ("safeForAutoScenario", "dataMutationRisk", "requiresPopupHandling", "confidence", "reason")
+                if safety.get(k) not in (None, "")
+            },
+            "evidence": {
+                k: evidence[k]
+                for k in ("observedByProbe", "triggerId", "interactionModel", "scenarioHints", "assertionHints")
+                if evidence.get(k) not in (None, "")
+            },
+        }
+        if sequence:
+            path_slim["interaction"]["sequence"] = sequence
+        paths.append(path_slim)
     return {
-        "page": {k: page.get(k) for k in ("url", "title", "hostname", "normalizedPath") if page.get(k) is not None},
+        "page": {k: page.get(k) for k in ("url", "title", "hostname", "normalizedPath", "authMode", "storageStateApplied") if page.get(k) is not None},
         "actionCandidates": cands,
         "assertionTargets": asserts,
         "elements": elems,
+        "functionalPaths": paths,
     }
 
 
@@ -315,24 +385,29 @@ def _slim_brief(b: dict) -> dict:
     pages_iter = _iter_pages(b)
     job_id = (b.get("analysisJobId") or b.get("jobId")) if isinstance(b, dict) else None
     page_readiness = (b.get("pageReadiness") if isinstance(b, dict) else None) or {}
+    auth_modes = b.get("authModes") if isinstance(b, dict) else None
+    auth_session = b.get("authSession") if isinstance(b, dict) else None
     if len(pages_iter) <= 1:
-        page, raw_cands, raw_asserts, raw_elems = pages_iter[0] if pages_iter else ({}, [], [], [])
-        slim = _slim_one_page(page, raw_cands, raw_asserts, raw_elems, strip_ids=True)
+        page, raw_cands, raw_asserts, raw_elems, raw_paths = pages_iter[0] if pages_iter else ({}, [], [], [], [])
+        slim = _slim_one_page(page, raw_cands, raw_asserts, raw_elems, raw_paths, strip_ids=True)
         return {
             "jobId": job_id,
             "page": slim["page"],
+            "authModes": auth_modes,
+            "authSession": auth_session,
             "pageReadiness": page_readiness,
             "actionCandidates": slim["actionCandidates"],
             "assertionTargets": slim["assertionTargets"],
             "elements": slim["elements"],
+            "functionalPaths": slim["functionalPaths"],
         }
     # 멀티 페이지 — qualified id 보존 (시나리오 생성 시 page binding 강제)
     pages_out = []
-    for idx, (page, rc, ra, re_) in enumerate(pages_iter):
-        slim = _slim_one_page(page, rc, ra, re_, strip_ids=False)
+    for idx, (page, rc, ra, re_, rp) in enumerate(pages_iter):
+        slim = _slim_one_page(page, rc, ra, re_, rp, strip_ids=False)
         slim["pageIndex"] = idx + 1
         pages_out.append(slim)
-    return {"jobId": job_id, "pageReadiness": page_readiness, "pages": pages_out}
+    return {"jobId": job_id, "authModes": auth_modes, "authSession": auth_session, "pageReadiness": page_readiness, "pages": pages_out}
 
 
 def _trim_page(page: dict, *, drop_low: bool, cap: int | None = None) -> None:
@@ -342,8 +417,16 @@ def _trim_page(page: dict, *, drop_low: bool, cap: int | None = None) -> None:
     if cap is not None:
         elems = sorted(page.get("elements") or [], key=lambda e: 0 if e.get("importance") == "high" else 1)
         cands = sorted(page.get("actionCandidates") or [], key=lambda c: 0 if c.get("importance") == "high" else 1)
+        paths = sorted(
+            page.get("functionalPaths") or [],
+            key=lambda p: (
+                0 if (p.get("safety") or {}).get("safeForAutoScenario") is True else 1,
+                -float((p.get("safety") or {}).get("confidence") or 0),
+            ),
+        )
         page["elements"] = elems[:cap]
         page["actionCandidates"] = cands[:cap]
+        page["functionalPaths"] = paths[:cap]
 
 
 def _preprocess(site: dict, brief: dict, max_chars: int = MAX_INPUT_CHARS) -> str:
@@ -369,7 +452,7 @@ def _preprocess(site: dict, brief: dict, max_chars: int = MAX_INPUT_CHARS) -> st
 
     # 2단계: 각 페이지에 동일 cap 으로 자르기 (이진탐색)
     max_len = max(
-        (max(len(p.get("elements") or []), len(p.get("actionCandidates") or [])) for p in pages_view),
+        (max(len(p.get("elements") or []), len(p.get("actionCandidates") or []), len(p.get("functionalPaths") or [])) for p in pages_view),
         default=0,
     )
     lo, hi = 0, max_len
@@ -436,6 +519,17 @@ _CONTRACT_BLOCK = (
     "  - autoScenarioEligible:false 후보를 action step (click/fill/select/press) 의 targetRef 로 사용 금지.\n"
     "    eligible 후보가 없으면 그 시나리오를 만들지 않는다.\n"
     "\n"
+    "── Functional path 우선 사용 ─────────────────────────────────────\n"
+    "  - page brief 에 functionalPaths[] 가 있으면 URL 목록보다 이것을 우선 사용한다.\n"
+    "  - functionalPaths[].safety.safeForAutoScenario === true 인 경로만 자동 scenario 로 생성한다.\n"
+    "  - scenario 의 action target 은 functionalPaths[].feature.nodeId 이며 같은 페이지 actionCandidates 에도 존재해야 한다.\n"
+    "  - interaction.sequence 를 step 으로 변환한다: fill→press Enter, click, select, check 순서를 보존.\n"
+    "  - outcome.source == observed_safe_probe 이면 관찰된 outcome 을 기대 신호로 사용한다.\n"
+    "  - outcome.kind 가 route_navigation/spa_route_change/auth_gate_navigation 이면 urlChanged 또는 urlChangedOptional 과 URL matcher 를 사용한다.\n"
+    "  - outcome.kind 가 modal_opened/dropdown_opened/tab_content_changed/visible_content_changed 이면 domChanged 또는 elementVisible 을 사용한다.\n"
+    "  - safety.dataMutationRisk true, safety.safeForAutoScenario false, 또는 outcome.kind=no_observable_change 인 경로는 생성 금지.\n"
+    "  - functionalPaths 가 없을 때만 기존 actionCandidates + assertionHints 규칙으로 fallback 한다.\n"
+    "\n"
     "── Clickable target 선택 (no-op / timeout 방지) ─────────────────────\n"
     "  - <form> 요소 직접 click 금지 — 아무 동작 안 일으키고 timeout. selectorHint=\"#search\" / tag=form 모두 제외.\n"
     "  - 컨테이너 노드 (div, section, nav, header, footer, main, ul, ol) 를 click target 으로 쓰지 말 것.\n"
@@ -479,10 +573,14 @@ _CONTRACT_BLOCK = (
     "  - 관련기관/관련사이트 select 는 보통 선택만으로 이동 안 한다 — 별도 \"이동\" 버튼 후보가 있으면\n"
     "    select 다음에 그 버튼 click + popupOpened/popupUrlContains 추가.\n"
     "\n"
-    "── 인증 시나리오: 진입까지만 ───────────────────────────────────────\n"
-    "  - 공동인증서/사업장 로그인/개인 비회원 로그인 등은 credential 없이 성공 여부 검증 불가.\n"
-    "  - 허용: ① 인증 진입점 노출 확인  ② 인증 안내 페이지 이동 확인  ③ 인증서/보안 프로그램 도움말 popup·안내 영역 가시성.\n"
-    "  - 금지: 실제 로그인 성공, 권한 분기, 민원 제출 결과 검증 (별도 credential 계약이 있을 때만).\n"
+    "── 인증 모드 분리 ─────────────────────────────────────────────────\n"
+    "  - analysis.authModes/page.authMode 가 있으면 모든 scenario 에 authMode 를 반드시 넣는다: anonymous | authenticated.\n"
+    "  - anonymous scenario 는 authMode=anonymous 페이지/후보만 사용하고 비로그인 컨텍스트에서 실행된다.\n"
+    "  - authenticated scenario 는 authMode=authenticated 페이지/후보만 사용하고 분석 단계 storageState 를 재사용한다.\n"
+    "  - authenticated scenario 는 authModes.authenticated.sessionEstablished 또는 authSession.reuseAvailable 이 true 일 때만 생성한다.\n"
+    "  - authenticated scenario 에 로그인 폼 입력/로그인 버튼 클릭 step 을 넣지 말 것. 이미 로그인된 상태에서 시작한다.\n"
+    "  - 인증 세션이 없으면 기존처럼 인증 진입점/안내 페이지/도움말 popup 까지만 anonymous scenario 로 생성한다.\n"
+    "  - 금지: 민감한 권한 변경, 결제, 데이터 삭제, 실제 민원 제출 결과 검증.\n"
     "\n"
     "── 봇 방지 / 자동화 차단 우회 금지 ────────────────────────────────\n"
     "  - CAPTCHA, Cloudflare Turnstile, browser verification 같은 챌린지를 우회/자동 통과시키는 step 만들지 말 것.\n"
@@ -514,7 +612,7 @@ _POLICY_BLOCK = (
     "     - suiteId = \"DOMAIN-PURPOSE-NNN\"\n"
     "     - defaults.executionPolicy = {stopOnFailure:false, maxStepRetries:1, timeoutMs:15000, expectTimeoutMs:5000, captureOnFailure:true, captureOnSuccess:false}\n"
     "     - defaults.safety = {allowExternalNavigation:false, allowFileUpload:false, allowDestructiveAction:false, allowSensitiveAuthAction:false}\n"
-    "  3. scenario shape: {scenarioId, title, priority(\"P0\"|\"P1\"|\"P2\"|\"P3\"), tags[], data{}, preconditions[goto], steps[]}\n"
+    "  3. scenario shape: {scenarioId, title, authMode(\"anonymous\"|\"authenticated\"), priority(\"P0\"|\"P1\"|\"P2\"|\"P3\"), tags[], data{}, preconditions[goto], steps[]}\n"
     "  4. 실행 가능한 시나리오를 최소 3개 생성. 상한은 없다.\n"
     "     P0 smoke 또는 P0 regression 을 우선 포함하고, 후보가 충분하면 가능한 안정 scenario 를 모두 포함.\n"
     "     같은 nodeId/matcher 반복은 피하되, 개수보다 실행 가능성을 우선한다.\n"
@@ -523,8 +621,9 @@ _POLICY_BLOCK = (
     "출력 직전 자체 검증 체크리스트 (하나라도 위반이면 그 시나리오를 고치고, 못 고치면 다른 안정 scenario 로 대체):\n"
     "  □ scenario.data 에 nodeId/selector/locator 가 없음\n"
     "  □ goto 는 url 만 갖고 targetRef/resolution/locatorFallback 이 없음\n"
-    "  □ 모든 targetRef.nodeId 가 같은 page brief 의 actionCandidates / assertionTargets / elements 에 존재\n"
+    "  □ 모든 targetRef.nodeId 가 같은 page brief 의 actionCandidates / assertionTargets / elements / functionalPaths.feature 에 존재\n"
     "  □ 모든 actionCandidates 사용 후보가 autoScenarioEligible === true\n"
+    "  □ functionalPaths 를 사용했다면 safety.safeForAutoScenario === true 이고 outcome.kind 가 검증 가능\n"
     "  □ scenario 첫 goto.url 의 path == 그 page brief 의 normalizedPath\n"
     "  □ element matcher 는 assertion.targetRef.nodeId 를 가짐, page-level URL matcher 는 targetRef 없음\n"
     "  □ expectedSignals 는 expect step 이 아니라 action step 에 있음\n"
@@ -536,7 +635,9 @@ _POLICY_BLOCK = (
     "  □ fill 다음 toHaveValue 의 기댓값이 후보의 maxLength 를 반영(slice)\n"
     "  □ select.input.value 가 후보의 options[].value 중 하나 (label 아님)\n"
     "  □ toChangeFromStored 가 같은 페이지 같은 요소 text 변화 외 용도로 쓰이지 않음 (URL/다른요소 비교 금지)\n"
-    "  □ 인증 시나리오가 진입점/안내 페이지 이동까지만 검증, 실제 로그인 성공/민원 제출 검증 안 함\n"
+    "  □ 모든 scenario 에 authMode 가 있고, anonymous/authenticated 페이지와 후보를 섞지 않음\n"
+    "  □ authenticated scenario 는 authSession.reuseAvailable 이 있을 때만 생성하고 로그인 step 을 넣지 않음\n"
+    "  □ 인증 세션이 없으면 인증 시나리오는 진입점/안내 페이지 이동까지만 검증, 실제 로그인 성공/민원 제출 검증 안 함\n"
     "  □ functionalPatterns[].nextActionForGenerator==\"avoid_auto_generation\" 의도의 시나리오 없음\n"
     "  □ 모든 step.timeoutMs ≤ 120000, waitFor.ms ≤ 60000\n"
     "  □ CAPTCHA / Turnstile / Cloudflare browser verification 우회 step 없음\n"
@@ -549,10 +650,12 @@ _INSTRUCTION_BLOCK = (
     "절차:\n"
     "  1) 멀티 페이지면 [ANALYSIS-SUMMARY].pages[] 중 시나리오마다 한 페이지를 먼저 선택한다.\n"
     "     선택한 페이지의 normalizedPath 를 그 시나리오 preconditions[0].url 로 사용한다.\n"
-    "  2) action target 은 그 페이지의 autoScenarioEligible:true actionCandidates 에서 고른다.\n"
-    "     assertion target 은 같은 페이지의 actionCandidates/assertionTargets/elements 에서 고른다.\n"
-    "  3) data 에는 nodeId 가 아니라 실제 입력/기대 값을 넣는다.\n"
-    "  4) [POLICY] 자체 검증 체크리스트를 통과한 시나리오만 출력에 포함한다 — "
+    "  2) 페이지에 authMode 가 있으면 scenario.authMode 와 같은 페이지/후보만 사용한다.\n"
+    "  3) functionalPaths[].safety.safeForAutoScenario=true 가 있으면 그 경로를 우선 골라 interaction.sequence 와 outcome 을 steps/expectedSignals 로 변환한다.\n"
+    "     functionalPaths 가 없거나 부족하면 그 페이지의 autoScenarioEligible:true actionCandidates 에서 고른다.\n"
+    "     assertion target 은 같은 페이지의 actionCandidates/assertionTargets/elements/functionalPaths.feature 에서 고른다.\n"
+    "  4) data 에는 nodeId 가 아니라 실제 입력/기대 값을 넣는다.\n"
+    "  5) [POLICY] 자체 검증 체크리스트를 통과한 시나리오만 출력에 포함한다 — "
     "     실패하는 시나리오는 다른 안정 scenario 로 대체해 최소 3개 이상을 유지한다.\n"
     "출력은 JSON 본문 한 개로 끝나야 한다."
 )
@@ -654,6 +757,14 @@ def _build_brief_lookup(brief: dict) -> dict[str, str]:
             txt = item.get("text")
             if nid and txt and nid not in out:
                 out[nid] = txt
+    for fp in (brief.get("functionalPaths") or []):
+        if not isinstance(fp, dict):
+            continue
+        feature = fp.get("feature") or {}
+        nid = feature.get("nodeId")
+        txt = feature.get("text")
+        if nid and txt and nid not in out:
+            out[nid] = txt
     return out
 
 
@@ -849,6 +960,12 @@ def _build_valid_nodeid_set(brief: dict | None) -> set[str]:
                 nid = item.get("nodeId")
                 if isinstance(nid, str):
                     s.add(nid)
+    for fp in (brief.get("functionalPaths") or []):
+        if not isinstance(fp, dict):
+            continue
+        nid = (fp.get("feature") or {}).get("nodeId")
+        if isinstance(nid, str):
+            s.add(nid)
     return s
 
 
@@ -862,6 +979,14 @@ def _build_purpose_index(brief: dict | None) -> dict[str, list[str]]:
             continue
         nid = c.get("nodeId")
         purp = c.get("purpose")
+        if nid and purp:
+            idx.setdefault(purp, []).append(nid)
+    for fp in (brief.get("functionalPaths") or []):
+        if not isinstance(fp, dict):
+            continue
+        feature = fp.get("feature") or {}
+        nid = feature.get("nodeId")
+        purp = feature.get("purpose")
         if nid and purp:
             idx.setdefault(purp, []).append(nid)
     return idx
@@ -1089,6 +1214,10 @@ def _path_of(url_or_path: str | None) -> str:
     return p
 
 
+def _normalize_auth_mode(value: str | None) -> str:
+    return "authenticated" if value == "authenticated" else "anonymous"
+
+
 def _build_pages_lookup(slim_brief_multi: dict | None) -> list[dict]:
     """멀티 페이지 slim brief 의 각 페이지에 대해 검증용 메타 계산."""
     out = []
@@ -1124,9 +1253,20 @@ def _build_pages_lookup(slim_brief_multi: dict | None) -> list[dict]:
                                 popup_nids.add(nid)
                         except Exception:
                             pass
+        for fp in (p.get("functionalPaths") or []):
+            if not isinstance(fp, dict):
+                continue
+            feature = fp.get("feature") or {}
+            nid = feature.get("nodeId")
+            if isinstance(nid, str):
+                valid.add(nid)
+                purp = feature.get("purpose")
+                if purp:
+                    purpose_idx.setdefault(purp, []).append(nid)
         out.append({
             "pageIndex": p.get("pageIndex"),
             "path": path,
+            "authMode": _normalize_auth_mode(page.get("authMode")),
             "valid_nids": valid,
             "purpose_idx": purpose_idx,
             "popup_nids": popup_nids,
@@ -1138,16 +1278,17 @@ def _pick_page_for_scenario(scenario: dict, pages_lookup: list[dict]) -> dict | 
     """scenario 의 첫 goto.url path 와 일치하는 페이지를 찾는다."""
     if not pages_lookup:
         return None
+    scenario_auth_mode = _normalize_auth_mode(scenario.get("authMode"))
     target_path = "/"
     for step in (scenario.get("preconditions") or []):
         if step.get("type") == "goto" and isinstance(step.get("url"), str):
             target_path = _path_of(step["url"])
             break
     for pl in pages_lookup:
-        if pl["path"] == target_path:
+        if pl["path"] == target_path and pl.get("authMode") == scenario_auth_mode:
             return pl
     for pl in pages_lookup:
-        if target_path.startswith(pl["path"] + "/") and pl["path"] != "/":
+        if target_path.startswith(pl["path"] + "/") and pl["path"] != "/" and pl.get("authMode") == scenario_auth_mode:
             return pl
     return None
 
@@ -1250,6 +1391,13 @@ def _normalize_qa_output(result: dict, brief: dict | None = None) -> dict:
                     nid = item.get("nodeId"); txt = item.get("text")
                     if nid and txt and nid not in brief_lookup:
                         brief_lookup[nid] = txt
+            for fp in (pl_page.get("functionalPaths") or []):
+                if not isinstance(fp, dict):
+                    continue
+                feature = fp.get("feature") or {}
+                nid = feature.get("nodeId"); txt = feature.get("text")
+                if nid and txt and nid not in brief_lookup:
+                    brief_lookup[nid] = txt
         valid_nids: set[str] = set()
         purpose_idx: dict[str, list[str]] = {}
         for pl in pages_lookup:
@@ -1277,6 +1425,7 @@ def _normalize_qa_output(result: dict, brief: dict | None = None) -> dict:
             continue
         sc.setdefault("data", {})
         sc.setdefault("tags", [])
+        sc["authMode"] = _normalize_auth_mode(sc.get("authMode"))
         if not sc.get("preconditions"):
             sc["preconditions"] = [{
                 "stepId": "pre-1", "type": "goto", "name": "페이지 진입",

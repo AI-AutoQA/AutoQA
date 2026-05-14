@@ -16,12 +16,28 @@ export async function buildSiteAnalysisSummary({ jobId, outputPath, finalReport 
 
       try {
         const summary = JSON.parse(await fsp.readFile(summaryPath, 'utf8'));
+        const pageMeta = pageIndex.get(entry.name) ?? {};
+        const authMode = normalizeAuthMode(pageMeta.authMode ?? summary?.page?.authMode);
+        const storageStateApplied = pageMeta.storageStateApplied ?? summary?.page?.storageStateApplied ?? authMode === 'authenticated';
         pageSummaries.push({
           artifactSafeName: entry.name,
-          url: pageIndex.get(entry.name)?.url ?? summary?.page?.url ?? null,
+          url: pageMeta.url ?? summary?.page?.url ?? null,
           normalizedPath: summary?.page?.normalizedPath ?? null,
           title: summary?.page?.title ?? null,
-          actionCandidates: qualifyActionCandidates(summary?.actionCandidates ?? [], entry.name),
+          page: {
+            url: pageMeta.url ?? summary?.page?.url ?? null,
+            title: summary?.page?.title ?? null,
+            hostname: summary?.page?.hostname ?? null,
+            normalizedPath: summary?.page?.normalizedPath ?? null,
+            authMode,
+            storageStateApplied,
+          },
+          authMode,
+          storageStateApplied,
+          actionCandidates: qualifyActionCandidates(summary?.actionCandidates ?? [], entry.name, { authMode, storageStateApplied }),
+          assertionTargets: qualifyNodeRefs(summary?.assertionTargets ?? [], entry.name, { authMode, storageStateApplied }),
+          elements: qualifyNodeRefs(summary?.elements ?? [], entry.name, { authMode, storageStateApplied }),
+          functionalPaths: qualifyFunctionalPaths(summary?.functionalPaths ?? [], entry.name, { authMode, storageStateApplied }),
           assertionHints: summary?.assertionHints ?? [],
           recommendedTestTypes: summary?.recommendedTestTypes ?? [],
           sourceSummary: `pages/${entry.name}/${path.basename(summaryPath)}`,
@@ -35,7 +51,7 @@ export async function buildSiteAnalysisSummary({ jobId, outputPath, finalReport 
   }
 
   return {
-    schemaVersion: '1.0',
+    schemaVersion: '1.1',
     artifactType: 'site-analysis-summary',
     producer: 'playwright-worker',
     jobId: String(jobId),
@@ -72,7 +88,11 @@ async function findPageAnalysisSummaryPath(pagesDir, artifactSafeName) {
   }
 }
 
-function qualifyActionCandidates(candidates, artifactSafeName) {
+function normalizeAuthMode(value) {
+  return value === 'authenticated' ? 'authenticated' : 'anonymous';
+}
+
+function qualifyActionCandidates(candidates, artifactSafeName, authContext = {}) {
   return candidates.map((candidate) => {
     if (!candidate || typeof candidate !== 'object') return candidate;
     const sourceNodeId = candidate.sourceNodeId ?? candidate.nodeId ?? null;
@@ -86,6 +106,72 @@ function qualifyActionCandidates(candidates, artifactSafeName) {
       qualifiedNodeId,
       sourceNodeId: normalizedSourceNodeId,
       pageArtifactSafeName: artifactSafeName,
+      authMode: candidate.authMode ?? authContext.authMode,
+      storageStateApplied: candidate.storageStateApplied ?? authContext.storageStateApplied,
     };
   });
+}
+
+function qualifyNodeRefs(items, artifactSafeName, authContext = {}) {
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const sourceNodeId = item.sourceNodeId ?? item.nodeId ?? null;
+    const normalizedSourceNodeId = sourceNodeId && String(sourceNodeId).startsWith(`${artifactSafeName}:`)
+      ? String(sourceNodeId).slice(artifactSafeName.length + 1)
+      : sourceNodeId;
+    const qualifiedNodeId = normalizedSourceNodeId ? `${artifactSafeName}:${normalizedSourceNodeId}` : null;
+    return {
+      ...item,
+      nodeId: qualifiedNodeId ?? item.nodeId,
+      qualifiedNodeId,
+      sourceNodeId: normalizedSourceNodeId,
+      pageArtifactSafeName: artifactSafeName,
+      authMode: item.authMode ?? authContext.authMode,
+      storageStateApplied: item.storageStateApplied ?? authContext.storageStateApplied,
+    };
+  });
+}
+
+function qualifyFunctionalPaths(paths, artifactSafeName, authContext = {}) {
+  return paths.map((functionalPath) => {
+    if (!functionalPath || typeof functionalPath !== 'object') return functionalPath;
+    const sourceNodeId = functionalPath.feature?.nodeId ?? null;
+    const normalizedSourceNodeId = sourceNodeId && String(sourceNodeId).startsWith(`${artifactSafeName}:`)
+      ? String(sourceNodeId).slice(artifactSafeName.length + 1)
+      : sourceNodeId;
+    const qualifiedNodeId = normalizedSourceNodeId ? `${artifactSafeName}:${normalizedSourceNodeId}` : null;
+    return {
+      ...functionalPath,
+      authMode: functionalPath.authMode ?? authContext.authMode,
+      storageStateApplied: functionalPath.storageStateApplied ?? authContext.storageStateApplied,
+      pageArtifactSafeName: artifactSafeName,
+      feature: {
+        ...(functionalPath.feature ?? {}),
+        nodeId: qualifiedNodeId ?? sourceNodeId,
+        qualifiedNodeId,
+        sourceNodeId: normalizedSourceNodeId,
+      },
+      interaction: qualifyInteraction(functionalPath.interaction, artifactSafeName),
+    };
+  });
+}
+
+function qualifyInteraction(interaction, artifactSafeName) {
+  if (!interaction || typeof interaction !== 'object') return interaction;
+  const sequence = Array.isArray(interaction.sequence)
+    ? interaction.sequence.map((step) => {
+        if (!step || typeof step !== 'object') return step;
+        const nodeId = step.targetNodeId;
+        if (!nodeId) return step;
+        const normalizedNodeId = String(nodeId).startsWith(`${artifactSafeName}:`)
+          ? String(nodeId).slice(artifactSafeName.length + 1)
+          : nodeId;
+        return {
+          ...step,
+          targetNodeId: `${artifactSafeName}:${normalizedNodeId}`,
+          sourceTargetNodeId: normalizedNodeId,
+        };
+      })
+    : interaction.sequence;
+  return { ...interaction, sequence };
 }

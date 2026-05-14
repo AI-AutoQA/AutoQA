@@ -166,7 +166,7 @@ export async function attemptGenericLogin(browser, loginUrl, credentials, storag
         const btn = page.locator(sel).first();
         if ((await btn.count()) > 0 && await btn.isVisible()) {
           await Promise.all([
-            page.waitForNavigation({ timeout: 15_000, waitUntil: 'load' }).catch(() => {}),
+            _waitForLoginTransition(page, loginUrl, 15_000),
             btn.click(),
           ]);
           submitted = true;
@@ -178,7 +178,7 @@ export async function attemptGenericLogin(browser, loginUrl, credentials, storag
     if (!submitted) {
       // Fallback: submit via Enter key on the password field
       await Promise.all([
-        page.waitForNavigation({ timeout: 10_000, waitUntil: 'load' }).catch(() => {}),
+        _waitForLoginTransition(page, loginUrl, 10_000),
         passwordField.press('Enter'),
       ]).catch(() => {});
     }
@@ -337,7 +337,7 @@ export async function attemptLoginOnPage(page, credentials, authHints, storageSt
         const btn = page.locator(sel).first();
         if ((await btn.count()) > 0 && await btn.isVisible()) {
           await Promise.all([
-            page.waitForNavigation({ timeout: 20_000, waitUntil: 'load' }).catch(() => {}),
+            _waitForLoginTransition(page, loginUrl, 20_000),
             btn.click(),
           ]);
           submitted = true;
@@ -348,7 +348,7 @@ export async function attemptLoginOnPage(page, credentials, authHints, storageSt
 
     if (!submitted) {
       await Promise.all([
-        page.waitForNavigation({ timeout: 12_000, waitUntil: 'load' }).catch(() => {}),
+        _waitForLoginTransition(page, loginUrl, 12_000),
         passwordField.press('Enter'),
       ]).catch(() => {});
     }
@@ -404,4 +404,21 @@ export async function attemptLoginOnPage(page, credentials, authHints, storageSt
 async function _saveState(page, storageStatePath) {
   await fs.mkdir(path.dirname(storageStatePath), { recursive: true });
   await page.context().storageState({ path: storageStatePath });
+}
+
+async function _waitForLoginTransition(page, previousUrl, timeoutMs) {
+  await Promise.race([
+    page.waitForNavigation({ timeout: timeoutMs, waitUntil: 'load' }).catch(() => null),
+    page.waitForURL((url) => _stripHash(url.href) !== _stripHash(previousUrl), { timeout: timeoutMs }).catch(() => null),
+  ]);
+}
+
+function _stripHash(url) {
+  try {
+    const parsed = new URL(url);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
 }

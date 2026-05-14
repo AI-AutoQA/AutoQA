@@ -23,7 +23,8 @@
  *   "originalUrl": "https://example.com",          // required
  *   "credentials": {                                // optional
  *     "username": "user@example.com",
- *     "password": "secret"
+ *     "password": "secret",
+ *     "loginUrl": "https://example.com/login"       // optional
  *   },
  *   "authHints": {                                  // optional
  *     "usernameSelector": "#email",
@@ -115,9 +116,17 @@ router.post('/crawl', async (req, res) => {
     if (credentials.password !== undefined && typeof credentials.password !== 'string') {
       return res.status(400).json({ error: '"credentials.password" must be a string' });
     }
+    if (credentials.loginUrl !== undefined && typeof credentials.loginUrl !== 'string') {
+      return res.status(400).json({ error: '"credentials.loginUrl" must be a string' });
+    }
     // Only forward credentials when both username and password are present
     if (credentials.username && credentials.password) {
-      safeCredentials = { username: credentials.username, password: credentials.password };
+      const loginUrl = credentials.loginUrl?.trim();
+      safeCredentials = {
+        username: credentials.username,
+        password: credentials.password,
+        ...(loginUrl ? { loginUrl } : {}),
+      };
     }
   }
 

@@ -349,7 +349,7 @@ loadtest/
 | Swagger API Docs | 이미지 추가 예정 / 로컬 Swagger: http://localhost:8080/api/swagger-ui |
 | 영상 포트폴리오 | 링크 추가 예정 |
 | 기능명세서 | 링크 추가 예정 |
-| API 명세서 | 링크 추가 예정 / 참고: [docs/api-overview.md](docs/api-overview.md) |
+| API 명세서 | 링크 추가 예정 / 참고: [docs/backend/api-overview.md](docs/backend/api-overview.md) |
 
 ## 참고 문서
 
@@ -357,11 +357,12 @@ loadtest/
 |---|---|
 | [docs/local-run.md](docs/local-run.md) | 로컬 개발 환경 구성 및 실행 방법 |
 | [infra/SETUP-GUIDE.md](infra/SETUP-GUIDE.md) | 운영 인프라 구축 및 EC2 배포 가이드 |
-| [docs/api-overview.md](docs/api-overview.md) | REST API 엔드포인트 개요 |
-| [docs/realtime-events.md](docs/realtime-events.md) | Redis Pub/Sub 및 WebSocket 이벤트 명세 |
-| [docs/qa-pipeline-state-api.md](docs/qa-pipeline-state-api.md) | QA 파이프라인 현재 상태 조회 API |
-| [docs/qa-pipeline-sqs-contract.md](docs/qa-pipeline-sqs-contract.md) | SQS 기반 Playwright 분석/실행 계약 |
-| [docs/qa-ai-scenario-generation-contract.md](docs/qa-ai-scenario-generation-contract.md) | AI 시나리오 생성 계약 |
-| [docs/playwright-sqs-request-examples.md](docs/playwright-sqs-request-examples.md) | Playwright Worker SQS 요청/검증 예시 |
-| [docs/cloudwatch-server-debug-dashboard.md](docs/cloudwatch-server-debug-dashboard.md) | CloudWatch 대시보드와 Logs Insights 쿼리 |
+| [docs/backend/api-overview.md](docs/backend/api-overview.md) | REST API 엔드포인트 개요 |
+| [docs/frontend/realtime-events.md](docs/frontend/realtime-events.md) | Redis Pub/Sub 및 WebSocket 이벤트 명세 |
+| [docs/backend/qa-pipeline-state-api.md](docs/backend/qa-pipeline-state-api.md) | QA 파이프라인 현재 상태 조회 API |
+| [docs/playwright/qa-pipeline-sqs-contract.md](docs/playwright/qa-pipeline-sqs-contract.md) | SQS 기반 Playwright 분석/실행 계약 |
+| [docs/playwright/qa-ai-scenario-generation-contract.md](docs/playwright/qa-ai-scenario-generation-contract.md) | AI 시나리오 생성 계약 |
+| [docs/playwright/playwright-sqs-request-examples.md](docs/playwright/playwright-sqs-request-examples.md) | Playwright Worker SQS 요청/검증 예시 |
+| [docs/infra/cloudwatch-server-debug-dashboard.md](docs/infra/cloudwatch-server-debug-dashboard.md) | CloudWatch 대시보드와 Logs Insights 쿼리 |
+| [docs/playwright/qa-suite-report-schema.md](docs/playwright/qa-suite-report-schema.md) | QA Suite Report JSON 스키마 (대시보드 입력 포맷) |
 | [docs/demo-scenario.md](docs/demo-scenario.md) | 데모 시연 시나리오 |

@@ -5106,6 +5106,8 @@
       inset 0 1px 0 rgba(255, 255, 255, 0.18),
       0 12px 32px rgba(0, 5, 20, 0.3);
     flex-shrink: 0;
+    position: relative;
+    z-index: 50;
   }
   .rep-top-info {
     flex: 1;
@@ -5164,8 +5166,10 @@
   .rep-tab {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 9px 18px;
+    justify-content: center;
+    gap: 10px;
+    padding: 10px 36px;
+    min-width: 150px;
     border: none;
     cursor: pointer;
     background: transparent;
@@ -5179,12 +5183,17 @@
   }
   .rep-tab:hover { color: #fff; }
   .rep-tab.active {
-    background: linear-gradient(135deg, rgba(140, 205, 255, 0.18), rgba(140, 205, 255, 0.08));
+    background: rgba(140, 205, 255, 0.12);
     color: #fff;
     box-shadow:
-      inset 0 0 0 1px rgba(180, 220, 255, 0.35),
-      inset 0 1px 0 rgba(255, 255, 255, 0.2),
-      0 0 18px rgba(140, 205, 255, 0.15);
+      inset 0 0 0 1px rgba(200, 230, 255, 0.55),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 0.9),
+      inset 14px 0 28px -14px rgba(220, 240, 255, 0.5),
+      inset -14px 0 28px -14px rgba(220, 240, 255, 0.5),
+      inset 0 -2px 1px -1px rgba(180, 220, 255, 0.7),
+      inset 0 -10px 20px -10px rgba(140, 205, 255, 0.4),
+      0 0 28px rgba(90, 170, 255, 0.3),
+      0 4px 14px rgba(0, 30, 80, 0.35);
   }
   .rep-tab svg { width: 14px; height: 14px; flex-shrink: 0; }
   .rep-pdf-btn-inline {
@@ -5193,6 +5202,107 @@
     padding: 11px 22px !important;
     font-size: 14px !important;
     flex-shrink: 0;
+  }
+
+  /* --- PDF 다운로드 아이콘 버튼 + 드롭다운 --- */
+  .rep-pdf-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+  .rep-pdf-icon-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    border: none;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(140, 205, 255, 0.12);
+    color: #fff;
+    transition: all 0.2s ease;
+    box-shadow:
+      inset 0 0 0 1px rgba(200, 230, 255, 0.55),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 0.9),
+      inset 14px 0 28px -14px rgba(220, 240, 255, 0.5),
+      inset -14px 0 28px -14px rgba(220, 240, 255, 0.5),
+      inset 0 -2px 1px -1px rgba(180, 220, 255, 0.7),
+      inset 0 -10px 20px -10px rgba(140, 205, 255, 0.4),
+      0 0 28px rgba(90, 170, 255, 0.3),
+      0 4px 14px rgba(0, 30, 80, 0.35);
+  }
+  .rep-pdf-icon-btn:hover {
+    background: rgba(140, 205, 255, 0.2);
+    box-shadow:
+      inset 0 0 0 1px rgba(220, 240, 255, 0.85),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 1),
+      inset 18px 0 36px -18px rgba(230, 245, 255, 0.7),
+      inset -18px 0 36px -18px rgba(230, 245, 255, 0.7),
+      inset 0 -2px 1px -1px rgba(200, 230, 255, 0.85),
+      inset 0 -14px 28px -14px rgba(140, 205, 255, 0.55),
+      0 0 44px rgba(90, 170, 255, 0.5),
+      0 6px 20px rgba(0, 30, 80, 0.45);
+  }
+  .rep-pdf-icon-btn svg { width: 20px; height: 20px; }
+
+  .rep-pdf-menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    min-width: 200px;
+    padding: 6px;
+    border-radius: 14px;
+    background: rgba(8, 14, 30, 0.92);
+    backdrop-filter: blur(16px) saturate(140%);
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      0 16px 40px rgba(0, 5, 20, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 30;
+    transform-origin: top right;
+    animation: rep-pdf-menu-pop 0.16s ease-out;
+  }
+  @keyframes rep-pdf-menu-pop {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+  .rep-pdf-menu-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: none;
+    background: transparent;
+    border-radius: 10px;
+    cursor: pointer;
+    color: rgba(230, 240, 255, 0.92);
+    font-family: var(--font-body);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    text-align: left;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .rep-pdf-menu-item:hover {
+    background: rgba(140, 205, 255, 0.12);
+    color: #fff;
+  }
+  .rep-pdf-menu-item svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: #c8e7ff;
   }
 
   /* --- View switching --- */
@@ -5206,32 +5316,48 @@
 
   /* --- Dashboard --- */
   .rep-dashboard {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      'hero    feature'
+      'errors  feature';
     gap: 18px;
     flex: 1;
     min-height: 0;
   }
+  @media (max-width: 1100px) {
+    .rep-dashboard {
+      grid-template-columns: 1fr;
+      grid-template-rows: auto auto auto;
+      grid-template-areas:
+        'hero'
+        'errors'
+        'feature';
+    }
+  }
 
   .rep-hero {
+    grid-area: hero;
     display: grid;
-    grid-template-columns: 300px 1fr;
-    gap: 14px;
-    flex-shrink: 0;
+    grid-template-columns: 210px 1fr;
+    gap: 12px;
     max-height: 240px;
   }
   @media (max-width: 1100px) {
     .rep-hero { grid-template-columns: 1fr; max-height: none; }
   }
+  .rep-error-chart { grid-area: errors; min-height: 0; }
+  .rep-feature-chart { grid-area: feature; min-height: 0; }
 
   .rep-quality-card {
-    padding: 18px 22px;
+    padding: 14px 16px;
     border-radius: 20px;
     display: flex;
     flex-direction: row;
     align-items: center;
     justify-content: center;
-    gap: 18px;
+    gap: 12px;
   }
   .rep-quality-card-info { display: flex; flex-direction: column; gap: 6px; }
   .rep-quality-label {
@@ -5244,8 +5370,8 @@
   }
   .rep-quality-orbit {
     position: relative;
-    width: 140px;
-    height: 140px;
+    width: clamp(96px, 8vw, 120px);
+    height: clamp(96px, 8vw, 120px);
     flex-shrink: 0;
   }
   .rep-quality-orbit svg { width: 100%; height: 100%; transform: rotate(-90deg); }
@@ -5274,7 +5400,7 @@
   .rep-quality-value {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: 46px;
+    font-size: clamp(30px, 2.6vw, 40px);
     color: #fff;
     letter-spacing: -0.03em;
     line-height: 1;
@@ -5312,29 +5438,34 @@
     .rep-metric-cards { grid-template-columns: repeat(2, 1fr); }
   }
   .rep-mc {
-    padding: 12px 16px;
+    padding: clamp(9px, 0.9vw, 14px) clamp(10px, 1vw, 18px);
     border-radius: 14px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 2px;
+    gap: 4px;
+    min-width: 0;
     transition: transform 0.2s ease, box-shadow 0.2s ease;
   }
   .rep-mc:hover { transform: translateY(-2px); }
   .rep-mc-label {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: clamp(5px, 0.4vw, 8px);
     font-family: var(--font-mono);
-    font-size: 10px;
-    letter-spacing: 0.06em;
+    font-size: clamp(7.5px, 0.62vw, 11px);
+    letter-spacing: 0.02em;
     color: rgba(200, 220, 245, 0.65);
     font-weight: 700;
     text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
   .rep-mc-dot {
-    width: 7px;
-    height: 7px;
+    width: clamp(5px, 0.45vw, 8px);
+    height: clamp(5px, 0.45vw, 8px);
     border-radius: 50%;
     flex-shrink: 0;
     background: rgba(180, 195, 255, 0.4);
@@ -5348,15 +5479,16 @@
   .rep-mc-value {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: 26px;
+    font-size: clamp(20px, 1.8vw, 30px);
     color: #fff;
     letter-spacing: -0.02em;
     line-height: 1;
+    white-space: nowrap;
   }
   .rep-mc-unit {
     font-family: var(--font-display);
     font-weight: 700;
-    font-size: 15px;
+    font-size: clamp(12px, 1vw, 17px);
     color: rgba(200, 220, 245, 0.6);
     margin-left: 2px;
   }
@@ -5367,17 +5499,7 @@
     color: rgba(200, 220, 245, 0.55);
   }
 
-  /* --- Charts row: feature pass rates + error donut --- */
-  .rep-charts {
-    display: grid;
-    grid-template-columns: 1.4fr 1fr;
-    gap: 18px;
-    flex: 1;
-    min-height: 0;
-  }
-  @media (max-width: 1100px) {
-    .rep-charts { grid-template-columns: 1fr; }
-  }
+  /* --- Chart cards (feature pass rates / error donut) --- */
   .rep-chart-card {
     padding: 24px 28px;
     border-radius: 22px;
@@ -5424,9 +5546,9 @@
   }
   .rep-feature-row {
     display: grid;
-    grid-template-columns: 140px 1fr 48px;
+    grid-template-columns: minmax(80px, 1fr) minmax(0, 1.4fr) 44px;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
   }
   .rep-feature-name {
     font-family: var(--font-body);
@@ -5618,10 +5740,13 @@
     box-shadow: inset 0 0 0 1px rgba(180, 220, 255, 0.2);
   }
   .rep-sce-item.active {
-    background: rgba(140, 205, 255, 0.1);
+    background: rgba(140, 205, 255, 0.22);
     box-shadow:
-      inset 0 0 0 1.5px rgba(180, 220, 255, 0.45),
-      0 0 18px rgba(140, 205, 255, 0.18);
+      inset 0 0 0 1.5px rgba(200, 230, 255, 0.7),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      inset 0 -16px 32px -16px rgba(140, 205, 255, 0.4),
+      0 0 28px rgba(90, 170, 255, 0.35),
+      0 4px 14px rgba(0, 30, 80, 0.3);
   }
   .rep-sce-item-top {
     display: flex;
@@ -5697,10 +5822,13 @@
   }
   .rep-sum-item:hover { background: rgba(140, 205, 255, 0.1); }
   .rep-sum-item.active {
-    background: rgba(140, 205, 255, 0.14);
+    background: rgba(140, 205, 255, 0.24);
     box-shadow:
-      inset 0 0 0 1.5px rgba(180, 220, 255, 0.5),
-      0 0 18px rgba(140, 205, 255, 0.2);
+      inset 0 0 0 1.5px rgba(200, 230, 255, 0.75),
+      inset 0 1px 0 rgba(255, 255, 255, 0.2),
+      inset 0 -16px 32px -16px rgba(140, 205, 255, 0.45),
+      0 0 32px rgba(90, 170, 255, 0.4),
+      0 4px 14px rgba(0, 30, 80, 0.3);
   }
   .rep-sum-top {
     display: flex;
@@ -5768,10 +5896,13 @@
   }
   .rep-step-item:hover { background: rgba(140, 205, 255, 0.05); }
   .rep-step-item.active {
-    background: rgba(140, 205, 255, 0.1);
+    background: rgba(140, 205, 255, 0.22);
     box-shadow:
-      inset 0 0 0 1.5px rgba(180, 220, 255, 0.45),
-      0 0 14px rgba(140, 205, 255, 0.15);
+      inset 0 0 0 1.5px rgba(200, 230, 255, 0.7),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      inset 0 -14px 28px -14px rgba(140, 205, 255, 0.4),
+      0 0 24px rgba(90, 170, 255, 0.32),
+      0 4px 12px rgba(0, 30, 80, 0.28);
   }
   .rep-step-item.pass { border-left-color: rgba(134, 239, 172, 0.6); }
   .rep-step-item.fail { border-left-color: rgba(253, 164, 175, 0.7); }

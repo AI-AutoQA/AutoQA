@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import axios from 'axios'
-import Button from '@/components/common/Button'
 import Card from '@/components/common/Card'
 import {
   qaApi,
@@ -253,8 +252,6 @@ export default function QAResultPage() {
   const coveragePct =
     scenarioCount > 0 ? Math.round((successCount / scenarioCount) * 100) : 0
   const totalDurationSec = (detail?.totalDuration ?? 0) / 1000
-  const avgDurationSec =
-    scenarioCount > 0 ? Math.round(totalDurationSec / scenarioCount) : 0
 
   const isFailedReport =
     failedCount > 0 || detail?.resultJson?.overallStatus === 'FAILED'
@@ -291,9 +288,6 @@ export default function QAResultPage() {
               warnCount={warnCount}
               coveragePct={coveragePct}
               totalDurationSec={totalDurationSec}
-              avgDurationSec={avgDurationSec}
-              pages={pages}
-              scenariosByPage={scenariosByPage}
             />
           </div>
 
@@ -340,7 +334,6 @@ function TopBar({ host, detail, view, onSwitch, isFailedReport }: TopBarProps) {
           <span className={`rep-status-dot ${isFailedReport ? 'err' : ''}`} />
           {isFailedReport ? '실패' : '완료'}
           {detail ? ` · ${formatCreatedAt(detail.createdAt)}` : ''}
-          {detail ? ` · DURATION ${formatDuration(detail.totalDuration / 1000)}` : ''}
         </div>
       </div>
 
@@ -370,9 +363,68 @@ function TopBar({ host, detail, view, onSwitch, isFailedReport }: TopBarProps) {
         </button>
       </div>
 
-      <Button type="button" className="rep-pdf-btn-inline">
-        PDF 내보내기
-      </Button>
+      <PdfMenu />
+    </div>
+  )
+}
+
+function PdfMenu() {
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  return (
+    <div className="rep-pdf-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className="rep-pdf-icon-btn"
+        onClick={() => setOpen((v) => !v)}
+        aria-label="다운로드"
+        aria-expanded={open}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 4v12" />
+          <path d="M6 12l6 6 6-6" />
+          <path d="M5 20h14" />
+        </svg>
+      </button>
+      {open && (
+        <div className="rep-pdf-menu" role="menu">
+          <button
+            type="button"
+            className="rep-pdf-menu-item"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false)
+              // TODO: wire to actual PDF export
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 4v12" />
+              <path d="M6 12l6 6 6-6" />
+              <path d="M5 20h14" />
+            </svg>
+            PDF 다운로드
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -385,9 +437,6 @@ interface DashboardViewProps {
   warnCount: number
   coveragePct: number
   totalDurationSec: number
-  avgDurationSec: number
-  pages: QaPage[]
-  scenariosByPage: Record<number, QaScenario[]>
 }
 
 function DashboardView({
@@ -397,9 +446,6 @@ function DashboardView({
   warnCount,
   coveragePct,
   totalDurationSec,
-  avgDurationSec,
-  pages,
-  scenariosByPage,
 }: DashboardViewProps) {
   const grade = qualityGrade(coveragePct)
   // Orbit ring math: r=100, circumference ≈ 628.3
@@ -411,19 +457,18 @@ function DashboardView({
       ? Math.round(((successCount + warnCount) / scenarioCount) * 100)
       : 0
 
-  // Feature pass rates from page-grouped data
-  const featurePassRates = useMemo(() => {
-    return pages.map((page) => {
-      const list = scenariosByPage[page.pageId] ?? []
-      const passed = list.filter((sc) => sc.scenarioStatus !== 'FAILED').length
-      const rate = list.length > 0 ? Math.round((passed / list.length) * 100) : 0
-      return {
-        pageId: page.pageId,
-        name: urlPath(page.pageUrl),
-        rate,
-      }
-    })
-  }, [pages, scenariosByPage])
+  // 기능별 통과율 — 백엔드에 기능 그룹 데이터가 없어 우선 mock으로 채운다.
+  // 실제 데이터가 붙으면 시나리오/스텝의 기능 태그 집계로 교체.
+  const featurePassRates: { pageId: string; name: string; rate: number }[] = [
+    { pageId: 'auth', name: '로그인 / 인증', rate: 95 },
+    { pageId: 'profile', name: '프로필', rate: 88 },
+    { pageId: 'search', name: '검색', rate: 72 },
+    { pageId: 'cart', name: '장바구니', rate: 58 },
+    { pageId: 'checkout', name: '체크아웃', rate: 50 },
+    { pageId: 'payment', name: '결제', rate: 33 },
+    { pageId: 'notification', name: '알림', rate: 25 },
+    { pageId: 'settings', name: '설정', rate: 80 },
+  ]
 
   // 에러 유형 분포 — 백엔드에 카테고리 데이터가 없어 우선 mock으로 채운다.
   // 실제 데이터가 붙으면 이 배열을 step.log/stepType 기반 집계 결과로 교체.
@@ -489,7 +534,6 @@ function DashboardView({
               전체 시나리오
             </div>
             <div className="rep-mc-value">{scenarioCount}</div>
-            <div className="rep-mc-sub">{pages.length}개 페이지</div>
           </div>
           <div className="glass rep-mc">
             <div className="rep-mc-label">
@@ -497,11 +541,6 @@ function DashboardView({
               통과
             </div>
             <div className="rep-mc-value">{successCount}</div>
-            <div className="rep-mc-sub">
-              {scenarioCount > 0
-                ? `${Math.round((successCount / scenarioCount) * 100)}%`
-                : '0%'}
-            </div>
           </div>
           <div className="glass rep-mc">
             <div className="rep-mc-label">
@@ -509,7 +548,6 @@ function DashboardView({
               경고
             </div>
             <div className="rep-mc-value">{warnCount}</div>
-            <div className="rep-mc-sub">확인 권장</div>
           </div>
           <div className="glass rep-mc">
             <div className="rep-mc-label">
@@ -517,11 +555,6 @@ function DashboardView({
               실패
             </div>
             <div className="rep-mc-value">{failedCount}</div>
-            <div className="rep-mc-sub">
-              {scenarioCount > 0
-                ? `${Math.round((failedCount / scenarioCount) * 100)}% 확인 필요`
-                : '확인 필요'}
-            </div>
           </div>
           <div className="glass rep-mc">
             <div className="rep-mc-label">
@@ -532,7 +565,6 @@ function DashboardView({
               {passRate}
               <span className="rep-mc-unit">%</span>
             </div>
-            <div className="rep-mc-sub">통과 + 경고</div>
           </div>
           <div className="glass rep-mc">
             <div className="rep-mc-label">
@@ -540,21 +572,17 @@ function DashboardView({
               총 소요 시간
             </div>
             <div className="rep-mc-value">{formatDuration(totalDurationSec)}</div>
-            <div className="rep-mc-sub">
-              평균 {formatDuration(avgDurationSec)} / 시나리오
-            </div>
           </div>
         </div>
       </div>
 
-      {/* Charts row */}
-      <div className="rep-charts">
-        <div className="glass rep-chart-card">
+      {/* Right column: feature pass rates (spans both rows) */}
+      <div className="glass rep-chart-card rep-feature-chart">
           <div className="rep-chart-header">
             <div className="rep-chart-title">
               기능별 <em>통과율</em>
             </div>
-            <div className="rep-chart-meta">{featurePassRates.length}개 페이지</div>
+            <div className="rep-chart-meta">{featurePassRates.length}개 기능</div>
           </div>
           <div className="rep-feature-list">
             {featurePassRates.length === 0 ? (
@@ -571,7 +599,7 @@ function DashboardView({
               </div>
             ) : (
               featurePassRates.map((f) => {
-                const cls = f.rate >= 80 ? '' : f.rate >= 50 ? 'warn' : 'danger'
+                const cls = f.rate >= 70 ? '' : f.rate >= 50 ? 'warn' : 'danger'
                 return (
                   <div key={f.pageId} className="rep-feature-row">
                     <div className="rep-feature-name" title={f.name}>
@@ -591,7 +619,8 @@ function DashboardView({
           </div>
         </div>
 
-        <div className="glass rep-chart-card">
+      {/* Bottom-left: error type donut */}
+      <div className="glass rep-chart-card rep-error-chart">
           <div className="rep-chart-header">
             <div className="rep-chart-title violet">
               에러 유형 <em>분포</em>
@@ -648,7 +677,6 @@ function DashboardView({
               })}
             </div>
           </div>
-        </div>
       </div>
     </div>
   )

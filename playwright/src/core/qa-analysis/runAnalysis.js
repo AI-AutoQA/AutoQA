@@ -1883,7 +1883,7 @@ const NAV_TRIGGER_ALLOW_RE = /로그인|이미\s*계정|회원가입|시작|무�
 const NAV_TRIGGER_BLOCK_RE = /로그아웃|삭제|탈퇴|결제|구매|주문|취소|저장|생성|제출|보내기|logout|log\s*out|delete|remove|withdraw|pay|payment|purchase|buy|order|cancel|save|create|submit|send/i;
 const AUTH_URL_PATH_RE = /\/(login|signin|sign-in|sign_in|auth|oauth|sso|account\/login|session\/new|users\/sign_in)(?:\/|$)/i;
 const AUTH_URL_HOST_RE = /^(accounts|login|auth|sso|id|passport)\./i;
-const SAFE_DISCOVERY_CATEGORIES = new Set(['login', 'nav', 'link', 'tab', 'dropdown', 'modal', 'pagination']);
+const SAFE_DISCOVERY_CATEGORIES = new Set(['nav', 'link', 'tab', 'dropdown', 'modal', 'pagination']);
 
 function selectNavigationTriggerCandidates(nodes, maxCount) {
   const candidates = [];
@@ -1898,15 +1898,23 @@ function selectNavigationTriggerCandidates(nodes, maxCount) {
     const tag = String(node.tagName ?? '').toLowerCase();
     const role = String(node.role ?? '').toLowerCase();
     const category = String(node.functionalCategory ?? '').toLowerCase();
-    const interactive = tag === 'button' || tag === 'a' || role === 'button' || role === 'link' || category === 'button' || SAFE_DISCOVERY_CATEGORIES.has(category);
+    const type = String(node.type ?? '').toLowerCase();
+    const nativeInteractive = tag === 'button' || tag === 'a' || role === 'button' || role === 'link' || (tag === 'input' && /^(button|submit|reset)$/i.test(type));
+    const interactive = nativeInteractive || category === 'button' || SAFE_DISCOVERY_CATEGORIES.has(category);
     if (!interactive) continue;
 
     const hasHref = typeof node.href === 'string' && node.href.trim().length > 0;
     const safeDiscoveryCategory = SAFE_DISCOVERY_CATEGORIES.has(category) && category !== 'link';
-    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'login' || category === 'nav' || (category === 'link' && hasHref);
+    const explicitSubmitWithoutHref = /^(button|input)$/i.test(tag) && type === 'submit' && !hasHref;
+    if (explicitSubmitWithoutHref) continue;
+
+    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'nav' || (category === 'link' && hasHref);
     if (!looksNavigational && !safeDiscoveryCategory) continue;
 
-    const key = `${tag}|${role}|${category}|${text.toLowerCase()}`;
+    // Dedupe by normalized text + href path so buttons/links with the same label
+    // but different destinations are treated as distinct navigation candidates.
+    const hrefPath = hasHref ? (() => { try { return new URL(node.href, 'http://x').pathname; } catch { return node.href.trim(); } })() : '';
+    const key = `${tag}|${role}|${category}|${normalizeNavigationTriggerKey(text)}|${hrefPath}`;
     if (seen.has(key)) continue;
     seen.add(key);
 
@@ -1938,6 +1946,27 @@ function selectNavigationTriggerCandidates(nodes, maxCount) {
     .sort((a, b) => b.priorityScore - a.priorityScore)
     .slice(0, Math.max(0, Number(maxCount) || 0))
     .map((candidate, index) => ({ ...candidate, triggerId: `nav-probe-${index + 1}` }));
+}
+
+function normalizeNavigationTriggerKey(text) {
+  const normalized = String(text ?? '')
+    .toLowerCase()
+    .normalize('NFKC')
+    .replace(/[→←↗↘↙↖›»‹«]+/g, ' ')
+    .replace(/[!！?？.,，。:：;；|·•ㆍ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const canonical = normalized
+    .replace(/\b(get started|start now|start for free|try for free|try now)\b/g, 'start')
+    .replace(/(무료로|지금|바로)\s*시작하기/g, '시작하기');
+
+  return canonical
+    .replace(/\b(for free|for now)\b/g, ' ')
+    .replace(/\b(get|try|now|free)\b/g, ' ')
+    .replace(/(무료로|지금|바로)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || normalized;
 }
 
 async function probeNavigationTriggers({

@@ -116,9 +116,27 @@ export async function createFreshContext(browser, opts = {}) {
  * ad/analytics requests, so using networkidle as the primary gate causes a
  * 30-second timeout.  Using `load` as the primary avoids this.
  */
-export async function navigateTo(page, url) {
-  await page.goto(url, { waitUntil: 'load', timeout: 60_000 });
-  await waitForPageSettled(page, { networkIdleTimeoutMs: 8_000, stabilityTimeoutMs: 2_000 });
+const TRANSIENT_NAVIGATION_ERROR_RE = /net::ERR_(CERT_VERIFIER_CHANGED|NETWORK_CHANGED|CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT)/i;
+
+export async function navigateTo(page, url, { maxAttempts = 3, baseDelayMs = 500 } = {}) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await page.goto(url, { waitUntil: 'load', timeout: 60_000 });
+      await waitForPageSettled(page, { networkIdleTimeoutMs: 8_000, stabilityTimeoutMs: 2_000 });
+      return;
+    } catch (err) {
+      lastError = err;
+      const retryable = TRANSIENT_NAVIGATION_ERROR_RE.test(String(err?.message ?? err));
+      if (!retryable || attempt >= maxAttempts) throw err;
+
+      const delayMs = baseDelayMs * 2 ** (attempt - 1);
+      console.log(`[browser] navigation retry ${attempt}/${maxAttempts} for ${url}: ${String(err.message).split('\n')[0]}; retrying in ${delayMs}ms`);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  throw lastError;
 }
 
 /**

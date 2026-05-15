@@ -105,18 +105,30 @@ public class QaResultPersistenceService {
         String reportJson = suiteReport != null ? suiteReport.toString() : null;
         String pageUrl = state != null && state.getPageUrl() != null ? state.getPageUrl() : "";
         Long userId = state != null && state.getUserId() != null ? state.getUserId() : 0L;
+        JsonNode metricsNode = suiteReport != null ? suiteReport.path("metrics") : null;
 
         return QaReport.builder()
                 .id(reportId)
                 .userId(userId)
                 .pageUrl(pageUrl)
                 .summary(buildSummaryText(msg))
+                .status(truncate(firstNonBlank(
+                        suiteReport != null ? suiteReport.path("status").asText(null) : null,
+                        msg != null ? msg.getStatus() : null,
+                        ""), 30).toUpperCase())
+                .suiteName(truncate(suiteReport != null ? suiteReport.path("suiteName").asText(null) : null, 255))
                 .totalScenarios(metrics.totalScenarios())
                 .successCount(metrics.passed())
                 .failCount(metrics.failed())
+                .partialCount(metrics.partial())
+                .skippedCount(metrics.skipped())
+                .blockedCount(metrics.blocked())
                 .duration(metrics.duration())
+                .healthScore(nonNegativeIntegerOrNull(metricsNode != null ? metricsNode.path("healthScore").asLong(-1L) : -1L))
+                .passRate(nonNegativeIntegerOrNull(metricsNode != null ? metricsNode.path("passRate").asLong(-1L) : -1L))
                 .testBrowser(null)
                 .reportJson(reportJson)
+                .metricsJson(jsonOrNull(metricsNode))
                 .graph(null)
                 .build();
     }
@@ -155,11 +167,23 @@ public class QaResultPersistenceService {
                 .page(page)
                 .scenarioName(truncate(name, 255))
                 .scenarioIndex(scenarioIdx)
+                .externalScenarioId(truncate(s.path("scenarioId").asText(null), 100))
                 .videoUrl(videoUrl != null ? videoUrl : "")
                 .summary(summary)
                 .status(s.path("status").asText("").toUpperCase())
                 .successCount(passed)
                 .failCount(failed)
+                .partialCount(summaryNode.path("partial").asInt(0))
+                .skippedCount(summaryNode.path("skipped").asInt(0))
+                .blockedCount(summaryNode.path("blocked").asInt(0))
+                .durationMs(nonNegativeLongOrNull(s.path("durationMs").asLong(-1L)))
+                .tagsJson(jsonOrNull(s.path("tags")))
+                .humanNotesJson(jsonOrNull(s.path("humanNotes")))
+                .assertionPassedCount(nonNegativeIntegerOrNull(summaryNode.path("assertionPassedCount").asLong(-1L)))
+                .assertionFailedCount(nonNegativeIntegerOrNull(summaryNode.path("assertionFailedCount").asLong(-1L)))
+                .fallbackLocatorUsageCount(nonNegativeIntegerOrNull(summaryNode.path("fallbackLocatorUsageCount").asLong(-1L)))
+                .selfHealingCount(nonNegativeIntegerOrNull(summaryNode.path("selfHealingCount").asLong(-1L)))
+                .errorClassificationJson(jsonOrNull(summaryNode.path("errorClassification")))
                 .build();
     }
 
@@ -168,6 +192,7 @@ public class QaResultPersistenceService {
         String actionType = st.path("type").asText("");
         String target     = extractTarget(st);
         String expected   = extractExpected(st);
+        String errorMsg   = extractErrorMessage(st);
         String log        = extractLog(st);
         String imageUrl   = extractImageUrl(st);
         long   durationMs = st.path("durationMs").asLong(0L);
@@ -176,6 +201,7 @@ public class QaResultPersistenceService {
                 .scenario(scenario)
                 .stepName(truncate(stepName, 255))
                 .stepOrder(stepOrder)
+                .externalStepId(truncate(st.path("stepId").asText(null), 100))
                 .actionType(truncate(actionType, 30))
                 .target(target)
                 .expectedResult(expected)
@@ -183,6 +209,10 @@ public class QaResultPersistenceService {
                 .log(truncate(log, LOG_MAX_LEN))
                 .imageUrl(truncate(imageUrl, IMAGE_URL_MAX_LEN))
                 .durationMs(durationMs)
+                .errorCode(truncate(st.path("errorCode").asText(null), 100))
+                .errorMessage(errorMsg)
+                .resolutionJson(jsonOrNull(st.path("resolutionResult")))
+                .artifactsJson(jsonOrNull(st.path("artifacts")))
                 .build();
     }
 
@@ -213,6 +243,17 @@ public class QaResultPersistenceService {
             return assertion.toString();
         }
         return st.path("expectedResult").asText(null);
+    }
+
+    private String extractErrorMessage(JsonNode st) {
+        JsonNode err = st.path("error");
+        if (err.isObject()) {
+            return err.path("message").asText(null);
+        }
+        if (err.isTextual()) {
+            return err.asText();
+        }
+        return null;
     }
 
     private String extractLog(JsonNode st) {
@@ -282,7 +323,10 @@ public class QaResultPersistenceService {
             return new ReportMetrics(
                     nonNegativeInt(suiteSummary.path("totalScenarios").asLong(0L)),
                     nonNegativeInt(suiteSummary.path("passed").asLong(0L)),
+                    nonNegativeInt(suiteSummary.path("partial").asLong(0L)),
                     nonNegativeInt(suiteSummary.path("failed").asLong(0L)),
+                    nonNegativeInt(suiteSummary.path("skipped").asLong(0L)),
+                    nonNegativeInt(suiteSummary.path("blocked").asLong(0L)),
                     toIntegerDuration(suiteReport.path("durationMs").asLong(-1L))
             );
         }
@@ -292,7 +336,10 @@ public class QaResultPersistenceService {
         return new ReportMetrics(
                 summary != null ? nullSafe(summary.getTotalScenarios()) : 0,
                 summary != null ? nullSafe(summary.getPassed()) : 0,
+                summary != null ? nullSafe(summary.getPartial()) : 0,
                 summary != null ? nullSafe(summary.getFailed()) : 0,
+                0,
+                0,
                 duration
         );
     }
@@ -325,7 +372,32 @@ public class QaResultPersistenceService {
         return (int) value;
     }
 
-    private record ReportMetrics(int totalScenarios, int passed, int failed, Integer duration) {
+    private Integer nonNegativeIntegerOrNull(long value) {
+        if (value < 0 || value > Integer.MAX_VALUE) {
+            return null;
+        }
+        return (int) value;
+    }
+
+    private Long nonNegativeLongOrNull(long value) {
+        return value < 0 ? null : value;
+    }
+
+    private String jsonOrNull(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        return node.toString();
+    }
+
+    private record ReportMetrics(
+            int totalScenarios,
+            int passed,
+            int partial,
+            int failed,
+            int skipped,
+            int blocked,
+            Integer duration) {
     }
 
     private static String firstNonBlank(String... values) {

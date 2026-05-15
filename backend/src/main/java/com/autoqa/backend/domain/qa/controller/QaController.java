@@ -112,12 +112,13 @@ public class QaController {
                                                     }
                                                     """)
                             }))
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Valid @RequestBody PageDiscoverRequest request) {
         boolean hasUserPrompt = request.getUserPrompt() != null && !request.getUserPrompt().isBlank();
-        log.info("POST /api/qa/start - pageUrl={}, hasCredentials={}, hasUserPrompt={}",
-                request.getPageUrl(), request.getCredentials() != null, hasUserPrompt);
+        log.info("POST /api/qa/start - pageUrl={}, hasCredentials={}, hasUserPrompt={}, userId={}",
+                request.getPageUrl(), request.getCredentials() != null, hasUserPrompt, userDetails.getUserId());
         PageDiscoverResponse result = pageAnalysisService.start(
-                request.getPageUrl(), null, request.getCredentials(), request.getUserPrompt());
+                request.getPageUrl(), userDetails.getUserId(), request.getCredentials(), request.getUserPrompt());
         return ResponseEntity.ok(ApiResponse.ok(result));
     }
 

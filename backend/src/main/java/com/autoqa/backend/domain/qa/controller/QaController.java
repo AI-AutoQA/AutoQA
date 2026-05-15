@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -47,6 +48,7 @@ import com.autoqa.backend.domain.qa.service.QaScenarioQueryService;
 import com.autoqa.backend.domain.qa.service.QaScenarioPromptService;
 import com.autoqa.backend.domain.qa.validation.QaSuiteValidationService;
 import com.autoqa.backend.domain.qa.validation.SuiteValidationResult;
+import com.autoqa.backend.domain.auth.security.CustomUserDetails;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -163,15 +165,17 @@ public class QaController {
 
     @Operation(summary = "QA 보고서 목록 조회")
     @GetMapping("/reports")
-    public ResponseEntity<ApiResponse<List<ReportListResponse>>> listReports() {
-        return ResponseEntity.ok(ApiResponse.ok(queryService.listReports()));
+    public ResponseEntity<ApiResponse<List<ReportListResponse>>> listReports(
+            @AuthenticationPrincipal CustomUserDetails userDetails) {
+        return ResponseEntity.ok(ApiResponse.ok(queryService.listReports(userDetails.getUserId())));
     }
 
     @Operation(summary = "QA 보고서 상세 조회")
     @GetMapping("/reports/{reportId}")
     public ResponseEntity<ApiResponse<ReportDetailResponse>> getReport(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId) {
-        return ResponseEntity.ok(ApiResponse.ok(queryService.getReport(reportId)));
+        return ResponseEntity.ok(ApiResponse.ok(queryService.getReport(reportId, userDetails.getUserId())));
     }
 
     @Operation(summary = "[디버그] 시나리오 suite 유효성 검증 결과 조회",
@@ -196,36 +200,41 @@ public class QaController {
                     + "WebSocket 구독 전에 지나간 초기 상세 상태를 복구할 때 사용합니다.")
     @GetMapping("/reports/{reportId}/pipeline-state")
     public ResponseEntity<ApiResponse<PipelineStateResponse>> getPipelineState(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "리포트 ID (UUID)") @PathVariable String reportId) {
-        return ResponseEntity.ok(ApiResponse.ok(queryService.getPipelineState(reportId)));
+        return ResponseEntity.ok(ApiResponse.ok(queryService.getPipelineState(reportId, userDetails.getUserId())));
     }
 
     @Operation(summary = "보고서별 페이지 목록 조회")
     @GetMapping("/reports/{reportId}/pages")
     public ResponseEntity<ApiResponse<List<PageItem>>> listPagesByReport(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId) {
-        return ResponseEntity.ok(ApiResponse.ok(queryService.listPagesByReport(reportId)));
+        return ResponseEntity.ok(ApiResponse.ok(queryService.listPagesByReport(reportId, userDetails.getUserId())));
     }
 
     @Operation(summary = "보고서별 시나리오 목록 조회")
     @GetMapping("/reports/{reportId}/scenarios")
     public ResponseEntity<ApiResponse<List<ScenarioResponse>>> listScenariosByReport(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId) {
-        return ResponseEntity.ok(ApiResponse.ok(queryService.listScenariosByReport(reportId)));
+        return ResponseEntity.ok(ApiResponse.ok(queryService.listScenariosByReport(reportId, userDetails.getUserId())));
     }
 
     @Operation(summary = "페이지별 시나리오 목록 조회")
     @GetMapping("/pages/{pageId}/scenarios")
     public ResponseEntity<ApiResponse<List<ScenarioResponse>>> listScenariosByPage(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "페이지 ID") @PathVariable Long pageId) {
-        return ResponseEntity.ok(ApiResponse.ok(queryService.listScenariosByPage(pageId)));
+        return ResponseEntity.ok(ApiResponse.ok(queryService.listScenariosByPage(pageId, userDetails.getUserId())));
     }
 
     @Operation(summary = "시나리오 상세 조회")
     @GetMapping("/scenarios/{scenarioId}")
     public ResponseEntity<ApiResponse<ScenarioResponse>> getScenario(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "시나리오 ID") @PathVariable Long scenarioId) {
-        return ResponseEntity.ok(ApiResponse.ok(queryService.getScenario(scenarioId)));
+        return ResponseEntity.ok(ApiResponse.ok(queryService.getScenario(scenarioId, userDetails.getUserId())));
     }
 
     @Operation(summary = "시나리오 수정")
@@ -247,15 +256,17 @@ public class QaController {
     @Operation(summary = "시나리오별 스텝 목록 조회")
     @GetMapping("/scenarios/{scenarioId}/steps")
     public ResponseEntity<ApiResponse<List<StepResponse>>> listStepsByScenario(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "시나리오 ID") @PathVariable Long scenarioId) {
-        return ResponseEntity.ok(ApiResponse.ok(queryService.listStepsByScenario(scenarioId)));
+        return ResponseEntity.ok(ApiResponse.ok(queryService.listStepsByScenario(scenarioId, userDetails.getUserId())));
     }
 
     @Operation(summary = "스텝 상세 조회")
     @GetMapping("/steps/{stepId}")
     public ResponseEntity<ApiResponse<StepResponse>> getStep(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "스텝 ID") @PathVariable Long stepId) {
-        return ResponseEntity.ok(ApiResponse.ok(queryService.getStep(stepId)));
+        return ResponseEntity.ok(ApiResponse.ok(queryService.getStep(stepId, userDetails.getUserId())));
     }
 
     // ─── 시나리오 검토/편집 (Redis qa:scenarios:{reportId} 직접 조작) ─

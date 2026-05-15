@@ -22,6 +22,7 @@ import com.autoqa.backend.domain.qa.repository.QaPageRepository;
 import com.autoqa.backend.domain.qa.repository.QaReportRepository;
 import com.autoqa.backend.domain.qa.repository.QaScenarioRepository;
 import com.autoqa.backend.domain.qa.repository.QaStepRepository;
+import com.autoqa.backend.infrastructure.aws.S3UrlPresigner;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -41,6 +42,7 @@ public class QaQueryService {
     private final QaStepRepository stepRepository;
     private final QaRedisStateService redisStateService;
     private final ObjectMapper objectMapper;
+    private final S3UrlPresigner s3UrlPresigner;
 
     // ─── Reports ────────────────────────────────────────────
 
@@ -199,7 +201,7 @@ public class QaQueryService {
                 .pageId(p.getId())
                 .pageUrl(p.getPageUrl())
                 .status(p.getStatus())
-                .imageUrl(p.getImageUrl())
+                .imageUrl(s3UrlPresigner.presignOrPassthrough(p.getImageUrl()))
                 .pageReport(p.getPageReport())
                 .build();
     }
@@ -211,7 +213,7 @@ public class QaQueryService {
                 .scenarioName(s.getScenarioName())
                 .scenarioIndex(s.getScenarioIndex())
                 .externalScenarioId(s.getExternalScenarioId())
-                .videoUrl(s.getVideoUrl())
+                .videoUrl(s3UrlPresigner.presignOrPassthrough(s.getVideoUrl()))
                 .summary(s.getSummary())
                 .status(s.getStatus())
                 .successCount(s.getSuccessCount())
@@ -244,7 +246,7 @@ public class QaQueryService {
                 .expectedResult(s.getExpectedResult())
                 .status(s.getStatus())
                 .log(s.getLog())
-                .imageUrl(s.getImageUrl())
+                .imageUrl(s3UrlPresigner.presignOrPassthrough(s.getImageUrl()))
                 .durationMs(s.getDurationMs())
                 .errorCode(s.getErrorCode())
                 .errorMessage(s.getErrorMessage())

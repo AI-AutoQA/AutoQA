@@ -75,6 +75,13 @@ public class ScenarioResponse {
     @JsonProperty("error_classification_json")
     private String errorClassificationJson;
 
+    /**
+     * 실패/부분실패 시나리오에 대해 GMS 가 생성한 한 문단 추천 개선안.
+     * onExecuteDone 직후 비동기 백그라운드 생성. 미생성/PASSED 시나리오는 null.
+     */
+    @JsonProperty("recommendation")
+    private String recommendation;
+
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     @JsonProperty("created_at")
     private LocalDateTime createdAt;

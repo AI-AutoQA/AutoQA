@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 interface ImageLightboxProps {
   src: string
@@ -131,7 +132,11 @@ export default function ImageLightbox({ src, alt, onClose }: ImageLightboxProps)
     onClose()
   }
 
-  return (
+  // Portal로 document.body 에 띄워야 부모의 overflow:hidden / backdrop-filter /
+  // transform 으로 만들어진 stacking/containing block 을 모두 탈출해 진짜 풀스크린이 된다.
+  if (typeof document === 'undefined') return null
+
+  return createPortal(
     <div
       className="image-lightbox-bg"
       onClick={(e) => {
@@ -201,6 +206,7 @@ export default function ImageLightbox({ src, alt, onClose }: ImageLightboxProps)
           +
         </button>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }

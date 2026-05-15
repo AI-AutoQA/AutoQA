@@ -91,16 +91,24 @@ function formatStepTime(s: InitialStep, now: number): string {
 }
 
 // detailStage → 위 6단계 인덱스 매핑
+//   0 분석 서버 실행   : PAGE_ANALYSIS_REQUESTED, ANALYSIS_SERVER_STARTING
+//   1 사이트 분석 중   : SITE_ANALYZING, ANALYSIS_RESULT_CHECKING
+//   2 사이트 분석 완료 : (transient — AI 단계 시작 시 자동으로 done 처리됨)
+//   3 AI 모델 로드 중  : AI_SERVER_REQUESTED, AI_SERVER_STARTING, AI_SERVER_LOADING
+//   4 시나리오 생성 중 : SCENARIO_GENERATING
+//   5 검증 및 준비     : VALIDATING_AND_PREPARING, EXECUTE_REQUESTED, EXECUTE_SERVER_STARTING
 const DETAIL_STAGE_TO_STEP: Record<string, number> = {
   PAGE_ANALYSIS_REQUESTED: 0,
   ANALYSIS_SERVER_STARTING: 0,
   SITE_ANALYZING: 1,
   ANALYSIS_RESULT_CHECKING: 1,
-  AI_SERVER_REQUESTED: 2,
-  AI_SERVER_STARTING: 2,
+  AI_SERVER_REQUESTED: 3,
+  AI_SERVER_STARTING: 3,
   AI_SERVER_LOADING: 3,
   SCENARIO_GENERATING: 4,
   VALIDATING_AND_PREPARING: 5,
+  EXECUTE_REQUESTED: 5,
+  EXECUTE_SERVER_STARTING: 5,
 }
 
 type LogTone = 'info' | 'ok' | 'warn' | 'normal'

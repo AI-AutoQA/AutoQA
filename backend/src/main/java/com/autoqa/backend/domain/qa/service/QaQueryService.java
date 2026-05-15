@@ -254,6 +254,7 @@ public class QaQueryService {
                 .fallbackLocatorUsageCount(s.getFallbackLocatorUsageCount())
                 .selfHealingCount(s.getSelfHealingCount())
                 .errorClassificationJson(s.getErrorClassificationJson())
+                .recommendation(s.getRecommendation())
                 .createdAt(s.getCreatedAt())
                 .build();
     }

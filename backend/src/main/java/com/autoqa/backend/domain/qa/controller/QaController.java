@@ -1,6 +1,8 @@
 package com.autoqa.backend.domain.qa.controller;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -46,6 +48,7 @@ import com.autoqa.backend.domain.qa.service.QaScenarioDeleteService;
 import com.autoqa.backend.domain.qa.service.QaScenarioEditService;
 import com.autoqa.backend.domain.qa.service.QaScenarioQueryService;
 import com.autoqa.backend.domain.qa.service.QaScenarioPromptService;
+import com.autoqa.backend.domain.qa.service.QaScenarioRecommendationService;
 import com.autoqa.backend.domain.qa.validation.QaSuiteValidationService;
 import com.autoqa.backend.domain.qa.validation.SuiteValidationResult;
 import com.autoqa.backend.domain.auth.security.CustomUserDetails;
@@ -76,6 +79,7 @@ public class QaController {
     private final QaScenarioQueryService scenarioQueryService;
     private final QaCancelService cancelService;
     private final QaSuiteValidationService suiteValidationService;
+    private final QaScenarioRecommendationService recommendationService;
 
     // ─── 0. 파이프라인 시작 (자동 진행) ──────────────────────
 
@@ -194,6 +198,24 @@ public class QaController {
         public static DebugValidationResponse from(SuiteValidationResult r) {
             return new DebugValidationResponse(r.isValid(), r.getErrors(), r.getWarnings());
         }
+    }
+
+    @Operation(summary = "[디버그] suite-report JSON 으로 GMS 추천 미리보기",
+            description = "DB 영향 없이 GMS 호출만으로 시나리오별 추천 결과 반환. " +
+                    "request body 에 suite-report.json 전체를 그대로 POST. " +
+                    "응답: { elapsedMs, count, recommendations: { scenarioId: \"...\" } }. " +
+                    "추천 품질·소요시간 테스트용. 데모 후 제거 예정.")
+    @PostMapping("/test/recommendation-preview")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> previewRecommendation(
+            @RequestBody String suiteReportRaw) {
+        long start = System.currentTimeMillis();
+        Map<String, String> recommendations = recommendationService.previewFromSuiteReportRaw(suiteReportRaw);
+        long elapsed = System.currentTimeMillis() - start;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("elapsedMs", elapsed);
+        body.put("count", recommendations.size());
+        body.put("recommendations", recommendations);
+        return ResponseEntity.ok(ApiResponse.ok(body));
     }
 
     @Operation(summary = "QA 파이프라인 현재 상태 조회",

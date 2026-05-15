@@ -425,13 +425,26 @@ async function _resolveLoginEntryPoint(page, rootHost, credentials, authHints) {
   return _clickLoginEntryControl(page, rootHost);
 }
 
-async function _navigateToLoginSurface(page, url, rootHost, label) {
+async function _navigateToLoginSurface(page, url, rootHost, label, { requireLoginForm = false } = {}) {
   try {
     await page.goto(url, { waitUntil: 'load', timeout: 15_000 });
-    await _stabilize(page, 5_000);
     const newUrl = page.url();
     console.log(`[authBootstrap] ${label} loaded: ${newUrl}`);
-    return (await _hasLoginForm(page)) || _urlLooksAuth(newUrl, rootHost);
+
+    // waitForSelector is more reliable than networkidle for SPAs.
+    // SPAs hydrate from the bundled JS (no new HTTP requests), so networkidle
+    // fires before form elements are rendered into the DOM — especially on
+    // resource-constrained Fargate tasks where JS execution is slower.
+    const LOGIN_FORM_SELECTOR =
+      'input[type="password"], input[type="email"], ' +
+      'input[autocomplete="email"], input[autocomplete="username"], ' +
+      'input[name="email"], input[name="username"], input[name="id"], input[name="loginId"]';
+    const hasLoginForm = await page
+      .waitForSelector(LOGIN_FORM_SELECTOR, { timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+
+    return hasLoginForm || (!requireLoginForm && _urlLooksAuth(newUrl, rootHost));
   } catch (navErr) {
     console.log(`[authBootstrap] ${label} navigation failed: ${navErr.message}`);
     return false;
@@ -486,7 +499,7 @@ async function _clickLoginEntryControl(page, rootHost) {
 
       const beforeUrl = page.url();
       console.log(`[authBootstrap] clicking login entrypoint: ${selector}`);
-      await target.click({ timeout: 3_000 });
+      await target.click({ timeout: 8_000 });
       await Promise.race([
         page.waitForURL((url) => _stripHash(url.href) !== _stripHash(beforeUrl), { timeout: 5_000 }).catch(() => null),
         page.waitForSelector('input[type="password"]', { timeout: 5_000 }).catch(() => null),
@@ -545,6 +558,11 @@ async function _hasLoginForm(page) {
  * @param {string|null} hintPattern  - optional substring from authHints.loginUrlPattern
  */
 async function _findLoginNavLink(page, hintPattern) {
+  // Wait for anchor links to be rendered by the SPA before reading the DOM.
+  // networkidle alone is not sufficient: SPAs can hydrate from cached JS
+  // without any new HTTP requests, so networkidle fires before nav links appear.
+  await page.waitForSelector('a[href]', { timeout: 5_000 }).catch(() => {});
+
   return page.evaluate((hint) => {
     const LOGIN_PATTERNS = [
       /\/login/i, /\/signin/i, /\/sign[-_]in/i,

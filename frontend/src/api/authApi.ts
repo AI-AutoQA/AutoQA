@@ -62,8 +62,11 @@ export function attachAuthInterceptors(client: AxiosInstance) {
       const backendMessage = error.response?.data?.message
       const currentToken = useAuthStore.getState().accessToken
 
+      // 백엔드 spec: 401 + message === 'NEED_REISSUE' 일 때만 access token 재발급.
+       // 그 외 401 은 일반 인증 실패라 reissue 하면 안 됨 (잘못된 비번 등).
       const shouldTryReissue =
         status === 401 &&
+        backendMessage === 'NEED_REISSUE' &&
         config &&
         !config._retry &&
         !!currentToken &&

@@ -5318,7 +5318,10 @@
   .rep-dashboard {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-rows: auto 1fr;
+    /* 두 행 모두 동일 비율(1fr)로 두면 좌측 hero/errors가 우측 feature와
+       세로 길이가 항상 일정한 비율로 맞춰진다. 그러면 화면 배율이 달라져도
+       카드 안 콘텐츠가 같은 비율로 채워진다. */
+    grid-template-rows: minmax(0, 0.55fr) minmax(0, 1fr);
     grid-template-areas:
       'hero    feature'
       'errors  feature';
@@ -5340,24 +5343,26 @@
   .rep-hero {
     grid-area: hero;
     display: grid;
-    grid-template-columns: 210px 1fr;
+    grid-template-columns: minmax(180px, 1fr) minmax(0, 2.4fr);
     gap: 12px;
-    max-height: 240px;
+    min-height: 0;
   }
   @media (max-width: 1100px) {
-    .rep-hero { grid-template-columns: 1fr; max-height: none; }
+    .rep-hero { grid-template-columns: 1fr; }
   }
   .rep-error-chart { grid-area: errors; min-height: 0; }
   .rep-feature-chart { grid-area: feature; min-height: 0; }
 
   .rep-quality-card {
-    padding: 14px 16px;
+    padding: clamp(12px, 6cqi, 22px);
     border-radius: 20px;
     display: flex;
     flex-direction: row;
     align-items: center;
     justify-content: center;
-    gap: 12px;
+    gap: clamp(10px, 5cqi, 18px);
+    /* Inner content scales with card width — independent of viewport zoom. */
+    container-type: inline-size;
   }
   .rep-quality-card-info { display: flex; flex-direction: column; gap: 6px; }
   .rep-quality-label {
@@ -5370,8 +5375,8 @@
   }
   .rep-quality-orbit {
     position: relative;
-    width: clamp(96px, 8vw, 120px);
-    height: clamp(96px, 8vw, 120px);
+    width: clamp(96px, 55cqi, 140px);
+    height: clamp(96px, 55cqi, 140px);
     flex-shrink: 0;
   }
   .rep-quality-orbit svg { width: 100%; height: 100%; transform: rotate(-90deg); }
@@ -5400,7 +5405,7 @@
   .rep-quality-value {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: clamp(30px, 2.6vw, 40px);
+    font-size: clamp(28px, 18cqi, 46px);
     color: #fff;
     letter-spacing: -0.03em;
     line-height: 1;
@@ -5438,22 +5443,23 @@
     .rep-metric-cards { grid-template-columns: repeat(2, 1fr); }
   }
   .rep-mc {
-    padding: clamp(9px, 0.9vw, 14px) clamp(10px, 1vw, 18px);
+    padding: clamp(10px, 7cqi, 16px) clamp(12px, 8cqi, 20px);
     border-radius: 14px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 4px;
+    gap: 6px;
     min-width: 0;
     transition: transform 0.2s ease, box-shadow 0.2s ease;
+    container-type: inline-size;
   }
   .rep-mc:hover { transform: translateY(-2px); }
   .rep-mc-label {
     display: flex;
     align-items: center;
-    gap: clamp(5px, 0.4vw, 8px);
+    gap: clamp(5px, 3cqi, 8px);
     font-family: var(--font-mono);
-    font-size: clamp(7.5px, 0.62vw, 11px);
+    font-size: clamp(9px, 6.5cqi, 13px);
     letter-spacing: 0.02em;
     color: rgba(200, 220, 245, 0.65);
     font-weight: 700;
@@ -5464,8 +5470,8 @@
     min-width: 0;
   }
   .rep-mc-dot {
-    width: clamp(5px, 0.45vw, 8px);
-    height: clamp(5px, 0.45vw, 8px);
+    width: clamp(5px, 3.5cqi, 10px);
+    height: clamp(5px, 3.5cqi, 10px);
     border-radius: 50%;
     flex-shrink: 0;
     background: rgba(180, 195, 255, 0.4);
@@ -5479,7 +5485,7 @@
   .rep-mc-value {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: clamp(20px, 1.8vw, 30px);
+    font-size: clamp(22px, 22cqi, 40px);
     color: #fff;
     letter-spacing: -0.02em;
     line-height: 1;
@@ -5488,7 +5494,7 @@
   .rep-mc-unit {
     font-family: var(--font-display);
     font-weight: 700;
-    font-size: clamp(12px, 1vw, 17px);
+    font-size: clamp(12px, 12cqi, 20px);
     color: rgba(200, 220, 245, 0.6);
     margin-left: 2px;
   }
@@ -5507,6 +5513,8 @@
     flex-direction: column;
     overflow: hidden;
     min-height: 0;
+    /* 안쪽 도넛/legend 크기가 카드 너비에 비례해서 결정되도록. */
+    container-type: inline-size;
   }
   .rep-chart-header {
     display: flex;
@@ -5605,15 +5613,15 @@
   }
   .rep-error-donut {
     position: relative;
-    width: 140px;
-    height: 140px;
+    width: clamp(120px, 32cqi, 200px);
+    height: clamp(120px, 32cqi, 200px);
     flex-shrink: 0;
   }
   .rep-error-donut svg { width: 100%; height: 100%; }
   .rep-donut-total {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: 34px;
+    font-size: clamp(28px, 9cqi, 50px);
     color: #fff;
     line-height: 1;
     letter-spacing: -0.02em;
@@ -5650,13 +5658,20 @@
     flex-shrink: 0;
   }
   .rep-legend-name {
-    flex: 1;
     font-family: var(--font-body);
     font-size: 13px;
     font-weight: 600;
     color: rgba(220, 235, 255, 0.85);
   }
+  .rep-legend-count {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: rgba(220, 235, 255, 0.85);
+    letter-spacing: 0.02em;
+  }
   .rep-legend-value {
+    margin-left: auto;
     font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 600;

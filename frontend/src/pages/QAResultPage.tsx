@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import axios from 'axios'
 import Card from '@/components/common/Card'
@@ -73,7 +73,7 @@ function stepStatusLabel(kind: 'pass' | 'fail' | 'skipped'): string {
 }
 
 function qualityGrade(score: number): { label: string; tone: 'ok' | 'warn' | 'err' } {
-  if (score >= 90) return { label: '안정 궤도', tone: 'ok' }
+  if (score >= 90) return { label: '안정', tone: 'ok' }
   if (score >= 70) return { label: '양호', tone: 'ok' }
   if (score >= 50) return { label: '주의', tone: 'warn' }
   return { label: '위험', tone: 'err' }
@@ -364,11 +364,15 @@ function TopBar({ host, detail, view, onSwitch, isFailedReport }: TopBarProps) {
         </button>
       </div>
 
-      <PdfMenu />
+      {/* PDF 내보내기 버튼 — 백엔드 기능 연결 전까지 숨김 */}
+      {/* <PdfMenu /> */}
     </div>
   )
 }
 
+// PDF 내보내기 메뉴 — 백엔드 기능 연결 전까지 비활성. 호출부도 같이 주석처리됨.
+// 복원 시: TopBar 안의 `{/* <PdfMenu /> */}` 두 줄 주석을 풀고 아래 블록도 해제.
+/*
 function PdfMenu() {
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement | null>(null)
@@ -429,6 +433,7 @@ function PdfMenu() {
     </div>
   )
 }
+*/
 
 // ============ Dashboard view ============
 interface DashboardViewProps {
@@ -529,6 +534,7 @@ function DashboardView({
         </div>
 
         <div className="rep-metric-cards">
+          {/* Row 1: 전체 시나리오 / 통과율 / 총 소요 시간 */}
           <div className="glass rep-mc">
             <div className="rep-mc-label">
               <span className="rep-mc-dot total" />
@@ -536,6 +542,24 @@ function DashboardView({
             </div>
             <div className="rep-mc-value">{scenarioCount}</div>
           </div>
+          <div className="glass rep-mc">
+            <div className="rep-mc-label">
+              <span className="rep-mc-dot rate" />
+              통과율
+            </div>
+            <div className="rep-mc-value">
+              {passRate}
+              <span className="rep-mc-unit">%</span>
+            </div>
+          </div>
+          <div className="glass rep-mc">
+            <div className="rep-mc-label">
+              <span className="rep-mc-dot time" />
+              총 소요 시간
+            </div>
+            <div className="rep-mc-value">{formatDuration(totalDurationSec)}</div>
+          </div>
+          {/* Row 2: 통과 / 경고 / 실패 */}
           <div className="glass rep-mc">
             <div className="rep-mc-label">
               <span className="rep-mc-dot pass" />
@@ -556,23 +580,6 @@ function DashboardView({
               실패
             </div>
             <div className="rep-mc-value">{failedCount}</div>
-          </div>
-          <div className="glass rep-mc">
-            <div className="rep-mc-label">
-              <span className="rep-mc-dot rate" />
-              통과율
-            </div>
-            <div className="rep-mc-value">
-              {passRate}
-              <span className="rep-mc-unit">%</span>
-            </div>
-          </div>
-          <div className="glass rep-mc">
-            <div className="rep-mc-label">
-              <span className="rep-mc-dot time" />
-              총 소요 시간
-            </div>
-            <div className="rep-mc-value">{formatDuration(totalDurationSec)}</div>
           </div>
         </div>
       </div>
@@ -670,9 +677,8 @@ function DashboardView({
                       style={{ background: cat.color }}
                     />
                     <span className="rep-legend-name">{cat.label}</span>
-                    <span className="rep-legend-value">
-                      {cat.count} · {pct}%
-                    </span>
+                    <span className="rep-legend-count">{cat.count}건</span>
+                    <span className="rep-legend-value">{pct}%</span>
                   </div>
                 )
               })}

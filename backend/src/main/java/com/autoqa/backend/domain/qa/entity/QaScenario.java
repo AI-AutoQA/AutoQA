@@ -83,6 +83,18 @@ public class QaScenario {
     @Column(name = "error_classification_json", columnDefinition = "json")
     private String errorClassificationJson;
 
+    /**
+     * 실패 시나리오 GMS 추천 개선안 (자연어 한 문단).
+     * onExecuteDone 직후 비동기 백그라운드로 생성. status ∈ {FAILED, PARTIAL} 만 채워짐.
+     * 추천 생성 실패 시 null 유지 (Jira 발급 등 후속 작업이 null 체크).
+     */
+    @Column(name = "recommendation", columnDefinition = "TEXT")
+    private String recommendation;
+
+    public void setRecommendation(String recommendation) {
+        this.recommendation = recommendation;
+    }
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false, nullable = false)
     private LocalDateTime createdAt;

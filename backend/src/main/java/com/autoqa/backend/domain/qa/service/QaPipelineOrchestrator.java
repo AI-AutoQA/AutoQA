@@ -2,6 +2,7 @@ package com.autoqa.backend.domain.qa.service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -65,6 +66,7 @@ public class QaPipelineOrchestrator {
     private final QaScenarioRetryService scenarioRetryService;
     private final GmsScenarioFixerService gmsScenarioFixerService;
     private final GmsDescriptionService gmsDescriptionService;
+    private final QaScenarioRecommendationService recommendationService;
 
     /** 시나리오 생성 최대 시도 횟수 (처음 1회 + 자동 retry 2회). */
     private static final int MAX_SCENARIO_ATTEMPTS = 3;
@@ -350,6 +352,20 @@ public class QaPipelineOrchestrator {
         });
 
         log.info("QA execution saved to DB: reportId={}", reportId);
+
+        // 실패/부분실패 시나리오에 대해 GMS 추천 개선안을 비동기 백그라운드로 생성.
+        // suite-report 가 이미 메모리에 있으므로 S3 추가 다운로드 없이 그대로 전달.
+        // 실패해도 onExecuteDone 의 응답·상태 흐름엔 영향 없음.
+        if (suiteReport != null) {
+            final JsonNode finalSuiteReport = suiteReport;
+            CompletableFuture
+                .runAsync(() -> recommendationService.generateForReport(reportId, finalSuiteReport))
+                .exceptionally(e -> {
+                    log.warn("Recommendation generation failed: reportId={}, reason={}",
+                            reportId, e.getMessage());
+                    return null;
+                });
+        }
     }
 
     /** modify 콜백 안에서 사용 — state 객체에 직접 mutate 만 함 (credential vault 호출은 외부에서). */

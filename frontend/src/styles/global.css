@@ -6250,4 +6250,59 @@
     background: rgba(140, 205, 255, 0.22);
     transform: scale(1.05);
   }
+  .image-lightbox-img {
+    user-select: none;
+    -webkit-user-drag: none;
+    will-change: transform;
+  }
+  .image-lightbox-controls {
+    position: absolute;
+    bottom: 28px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 999px;
+    background: rgba(8, 14, 30, 0.85);
+    backdrop-filter: blur(10px) saturate(140%);
+    -webkit-backdrop-filter: blur(10px) saturate(140%);
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.18),
+      0 12px 32px rgba(0, 5, 20, 0.5);
+  }
+  .ilb-ctrl-btn {
+    min-width: 38px;
+    height: 38px;
+    padding: 0 14px;
+    border: none;
+    cursor: pointer;
+    background: transparent;
+    color: rgba(230, 240, 255, 0.92);
+    font-family: var(--font-body);
+    font-size: 18px;
+    font-weight: 700;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .ilb-ctrl-btn:hover:not(:disabled) {
+    background: rgba(140, 205, 255, 0.14);
+    color: #fff;
+  }
+  .ilb-ctrl-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  .ilb-ctrl-btn.reset {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    min-width: 56px;
+    color: rgba(200, 220, 245, 0.85);
+  }
 }

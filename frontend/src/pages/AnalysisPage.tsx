@@ -564,6 +564,8 @@ export default function AnalysisPage() {
   }, [scenarioReady])
   // WS (재)연결 시 pipeline-state 를 한 번 더 호출해 놓친 status 전환을 보강.
   const pipelineRefetchRef = useRef<(() => void) | null>(null)
+  // WS 이벤트 → pipeline-state REST 동기화 디바운스 타이머.
+  const refetchDebounceRef = useRef<number | null>(null)
   // 진행 단계의 최고치를 monotonic 하게 유지. 재시도(SCENARIO_GENERATING 으로
   // 백엔드가 status 되돌리는 경우) 가 와도 한 번 도달한 단계 아래로는 내려가지 않게.
   const maxStageIdxRef = useRef(0)
@@ -966,17 +968,36 @@ export default function AnalysisPage() {
       return false
     }
 
+    // WS 이벤트가 detailStage 페이로드를 안 가지고 올 때, 짧은 디바운스 후
+    // pipeline-state REST 를 다시 받아 Redis 의 detail_stage 와 동기화한다.
+    // 백엔드의 eventType → detail_stage 매핑 (QaPipelineDetailStage.fromAiEvent /
+    // fromPlaywrightEvent) 을 프론트에 중복 구현하지 않기 위해, 항상 Redis 를 truth 로
+    // 따라가는 방식.
+    const syncFromRedis = () => {
+      const fn = pipelineRefetchRef.current
+      if (!fn) return
+      if (refetchDebounceRef.current != null) {
+        window.clearTimeout(refetchDebounceRef.current)
+      }
+      refetchDebounceRef.current = window.setTimeout(() => {
+        refetchDebounceRef.current = null
+        fn()
+      }, 150)
+    }
+
     const handlePageDiscover = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
       if (maybeHandleDetail(event)) return
       switch (event.eventType) {
         case 'PAGE_ANALYSIS_STARTED':
           setEta('페이지 분석 중')
-          setStage(1)
+          // 단계 변경은 Redis snapshot 을 다시 받아서 반영 — 백엔드의 eventType
+          // → detail_stage 매핑을 프론트에 하드코딩하지 않는다.
+          syncFromRedis()
           pushLog('info', `▸ 페이지 분석 시작 · ${event.message ?? ''}`)
           break
         case 'PAGE_ANALYSIS_DONE':
-          setStage(2)
+          syncFromRedis()
           setPercent(50)
           pageAnalysisDoneRef.current = true
           // If realtime ANALYSIS_PAGE_COMPLETED events have been driving the
@@ -1015,15 +1036,21 @@ export default function AnalysisPage() {
       switch (event.eventType) {
         case 'SCENARIO_GENERATE_STARTED':
           setEta('시나리오 생성 중')
-          setStage(4)
+          syncFromRedis()
           setPercent(70)
           pushLog('info', `▸ 시나리오 생성 시작 · ${event.message ?? ''}`)
           break
         case 'SCENARIO_GENERATE_DONE':
-          setStage(6)
+          // 모든 step 을 명시적으로 done 으로. ratchet (maxStageIdx) 도 마지막
+          // 인덱스로 끌어올려서 이후 stale 한 detail_stage 가 와도 역행 안 함.
+          setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
+          maxStageIdxRef.current = INITIAL_STEPS.length - 1
           setPercent(100)
           setEta('완료')
           setScenarioReady(true)
+          // Redis 동기화도 한 번 — status 가 READY_TO_EXECUTE 로 전이된 시점
+          // 캐치해서 willMarkReady 분기를 다시 한 번 태운다.
+          syncFromRedis()
           pushLog('ok', `✓ 시나리오 생성 완료 · ${event.message ?? ''}`)
           break
         case 'SCENARIO_GENERATE_FAILED':
@@ -1159,12 +1186,11 @@ export default function AnalysisPage() {
     const client = connectQaSocket(reportId, {
       onConnect: () => {
         if (!progressRestoredRef.current) {
-          setStage(1)
           setEta('분석 요청됨')
         }
         pushLog('info', `▸ WebSocket 연결됨 · report ${reportId.slice(0, 8)}…`)
-        // (재)연결 시점에 pipeline-state 한 번만 재조회 — 끊겨 있던 동안 놓친
-        // status 전환(SCENARIO_GENERATING → READY_TO_EXECUTE)을 따라잡는다.
+        // (재)연결 시점에 pipeline-state 재조회 — Redis 의 detail_stage 가
+        // 진행 단계의 단일 진실 소스. 단계 초기화 (setStage) 는 여기서 안 한다.
         // scenarioReady 가 이미 true 면 호출 생략.
         if (!scenarioReadyRef.current) {
           pipelineRefetchRef.current?.()
@@ -1190,6 +1216,10 @@ export default function AnalysisPage() {
 
     return () => {
       window.clearInterval(pollId)
+      if (refetchDebounceRef.current != null) {
+        window.clearTimeout(refetchDebounceRef.current)
+        refetchDebounceRef.current = null
+      }
       client.deactivate()
     }
   }, [reportId, state.url])

@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import * as THREE from 'three'
 import axios from 'axios'
 import Button from '@/components/common/Button'
 import Card from '@/components/common/Card'
@@ -13,181 +12,7 @@ import {
   type QaStepDetail,
 } from '@/api/qaApi'
 
-// ============ Report tree (24 nodes) ============
-type NodeType =
-  | 'LANDING'
-  | 'AUTH'
-  | 'SEARCH'
-  | 'LIST'
-  | 'PROMO'
-  | 'STATIC'
-  | 'PRODUCT'
-  | 'CONTENT'
-  | 'CART'
-  | 'PAYMENT'
-  | 'USER'
-  | 'SUPPORT'
-
-interface ReportNode {
-  id: number
-  parent: number | null
-  name: string
-  type: NodeType
-  status: string
-  url: string
-  isError?: boolean
-  isWarning?: boolean
-  pageId?: number
-}
-
-// ============ Three.js helpers ============
-type RNode = ReportNode & { children: RNode[] }
-
-function colorFor(data: ReportNode) {
-  if (data.isError) return { hex: 0xff4d6d, css: '#ff4d6d' }
-  if (data.isWarning) return { hex: 0xfbbf24, css: '#fbbf24' }
-  return { hex: 0x4ade80, css: '#4ade80' }
-}
-
-function roundRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
-  ctx.beginPath()
-  ctx.moveTo(x + r, y)
-  ctx.lineTo(x + w - r, y)
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r)
-  ctx.lineTo(x + w, y + h - r)
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h)
-  ctx.lineTo(x + r, y + h)
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r)
-  ctx.lineTo(x, y + r)
-  ctx.quadraticCurveTo(x, y, x + r, y)
-  ctx.closePath()
-}
-
-function makeLabelSprite(
-  data: ReportNode,
-  paletteCss: string,
-  isRoot: boolean,
-): THREE.Sprite {
-  const canvas = document.createElement('canvas')
-  const dpr = 2
-  const W = 600
-  const H = 170
-  canvas.width = W * dpr
-  canvas.height = H * dpr
-  const ctx = canvas.getContext('2d')!
-  ctx.scale(dpr, dpr)
-
-  const padX = 28
-  ctx.font = '800 34px "Pretendard Variable", Pretendard, sans-serif'
-  const titleW = ctx.measureText(data.type).width
-  ctx.font = '500 26px "Pretendard Variable", Pretendard, sans-serif'
-  const urlW = ctx.measureText(data.url).width
-  const contentW = Math.max(titleW, urlW)
-  const boxW = Math.min(contentW + padX * 2 + 22, W - 4)
-  const boxH = 132
-  const boxX = (W - boxW) / 2
-  const boxY = (H - boxH) / 2
-
-  ctx.shadowColor = 'rgba(0,0,0,0.9)'
-  ctx.shadowBlur = 22
-  ctx.shadowOffsetY = 4
-  ctx.fillStyle = 'rgba(8, 14, 30, 0.92)'
-  roundRect(ctx, boxX, boxY, boxW, boxH, 20)
-  ctx.fill()
-  ctx.shadowColor = 'transparent'
-  ctx.shadowBlur = 0
-  ctx.shadowOffsetY = 0
-
-  ctx.strokeStyle = paletteCss
-  ctx.lineWidth = 3
-  roundRect(ctx, boxX, boxY, boxW, boxH, 20)
-  ctx.stroke()
-
-  ctx.fillStyle = paletteCss
-  ctx.beginPath()
-  ctx.arc(boxX + 22, boxY + 44, 6.5, 0, Math.PI * 2)
-  ctx.fill()
-
-  ctx.fillStyle = '#ffffff'
-  ctx.font = '800 34px "Pretendard Variable", Pretendard, sans-serif'
-  ctx.textAlign = 'left'
-  ctx.textBaseline = 'middle'
-  ctx.fillText(data.type, boxX + 40, boxY + 44)
-
-  ctx.fillStyle = 'rgba(220, 235, 255, 0.78)'
-  ctx.font = '500 26px "Pretendard Variable", Pretendard, sans-serif'
-  ctx.fillText(data.url, boxX + 22, boxY + 96)
-
-  if (data.isError) {
-    const badgeText = data.status || 'ERR'
-    ctx.font = '800 18px "Pretendard Variable", Pretendard, sans-serif'
-    const bw = ctx.measureText(badgeText).width + 22
-    ctx.fillStyle = '#ff4d6d'
-    roundRect(ctx, boxX + boxW - bw - 12, boxY + 12, bw, 30, 8)
-    ctx.fill()
-    ctx.fillStyle = '#ffffff'
-    ctx.textAlign = 'center'
-    ctx.fillText(badgeText, boxX + boxW - bw / 2 - 12, boxY + 28)
-  }
-
-  const tex = new THREE.CanvasTexture(canvas)
-  tex.minFilter = THREE.LinearFilter
-  tex.magFilter = THREE.LinearFilter
-  const mat = new THREE.SpriteMaterial({
-    map: tex,
-    transparent: true,
-    depthTest: false,
-    depthWrite: false,
-  })
-  const sprite = new THREE.Sprite(mat)
-  const s = isRoot ? 0.21 : 0.16
-  sprite.scale.set(W * s, H * s, 1)
-  return sprite
-}
-
-interface SceneNodeRec {
-  group: THREE.Group
-  sphere: THREE.Mesh
-  ring: THREE.Mesh
-  halo: THREE.Mesh
-  label: THREE.Sprite
-  data: ReportNode
-  curScale: number
-}
-
-function urlPath(u: string): string {
-  try {
-    const parsed = new URL(u)
-    return parsed.pathname || '/'
-  } catch {
-    return u || '/'
-  }
-}
-
-function deriveType(p: QaPage): NodeType {
-  const path = urlPath(p.pageUrl).toLowerCase()
-  if (path === '/' || path === '') return 'LANDING'
-  if (path.includes('login') || path.includes('signin') || path.includes('auth')) return 'AUTH'
-  if (path.includes('search')) return 'SEARCH'
-  if (path.includes('product')) return 'PRODUCT'
-  if (path.includes('cart')) return 'CART'
-  if (path.includes('checkout') || path.includes('payment')) return 'PAYMENT'
-  if (path.includes('profile') || path.includes('user') || path.includes('mypage')) return 'USER'
-  if (path.includes('category') || path.includes('list')) return 'LIST'
-  if (path.includes('review') || path.includes('content')) return 'CONTENT'
-  if (path.includes('event') || path.includes('promo')) return 'PROMO'
-  if (path.includes('policy') || path.includes('terms')) return 'STATIC'
-  if (path.includes('support') || path.includes('faq') || path.includes('contact')) return 'SUPPORT'
-  return 'CONTENT'
-}
-
+// ============ Helpers ============
 function pad2(n: number): string {
   return String(n).padStart(2, '0')
 }
@@ -205,171 +30,126 @@ function formatDuration(seconds: number): string {
   return `${pad2(m)}:${pad2(s)}`
 }
 
-// 백엔드 enum (StepStatus.PASSED) 과 mock/legacy (SUCCESS) 를 모두 성공으로 취급
-function stepRowClass(status: string): 'fail' | 'ok' | 'idle' {
+function urlPath(u: string): string {
+  try {
+    const parsed = new URL(u)
+    return parsed.pathname || '/'
+  } catch {
+    return u || '/'
+  }
+}
+
+function urlHost(u: string): string {
+  try {
+    return new URL(u).host
+  } catch {
+    return u
+  }
+}
+
+type ScenarioStatusKind = 'pass' | 'warn' | 'fail'
+function scenarioStatus(sc: QaScenario): ScenarioStatusKind {
+  if (sc.scenarioStatus === 'FAILED') return 'fail'
+  if (sc.failedStepCount > 0) return 'warn'
+  return 'pass'
+}
+
+function stepStatusKind(status: string): 'pass' | 'fail' | 'skipped' {
   if (status === 'FAILED' || status === 'ERROR') return 'fail'
-  if (status === 'SUCCESS' || status === 'PASSED') return 'ok'
-  return 'idle'
+  if (status === 'SUCCESS' || status === 'PASSED') return 'pass'
+  return 'skipped'
 }
 
-function buildReportTree(detail: QaReportDetail | null, pages: QaPage[]): ReportNode[] {
-  if (pages.length === 0) return []
-
-  const graph = detail?.pageGraph
-  // If backend gave us a real graph with nodes + edges, honour it
-  if (graph && graph.nodes.length > 0) {
-    const parentByChild = new Map<string | number, string | number | null>()
-    graph.edges.forEach((e) => parentByChild.set(e.to, e.from))
-    const ids = new Set<string | number>(graph.nodes.map((n) => n.id))
-    return graph.nodes.map((n, i) => {
-      const parent = parentByChild.has(n.id) ? parentByChild.get(n.id)! : null
-      const isOrphan = parent != null && !ids.has(parent)
-      const matchedPage = pages.find(
-        (p) => p.pageId === n.pageId || p.pageUrl === n.url,
-      )
-      const status = n.status ?? (matchedPage?.parseStatus === 'DONE' ? '200' : '500')
-      return {
-        id: typeof n.id === 'number' ? n.id : i + 1,
-        parent: parent == null || isOrphan ? null : (parent as number),
-        name: n.title || n.url || matchedPage?.pageUrl || `PAGE ${i + 1}`,
-        type: (n.type as NodeType) || (matchedPage ? deriveType(matchedPage) : 'CONTENT'),
-        status,
-        url: n.url || matchedPage?.pageUrl || '/',
-        isError: n.isError ?? matchedPage?.parseStatus === 'FAILED',
-        isWarning: n.isWarning,
-        pageId: n.pageId ?? matchedPage?.pageId,
-      }
-    })
-  }
-
-  // Fallback: synthetic root + each page becomes a depth-1 child
-  const rootHost = (() => {
-    try {
-      return new URL(detail?.targetUrl ?? pages[0].pageUrl).host
-    } catch {
-      return 'site'
-    }
-  })()
-  const root: ReportNode = {
-    id: 0,
-    parent: null,
-    name: `LANDING · ${rootHost}`,
-    type: 'LANDING',
-    status: '200',
-    url: detail?.targetUrl ?? '/',
-  }
-  const children: ReportNode[] = pages.map((p) => {
-    const isErr = p.parseStatus !== 'DONE'
-    return {
-      id: p.pageId,
-      parent: 0,
-      name: `${deriveType(p)} · ${urlPath(p.pageUrl)}`,
-      type: deriveType(p),
-      status: isErr ? '500' : '200',
-      url: p.pageUrl,
-      isError: isErr,
-      pageId: p.pageId,
-    }
-  })
-  return [root, ...children]
+function statusLabel(kind: ScenarioStatusKind): string {
+  if (kind === 'pass') return '성공'
+  if (kind === 'warn') return '경고'
+  return '실패'
 }
+
+function stepStatusLabel(kind: 'pass' | 'fail' | 'skipped'): string {
+  if (kind === 'pass') return '통과'
+  if (kind === 'fail') return '실패'
+  return '스킵'
+}
+
+function qualityGrade(score: number): { label: string; tone: 'ok' | 'warn' | 'err' } {
+  if (score >= 90) return { label: '안정 궤도', tone: 'ok' }
+  if (score >= 70) return { label: '양호', tone: 'ok' }
+  if (score >= 50) return { label: '주의', tone: 'warn' }
+  return { label: '위험', tone: 'err' }
+}
+
+// ============ Component ============
+type RepView = 'dashboard' | 'scenarios'
+type ActiveScenario = { pageId: number; scenario: QaScenario }
 
 export default function QAResultPage() {
   const { jobId } = useParams()
   const navigate = useNavigate()
   const reportId = jobId ?? null
-  const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const [selectedNode, setSelectedNode] = useState<ReportNode | null>(null)
-  const [selectedScenarioId, setSelectedScenarioId] = useState<number | null>(null)
-  const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
+  const [view, setView] = useState<RepView>('dashboard')
   const [detail, setDetail] = useState<QaReportDetail | null>(null)
   const [pages, setPages] = useState<QaPage[]>([])
   const [scenariosByPage, setScenariosByPage] = useState<Record<number, QaScenario[]>>({})
-  const [activeScenario, setActiveScenario] = useState<{ pageId: number; scenario: QaScenario } | null>(null)
+  const [activeScenario, setActiveScenario] = useState<ActiveScenario | null>(null)
   const [activeSteps, setActiveSteps] = useState<QaStep[] | null>(null)
   const [stepsLoading, setStepsLoading] = useState(false)
   const [stepsError, setStepsError] = useState<string | null>(null)
-  const [expandedPages, setExpandedPages] = useState<Set<number>>(() => new Set())
+  // -1 = scenario-summary view, else index into activeSteps
+  const [selectedStepIdx, setSelectedStepIdx] = useState<number>(-1)
+  const [stepDetail, setStepDetail] = useState<QaStepDetail | null>(null)
+  const [stepDetailLoading, setStepDetailLoading] = useState(false)
+  const [stepDetailError, setStepDetailError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState<string | null>(null)
 
+  // ---- Initial fetch ----
   useEffect(() => {
-    console.log('[QAResult] useEffect mount, reportId =', reportId)
     if (!reportId) {
-      console.warn('[QAResult] reportId is null/undefined → redirecting to /main')
       navigate('/main', { replace: true })
       return
     }
     let cancelled = false
     setLoading(true)
     setFetchError(null)
-    console.log('[QAResult] fetching getReport + getReportPages for', reportId)
     Promise.all([qaApi.getReport(reportId), qaApi.getReportPages(reportId)])
       .then(async ([d, p]) => {
-        console.log('[QAResult] getReport result =', d)
-        console.log('[QAResult] getReportPages result =', p)
-        if (cancelled) {
-          console.log('[QAResult] cancelled after report+pages')
-          return
-        }
+        if (cancelled) return
         setDetail(d)
         const pageList = p.pages ?? []
-        console.log('[QAResult] pageList count =', pageList.length, pageList)
         setPages(pageList)
-        // Fetch scenarios for each page in parallel
-        console.log('[QAResult] fetching getPageScenarios for', pageList.map((p) => p.pageId))
         const results = await Promise.allSettled(
           pageList.map((page) => qaApi.getPageScenarios(page.pageId)),
         )
-        console.log('[QAResult] getPageScenarios results =', results)
-        if (cancelled) {
-          console.log('[QAResult] cancelled after scenarios')
-          return
-        }
+        if (cancelled) return
         const byPage: Record<number, QaScenario[]> = {}
         results.forEach((res, i) => {
-          if (res.status === 'fulfilled') {
-            byPage[pageList[i].pageId] = res.value.scenarios ?? []
-          } else {
-            console.warn('[QAResult] scenario fetch rejected for pageId', pageList[i].pageId, res.reason)
-            byPage[pageList[i].pageId] = []
-          }
+          byPage[pageList[i].pageId] =
+            res.status === 'fulfilled' ? res.value.scenarios ?? [] : []
         })
-        console.log('[QAResult] scenariosByPage =', byPage)
         setScenariosByPage(byPage)
-        // Expand first page by default + auto-pick first failing scenario
-        if (pageList.length > 0) {
-          setExpandedPages(new Set([pageList[0].pageId]))
+        // Auto-pick first failed scenario, else first scenario
+        const firstFail = pageList
+          .flatMap((page) =>
+            (byPage[page.pageId] ?? []).map((sc) => ({ pageId: page.pageId, scenario: sc })),
+          )
+          .find(({ scenario }) => scenario.scenarioStatus === 'FAILED')
+        if (firstFail) setActiveScenario(firstFail)
+        else {
           for (const page of pageList) {
-            const scenarios = byPage[page.pageId] ?? []
-            const firstFail = scenarios.find((s) => s.scenarioStatus === 'FAILED')
-            if (firstFail) {
-              console.log('[QAResult] auto-pick failed scenario', firstFail.scenarioId, 'pageId', page.pageId)
-              setActiveScenario({ pageId: page.pageId, scenario: firstFail })
-              setExpandedPages((prev) => new Set([...prev, page.pageId]))
-              return
+            const first = byPage[page.pageId]?.[0]
+            if (first) {
+              setActiveScenario({ pageId: page.pageId, scenario: first })
+              break
             }
           }
-          const firstScenario = byPage[pageList[0].pageId]?.[0]
-          if (firstScenario) {
-            console.log('[QAResult] auto-pick first scenario', firstScenario.scenarioId, 'pageId', pageList[0].pageId)
-            setActiveScenario({ pageId: pageList[0].pageId, scenario: firstScenario })
-          } else {
-            console.warn('[QAResult] no scenarios on first page', pageList[0].pageId)
-          }
-        } else {
-          console.warn('[QAResult] pageList is empty — nothing to render')
         }
       })
       .catch((e: unknown) => {
-        console.error('[QAResult] fetch failed', e)
         if (cancelled) return
-        // 존재하지 않거나 권한 없는 리포트면 메인으로 돌려보낸다 (직접 URL 입력 차단).
         if (axios.isAxiosError(e)) {
           const status = e.response?.status
-          console.error('[QAResult] axios error status =', status, 'data =', e.response?.data)
           if (status === 404 || status === 403 || status === 401) {
-            console.warn('[QAResult] permission/not-found → redirecting to /main')
             navigate('/main', { replace: true })
             return
           }
@@ -377,39 +157,34 @@ export default function QAResultPage() {
         setFetchError(e instanceof Error ? e.message : 'QA 리포트를 불러오지 못했습니다.')
       })
       .finally(() => {
-        if (!cancelled) {
-          console.log('[QAResult] finally — loading = false')
-          setLoading(false)
-        }
+        if (!cancelled) setLoading(false)
       })
     return () => {
       cancelled = true
     }
   }, [reportId, navigate])
 
-  // 활성 시나리오가 바뀌면 해당 시나리오의 step 목록을 가져온다.
+  // ---- Fetch steps when active scenario changes ----
   useEffect(() => {
-    console.log('[QAResult] activeScenario changed →', activeScenario)
     if (!activeScenario) {
       setActiveSteps(null)
       setStepsError(null)
       setStepsLoading(false)
+      setSelectedStepIdx(-1)
       return
     }
     let cancelled = false
     setStepsLoading(true)
     setStepsError(null)
     setActiveSteps(null)
-    console.log('[QAResult] fetching getScenarioSteps for scenarioId', activeScenario.scenario.scenarioId)
+    setSelectedStepIdx(-1)
     qaApi
       .getScenarioSteps(activeScenario.scenario.scenarioId)
       .then((res) => {
-        console.log('[QAResult] getScenarioSteps result =', res)
         if (cancelled) return
         setActiveSteps(res.steps ?? [])
       })
       .catch((e: unknown) => {
-        console.error('[QAResult] getScenarioSteps failed', e)
         if (cancelled) return
         setStepsError(e instanceof Error ? e.message : 'step을 불러오지 못했습니다.')
       })
@@ -421,418 +196,68 @@ export default function QAResultPage() {
     }
   }, [activeScenario])
 
-  const reportTree = useMemo(() => buildReportTree(detail, pages), [detail, pages])
-
-  // ============ Three.js scene setup ============
+  // ---- Fetch step detail when a step is selected ----
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas || reportTree.length === 0) return
-
-    let disposed = false
-    const w = canvas.clientWidth || 800
-    const h = canvas.clientHeight || 600
-    const scene = new THREE.Scene()
-    const camera = new THREE.PerspectiveCamera(55, w / h, 0.1, 1000)
-    camera.position.set(0, 0, 440)
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true })
-    renderer.setSize(w, h, false)
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    renderer.setClearColor(0x000000, 0)
-
-    // ambient rings
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.06,
-    })
-    ;[90, 60, 35].forEach((r) => {
-      const ring = new THREE.Mesh(new THREE.RingGeometry(r, r + 0.3, 128), ringMat.clone())
-      ring.rotation.x = Math.PI / 2
-      scene.add(ring)
-    })
-
-    // background particles
-    const pGeo = new THREE.BufferGeometry()
-    const pts: number[] = []
-    for (let i = 0; i < 400; i++) {
-      const r = 50 + Math.random() * 120
-      const t = Math.random() * Math.PI * 2
-      const p = (Math.random() - 0.5) * Math.PI
-      pts.push(r * Math.cos(p) * Math.cos(t), r * Math.sin(p), r * Math.cos(p) * Math.sin(t))
+    if (!activeSteps || selectedStepIdx < 0 || selectedStepIdx >= activeSteps.length) {
+      setStepDetail(null)
+      setStepDetailError(null)
+      setStepDetailLoading(false)
+      return
     }
-    pGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
-    scene.add(
-      new THREE.Points(
-        pGeo,
-        new THREE.PointsMaterial({
-          color: 0xffffff,
-          size: 0.4,
-          transparent: true,
-          opacity: 0.4,
-        }),
-      ),
-    )
-    scene.add(new THREE.AmbientLight(0xffffff, 0.8))
-
-    // Build node map and place via BFS
-    const nodeMap: Record<number, RNode> = {}
-    reportTree.forEach((n) => {
-      nodeMap[n.id] = { ...n, children: [] }
-    })
-    reportTree.forEach((n) => {
-      if (n.parent != null && nodeMap[n.parent]) {
-        nodeMap[n.parent].children.push(nodeMap[n.id])
-      }
-    })
-
-    const placed: Record<number, THREE.Vector3> = {}
-    const root = reportTree.find((n) => n.parent === null) ?? reportTree[0]
-    if (!root) return
-    placed[root.id] = new THREE.Vector3(0, 0, 0)
-    const queue: RNode[] = [nodeMap[root.id]]
-    const golden = Math.PI * (3 - Math.sqrt(5))
-    let visitIndex = 0
-    while (queue.length) {
-      const cur = queue.shift()!
-      const curPos = placed[cur.id]
-      let depth = 0
-      let cn: number | null = cur.parent
-      while (cn != null) {
-        depth++
-        cn = nodeMap[cn].parent
-      }
-      const childCount = cur.children.length
-
-      let dirBias: THREE.Vector3 | null = null
-      if (cur.parent != null && placed[cur.parent]) {
-        dirBias = curPos.clone().sub(placed[cur.parent]).normalize()
-      }
-
-      cur.children.forEach((child, i) => {
-        const isFromRoot = cur.parent == null
-        const radius = isFromRoot ? 130 + Math.random() * 15 : 70 + depth * 22 + Math.random() * 10
-
-        let dir: THREE.Vector3
-        if (dirBias) {
-          const baseAng = Math.atan2(dirBias.x, dirBias.z)
-          const spread = (i / Math.max(1, childCount - 1) - 0.5) * Math.PI * 0.9
-          const ang = baseAng + spread + (Math.random() - 0.5) * 0.25
-          const tilt = dirBias.y * 0.4 + (Math.random() - 0.5) * 0.8
-          dir = new THREE.Vector3(
-            Math.cos(tilt) * Math.sin(ang),
-            Math.sin(tilt),
-            Math.cos(tilt) * Math.cos(ang),
-          )
-        } else {
-          const baseAngle = (visitIndex + i) * golden
-          const tilt = (Math.random() - 0.5) * 1.2
-          const azim = baseAngle + (i / Math.max(1, childCount)) * Math.PI * 0.6
-          dir = new THREE.Vector3(
-            Math.cos(tilt) * Math.sin(azim),
-            Math.sin(tilt) * 0.7,
-            Math.cos(tilt) * Math.cos(azim),
-          )
-        }
-        visitIndex++
-        placed[child.id] = curPos.clone().add(dir.multiplyScalar(radius))
-        queue.push(child)
+    const step = activeSteps[selectedStepIdx]
+    let cancelled = false
+    setStepDetailLoading(true)
+    setStepDetailError(null)
+    setStepDetail(null)
+    qaApi
+      .getStep(step.stepId)
+      .then((res) => {
+        if (cancelled) return
+        setStepDetail(res)
       })
-    }
-
-    // Build all node meshes + edges
-    const nodes: SceneNodeRec[] = []
-    reportTree.forEach((data) => {
-      const isRoot = data.parent === null
-      const palette = colorFor(data)
-      const pos = placed[data.id]
-
-      const group = new THREE.Group()
-      group.position.copy(pos)
-
-      const sphere = new THREE.Mesh(
-        new THREE.SphereGeometry(isRoot ? 17 : 8, 32, 32),
-        new THREE.MeshBasicMaterial({ color: palette.hex, transparent: false, opacity: 1 }),
-      )
-      group.add(sphere)
-
-      const halo = new THREE.Mesh(
-        new THREE.SphereGeometry(isRoot ? 36 : 17, 32, 32),
-        new THREE.MeshBasicMaterial({
-          color: palette.hex,
-          transparent: true,
-          opacity: isRoot ? 0.4 : 0.35,
-          side: THREE.BackSide,
-        }),
-      )
-      group.add(halo)
-
-      if (isRoot) {
-        const outerHalo = new THREE.Mesh(
-          new THREE.SphereGeometry(56, 32, 32),
-          new THREE.MeshBasicMaterial({
-            color: palette.hex,
-            transparent: true,
-            opacity: 0.18,
-            side: THREE.BackSide,
-          }),
-        )
-        group.add(outerHalo)
-
-        const rootRing = new THREE.Mesh(
-          new THREE.RingGeometry(26, 26.7, 96),
-          new THREE.MeshBasicMaterial({
-            color: 0xffffff,
-            transparent: true,
-            opacity: 0.65,
-            side: THREE.DoubleSide,
-          }),
-        )
-        rootRing.rotation.x = Math.PI / 2
-        group.add(rootRing)
-
-        const rootRing2 = new THREE.Mesh(
-          new THREE.RingGeometry(31, 31.4, 96),
-          new THREE.MeshBasicMaterial({
-            color: 0xffffff,
-            transparent: true,
-            opacity: 0.35,
-            side: THREE.DoubleSide,
-          }),
-        )
-        rootRing2.rotation.x = Math.PI / 2
-        rootRing2.rotation.z = Math.PI / 4
-        group.add(rootRing2)
-      }
-
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(isRoot ? 21 : 13, isRoot ? 22 : 13.8, 64),
-        new THREE.MeshBasicMaterial({
-          color: palette.hex,
-          transparent: true,
-          opacity: 0.9,
-          side: THREE.DoubleSide,
-        }),
-      )
-      ring.rotation.x = Math.PI / 2 + (Math.random() - 0.5) * 0.6
-      ring.rotation.z = Math.random() * Math.PI
-      group.add(ring)
-
-      const label = makeLabelSprite(data, palette.css, isRoot)
-      label.position.set(0, isRoot ? 72 : 32, 0)
-      group.add(label)
-
-      scene.add(group)
-      nodes.push({ group, sphere, ring, halo, label, data, curScale: 1 })
-
-      if (data.parent != null) {
-        const parentPos = placed[data.parent]
-        const isErr = !!data.isError
-        const lineMat = new THREE.LineBasicMaterial({
-          color: isErr ? 0xff5577 : 0xa8d8ff,
-          transparent: true,
-          opacity: 1,
-        })
-        const lineGeo = new THREE.BufferGeometry().setFromPoints([parentPos, pos])
-        const line = new THREE.Line(lineGeo, lineMat)
-        scene.add(line)
-      }
-    })
-
-    // ============ Interaction ============
-    let rotX = 0.25
-    let rotY = 0.6
-    let targetRotX = 0.25
-    let targetRotY = 0.6
-    let isDragging = false
-    let dragStart = { x: 0, y: 0 }
-    let rotStart = { x: 0, y: 0 }
-    let zoom = 440
-    let targetZoom = 440
-    const ZOOM_MIN = 160
-    const ZOOM_MAX = 820
-
-    const raycaster = new THREE.Raycaster()
-    const mouse = new THREE.Vector2()
-    let hoveredNode: SceneNodeRec | null = null
-
-    let downPos: { x: number; y: number } | null = null
-    const onMouseDown = (e: MouseEvent) => {
-      isDragging = true
-      dragStart = { x: e.clientX, y: e.clientY }
-      rotStart = { x: targetRotX, y: targetRotY }
-      downPos = { x: e.clientX, y: e.clientY }
-    }
-    const onMouseMove = (e: MouseEvent) => {
-      if (isDragging) {
-        targetRotY = rotStart.y + (e.clientX - dragStart.x) * 0.005
-        targetRotX = rotStart.x + (e.clientY - dragStart.y) * 0.005
-        targetRotX = Math.max(-1.3, Math.min(1.3, targetRotX))
-        return
-      }
-      const rect = canvas.getBoundingClientRect()
-      mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
-      mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
-      raycaster.setFromCamera(mouse, camera)
-      const targets: THREE.Object3D[] = []
-      nodes.forEach((n) => {
-        targets.push(n.sphere)
-        targets.push(n.label)
+      .catch((e: unknown) => {
+        if (cancelled) return
+        setStepDetailError(e instanceof Error ? e.message : 'step 상세를 불러오지 못했습니다.')
       })
-      const hit = raycaster.intersectObjects(targets, false)
-      const newHovered = hit.length
-        ? nodes.find((x) => x.sphere === hit[0].object || x.label === hit[0].object) ?? null
-        : null
-      if (newHovered !== hoveredNode) {
-        hoveredNode = newHovered
-        canvas.style.cursor = newHovered ? 'pointer' : 'grab'
-      }
-    }
-    const onMouseUp = (e: MouseEvent) => {
-      isDragging = false
-      if (downPos) {
-        const dx = e.clientX - downPos.x
-        const dy = e.clientY - downPos.y
-        const moved = Math.hypot(dx, dy)
-        if (moved < 5) {
-          const rect = canvas.getBoundingClientRect()
-          const inside =
-            e.clientX >= rect.left &&
-            e.clientX <= rect.right &&
-            e.clientY >= rect.top &&
-            e.clientY <= rect.bottom
-          if (inside) {
-            mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
-            mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
-            raycaster.setFromCamera(mouse, camera)
-            const targets: THREE.Object3D[] = []
-            nodes.forEach((n) => {
-              targets.push(n.sphere)
-              targets.push(n.label)
-            })
-            const hit = raycaster.intersectObjects(targets, false)
-            if (hit.length) {
-              const picked = nodes.find(
-                (x) => x.sphere === hit[0].object || x.label === hit[0].object,
-              )
-              if (picked) setSelectedNode(picked.data)
-            }
-          }
-        }
-      }
-      downPos = null
-    }
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault()
-      const delta = e.deltaY * 0.18
-      targetZoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, targetZoom + delta))
-    }
-    canvas.addEventListener('mousedown', onMouseDown)
-    window.addEventListener('mousemove', onMouseMove)
-    window.addEventListener('mouseup', onMouseUp)
-    canvas.addEventListener('wheel', onWheel, { passive: false })
-
-    // Zoom buttons
-    const zoomIn = () => {
-      targetZoom = Math.max(ZOOM_MIN, targetZoom - 35)
-    }
-    const zoomOut = () => {
-      targetZoom = Math.min(ZOOM_MAX, targetZoom + 35)
-    }
-    const zoomReset = () => {
-      targetZoom = 440
-      targetRotX = 0.25
-      targetRotY = 0.6
-    }
-    const repPanel = canvas.parentElement
-    const zinBtn = repPanel?.querySelector<HTMLButtonElement>('[data-rep-zoom="in"]')
-    const zoutBtn = repPanel?.querySelector<HTMLButtonElement>('[data-rep-zoom="out"]')
-    const zresetBtn = repPanel?.querySelector<HTMLButtonElement>('[data-rep-zoom="reset"]')
-    zinBtn?.addEventListener('click', zoomIn)
-    zoutBtn?.addEventListener('click', zoomOut)
-    zresetBtn?.addEventListener('click', zoomReset)
-
-    const handleResize = () => {
-      if (disposed) return
-      const ww = canvas.clientWidth
-      const hh = canvas.clientHeight
-      if (ww === 0 || hh === 0) return
-      renderer.setSize(ww, hh, false)
-      camera.aspect = ww / hh
-      camera.updateProjectionMatrix()
-    }
-    const ro = new ResizeObserver(handleResize)
-    ro.observe(canvas)
-    window.addEventListener('resize', handleResize)
-
-    // ============ Animation loop ============
-    let rafId = 0
-    const animate = () => {
-      if (disposed) return
-      rafId = requestAnimationFrame(animate)
-      rotX += (targetRotX - rotX) * 0.08
-      rotY += (targetRotY - rotY) * 0.08
-      if (!isDragging) targetRotY += 0.0008
-      zoom += (targetZoom - zoom) * 0.12
-      camera.position.z = zoom
-      scene.rotation.x = rotX
-      scene.rotation.y = rotY
-
-      const now = Date.now()
-      nodes.forEach((n) => {
-        if (n.data.isError) {
-          const pulse = 1 + Math.sin(now * 0.005) * 0.15
-          n.halo.scale.setScalar(pulse)
-        }
-        n.ring.rotation.z += 0.004
-        const target = n === hoveredNode ? 1.35 : 1
-        n.curScale += (target - n.curScale) * 0.18
-        n.group.scale.setScalar(n.curScale)
+      .finally(() => {
+        if (!cancelled) setStepDetailLoading(false)
       })
-
-      renderer.render(scene, camera)
-    }
-    animate()
-
     return () => {
-      disposed = true
-      cancelAnimationFrame(rafId)
-      canvas.removeEventListener('mousedown', onMouseDown)
-      window.removeEventListener('mousemove', onMouseMove)
-      window.removeEventListener('mouseup', onMouseUp)
-      canvas.removeEventListener('wheel', onWheel)
-      window.removeEventListener('resize', handleResize)
-      zinBtn?.removeEventListener('click', zoomIn)
-      zoutBtn?.removeEventListener('click', zoomOut)
-      zresetBtn?.removeEventListener('click', zoomReset)
-      ro.disconnect()
-      nodes.forEach((n) => {
-        ;(n.sphere.geometry as THREE.BufferGeometry).dispose()
-        ;(n.sphere.material as THREE.Material).dispose()
-        ;(n.halo.geometry as THREE.BufferGeometry).dispose()
-        ;(n.halo.material as THREE.Material).dispose()
-        ;(n.ring.geometry as THREE.BufferGeometry).dispose()
-        ;(n.ring.material as THREE.Material).dispose()
-        const labelMat = n.label.material as THREE.SpriteMaterial
-        labelMat.map?.dispose()
-        labelMat.dispose()
-      })
-      renderer.dispose()
+      cancelled = true
     }
-  }, [reportTree])
+  }, [activeSteps, selectedStepIdx])
 
-  const summaryHost = (() => {
-    try {
-      return detail ? new URL(detail.targetUrl).host : ''
-    } catch {
-      return detail?.targetUrl ?? ''
-    }
-  })()
+  // ---- Derived values ----
+  const summaryHost = detail ? urlHost(detail.targetUrl) : ''
+  const allScenarios = useMemo<ActiveScenario[]>(
+    () =>
+      pages.flatMap((page) =>
+        (scenariosByPage[page.pageId] ?? []).map((scenario) => ({
+          pageId: page.pageId,
+          scenario,
+        })),
+      ),
+    [pages, scenariosByPage],
+  )
+  const scenarioCount = detail?.scenarioCount ?? allScenarios.length
   const successCount = detail?.successCount ?? 0
   const failedCount = detail?.failedCount ?? 0
-  const scenarioCount = detail?.scenarioCount ?? 0
+  const warnCount = useMemo(
+    () =>
+      allScenarios.filter(
+        ({ scenario }) =>
+          scenario.scenarioStatus !== 'FAILED' && scenario.failedStepCount > 0,
+      ).length,
+    [allScenarios],
+  )
   const coveragePct =
     scenarioCount > 0 ? Math.round((successCount / scenarioCount) * 100) : 0
+  const totalDurationSec = (detail?.totalDuration ?? 0) / 1000
+  const avgDurationSec =
+    scenarioCount > 0 ? Math.round(totalDurationSec / scenarioCount) : 0
+
+  const isFailedReport =
+    failedCount > 0 || detail?.resultJson?.overallStatus === 'FAILED'
 
   return (
     <div className="page-container max-w-[1920px] !pt-4 !pb-8">
@@ -849,1079 +274,879 @@ export default function QAResultPage() {
           <p className="text-sm font-medium text-ink-mute">{fetchError}</p>
         </Card>
       ) : (
-      <ReportLayout
-        host={summaryHost}
-        detail={detail}
-        pages={pages}
-        scenariosByPage={scenariosByPage}
-        activeScenario={activeScenario}
-        activeSteps={activeSteps}
-        stepsLoading={stepsLoading}
-        stepsError={stepsError}
-        expandedPages={expandedPages}
-        successCount={successCount}
-        failedCount={failedCount}
-        scenarioCount={scenarioCount}
-        coveragePct={coveragePct}
-        onTogglePage={(pid) =>
-          setExpandedPages((prev) => {
-            const next = new Set(prev)
-            if (next.has(pid)) next.delete(pid)
-            else next.add(pid)
-            return next
-          })
-        }
-        onSelectScenario={(pid, sc) => setActiveScenario({ pageId: pid, scenario: sc })}
-        onSelectStep={(stepId) => setSelectedStepId(stepId)}
-      />
-      )}
+        <div className="rep-wrap">
+          <TopBar
+            host={summaryHost}
+            detail={detail}
+            view={view}
+            onSwitch={setView}
+            isFailedReport={isFailedReport}
+          />
 
-      {selectedNode && (
-        <NodeDetailModal
-          node={selectedNode}
-          onClose={() => setSelectedNode(null)}
-          onSelectScenario={(sc) => {
-            setSelectedNode(null)
-            setSelectedScenarioId(sc.scenarioId)
-          }}
-        />
-      )}
+          <div className={`rep-view ${view === 'dashboard' ? 'active' : ''}`}>
+            <DashboardView
+              scenarioCount={scenarioCount}
+              successCount={successCount}
+              failedCount={failedCount}
+              warnCount={warnCount}
+              coveragePct={coveragePct}
+              totalDurationSec={totalDurationSec}
+              avgDurationSec={avgDurationSec}
+              pages={pages}
+              scenariosByPage={scenariosByPage}
+            />
+          </div>
 
-      {selectedScenarioId != null && (
-        <ScenarioDetailModal
-          scenarioId={selectedScenarioId}
-          onClose={() => setSelectedScenarioId(null)}
-        />
-      )}
-
-      {selectedStepId && (
-        <StepDetailModal
-          stepId={selectedStepId}
-          onClose={() => setSelectedStepId(null)}
-        />
+          <div className={`rep-view ${view === 'scenarios' ? 'active' : ''}`}>
+            <ScenarioView
+              host={summaryHost}
+              pages={pages}
+              allScenarios={allScenarios}
+              activeScenario={activeScenario}
+              onSelectScenario={(item) => setActiveScenario(item)}
+              activeSteps={activeSteps}
+              stepsLoading={stepsLoading}
+              stepsError={stepsError}
+              selectedStepIdx={selectedStepIdx}
+              onSelectStep={(idx) => setSelectedStepIdx(idx)}
+              stepDetail={stepDetail}
+              stepDetailLoading={stepDetailLoading}
+              stepDetailError={stepDetailError}
+            />
+          </div>
+        </div>
       )}
     </div>
   )
 }
 
-interface ReportLayoutProps {
+// ============ Top bar ============
+interface TopBarProps {
   host: string
   detail: QaReportDetail | null
+  view: RepView
+  onSwitch: (v: RepView) => void
+  isFailedReport: boolean
+}
+
+function TopBar({ host, detail, view, onSwitch, isFailedReport }: TopBarProps) {
+  return (
+    <div className="rep-top-bar">
+      <div className="rep-top-info">
+        <div className="rep-top-title">
+          {host || '—'} · 자율 QA 결과
+        </div>
+        <div className="rep-top-meta">
+          <span className={`rep-status-dot ${isFailedReport ? 'err' : ''}`} />
+          {isFailedReport ? '실패' : '완료'}
+          {detail ? ` · ${formatCreatedAt(detail.createdAt)}` : ''}
+          {detail ? ` · DURATION ${formatDuration(detail.totalDuration / 1000)}` : ''}
+        </div>
+      </div>
+
+      <div className="rep-tabs">
+        <button
+          type="button"
+          className={`rep-tab ${view === 'dashboard' ? 'active' : ''}`}
+          onClick={() => onSwitch('dashboard')}
+        >
+          <svg viewBox="0 0 16 16" fill="currentColor">
+            <rect x="1" y="1" width="6" height="6" rx="1" />
+            <rect x="9" y="1" width="6" height="6" rx="1" />
+            <rect x="1" y="9" width="6" height="6" rx="1" />
+            <rect x="9" y="9" width="6" height="6" rx="1" />
+          </svg>
+          대시보드
+        </button>
+        <button
+          type="button"
+          className={`rep-tab ${view === 'scenarios' ? 'active' : ''}`}
+          onClick={() => onSwitch('scenarios')}
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <path d="M3 4h10M3 8h10M3 12h6" />
+          </svg>
+          시나리오
+        </button>
+      </div>
+
+      <Button type="button" className="rep-pdf-btn-inline">
+        PDF 내보내기
+      </Button>
+    </div>
+  )
+}
+
+// ============ Dashboard view ============
+interface DashboardViewProps {
+  scenarioCount: number
+  successCount: number
+  failedCount: number
+  warnCount: number
+  coveragePct: number
+  totalDurationSec: number
+  avgDurationSec: number
   pages: QaPage[]
   scenariosByPage: Record<number, QaScenario[]>
-  activeScenario: { pageId: number; scenario: QaScenario } | null
+}
+
+function DashboardView({
+  scenarioCount,
+  successCount,
+  failedCount,
+  warnCount,
+  coveragePct,
+  totalDurationSec,
+  avgDurationSec,
+  pages,
+  scenariosByPage,
+}: DashboardViewProps) {
+  const grade = qualityGrade(coveragePct)
+  // Orbit ring math: r=100, circumference ≈ 628.3
+  const circ = 628.3
+  const fillLen = (coveragePct / 100) * circ
+
+  const passRate =
+    scenarioCount > 0
+      ? Math.round(((successCount + warnCount) / scenarioCount) * 100)
+      : 0
+
+  // Feature pass rates from page-grouped data
+  const featurePassRates = useMemo(() => {
+    return pages.map((page) => {
+      const list = scenariosByPage[page.pageId] ?? []
+      const passed = list.filter((sc) => sc.scenarioStatus !== 'FAILED').length
+      const rate = list.length > 0 ? Math.round((passed / list.length) * 100) : 0
+      return {
+        pageId: page.pageId,
+        name: urlPath(page.pageUrl),
+        rate,
+      }
+    })
+  }, [pages, scenariosByPage])
+
+  // 에러 유형 분포 — 백엔드에 카테고리 데이터가 없어 우선 mock으로 채운다.
+  // 실제 데이터가 붙으면 이 배열을 step.log/stepType 기반 집계 결과로 교체.
+  const errorCategories: { key: string; label: string; count: number; color: string }[] = [
+    { key: 'timeout', label: '타임아웃', count: 10, color: '#fda4af' },
+    { key: 'notFound', label: '요소 찾기 실패', count: 7, color: '#fbbf24' },
+    { key: 'verify', label: '검증 실패', count: 4, color: '#c4a8ff' },
+    { key: 'network', label: '네트워크 오류', count: 3, color: '#6ee7b7' },
+  ]
+  const errorTotal = errorCategories.reduce((s, c) => s + c.count, 0)
+  const donutR = 70
+  const donutCirc = 2 * Math.PI * donutR
+  // pre-compute each segment's length + offset so we can draw an arbitrary number of segments
+  let donutAcc = 0
+  const errorSegments = errorCategories.map((c) => {
+    const len = errorTotal > 0 ? (c.count / errorTotal) * donutCirc : 0
+    const offset = -donutAcc
+    donutAcc += len
+    return { ...c, len, offset }
+  })
+
+  return (
+    <div className="rep-dashboard">
+      {/* Hero row */}
+      <div className="rep-hero">
+        <div className="glass rep-quality-card">
+          <div className="rep-quality-orbit">
+            <svg viewBox="0 0 240 240">
+              <defs>
+                <linearGradient id="repQualityGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stopColor="#4ade80" />
+                  <stop offset="60%" stopColor="#86efac" />
+                  <stop offset="100%" stopColor="#fbbf24" />
+                </linearGradient>
+              </defs>
+              <circle className="rep-quality-track" cx="120" cy="120" r="100" />
+              <circle
+                className="rep-quality-fill"
+                cx="120"
+                cy="120"
+                r="100"
+                strokeDasharray={`${fillLen} ${circ}`}
+              />
+            </svg>
+            <div className="rep-quality-center">
+              <div className="rep-quality-value">{coveragePct}</div>
+              <div className="rep-quality-unit">/ 100</div>
+            </div>
+          </div>
+          <div className="rep-quality-card-info">
+            <div className="rep-quality-label">품질 점수</div>
+            <div className={`rep-quality-grade ${grade.tone === 'ok' ? '' : grade.tone}`}>
+              등급
+              <strong>{grade.label}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="rep-metric-cards">
+          <div className="glass rep-mc">
+            <div className="rep-mc-label">
+              <span className="rep-mc-dot total" />
+              전체 시나리오
+            </div>
+            <div className="rep-mc-value">{scenarioCount}</div>
+            <div className="rep-mc-sub">{pages.length}개 페이지</div>
+          </div>
+          <div className="glass rep-mc">
+            <div className="rep-mc-label">
+              <span className="rep-mc-dot pass" />
+              통과
+            </div>
+            <div className="rep-mc-value">{successCount}</div>
+            <div className="rep-mc-sub">
+              {scenarioCount > 0
+                ? `${Math.round((successCount / scenarioCount) * 100)}%`
+                : '0%'}
+            </div>
+          </div>
+          <div className="glass rep-mc">
+            <div className="rep-mc-label">
+              <span className="rep-mc-dot warn" />
+              경고
+            </div>
+            <div className="rep-mc-value">{warnCount}</div>
+            <div className="rep-mc-sub">확인 권장</div>
+          </div>
+          <div className="glass rep-mc">
+            <div className="rep-mc-label">
+              <span className="rep-mc-dot fail" />
+              실패
+            </div>
+            <div className="rep-mc-value">{failedCount}</div>
+            <div className="rep-mc-sub">
+              {scenarioCount > 0
+                ? `${Math.round((failedCount / scenarioCount) * 100)}% 확인 필요`
+                : '확인 필요'}
+            </div>
+          </div>
+          <div className="glass rep-mc">
+            <div className="rep-mc-label">
+              <span className="rep-mc-dot rate" />
+              통과율
+            </div>
+            <div className="rep-mc-value">
+              {passRate}
+              <span className="rep-mc-unit">%</span>
+            </div>
+            <div className="rep-mc-sub">통과 + 경고</div>
+          </div>
+          <div className="glass rep-mc">
+            <div className="rep-mc-label">
+              <span className="rep-mc-dot time" />
+              총 소요 시간
+            </div>
+            <div className="rep-mc-value">{formatDuration(totalDurationSec)}</div>
+            <div className="rep-mc-sub">
+              평균 {formatDuration(avgDurationSec)} / 시나리오
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Charts row */}
+      <div className="rep-charts">
+        <div className="glass rep-chart-card">
+          <div className="rep-chart-header">
+            <div className="rep-chart-title">
+              기능별 <em>통과율</em>
+            </div>
+            <div className="rep-chart-meta">{featurePassRates.length}개 페이지</div>
+          </div>
+          <div className="rep-feature-list">
+            {featurePassRates.length === 0 ? (
+              <div
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 12,
+                  color: 'rgba(200, 220, 245, 0.55)',
+                  padding: '20px 0',
+                  textAlign: 'center',
+                }}
+              >
+                페이지 데이터가 없습니다.
+              </div>
+            ) : (
+              featurePassRates.map((f) => {
+                const cls = f.rate >= 80 ? '' : f.rate >= 50 ? 'warn' : 'danger'
+                return (
+                  <div key={f.pageId} className="rep-feature-row">
+                    <div className="rep-feature-name" title={f.name}>
+                      {f.name}
+                    </div>
+                    <div className="rep-feature-bar">
+                      <div
+                        className={`rep-feature-fill ${cls}`}
+                        style={{ width: `${f.rate}%` }}
+                      />
+                    </div>
+                    <div className="rep-feature-value">{f.rate}%</div>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="glass rep-chart-card">
+          <div className="rep-chart-header">
+            <div className="rep-chart-title violet">
+              에러 유형 <em>분포</em>
+            </div>
+            <div className="rep-chart-meta">총 {errorTotal}건</div>
+          </div>
+          <div className="rep-error-donut-wrap">
+            <div className="rep-error-donut">
+              <svg viewBox="0 0 180 180">
+                <circle
+                  cx="90"
+                  cy="90"
+                  r={donutR}
+                  fill="none"
+                  stroke="rgba(180,195,255,0.05)"
+                  strokeWidth="22"
+                />
+                {errorSegments.map((seg) => (
+                  <circle
+                    key={seg.key}
+                    cx="90"
+                    cy="90"
+                    r={donutR}
+                    fill="none"
+                    stroke={seg.color}
+                    strokeWidth="22"
+                    strokeDasharray={`${seg.len} ${donutCirc}`}
+                    strokeDashoffset={seg.offset}
+                    transform="rotate(-90 90 90)"
+                  />
+                ))}
+              </svg>
+              <div className="rep-quality-center">
+                <div className="rep-donut-total">{errorTotal}</div>
+                <div className="rep-donut-sub">에러</div>
+              </div>
+            </div>
+            <div className="rep-error-legend">
+              {errorCategories.map((cat) => {
+                const pct =
+                  errorTotal > 0 ? Math.round((cat.count / errorTotal) * 100) : 0
+                return (
+                  <div key={cat.key} className="rep-legend-item">
+                    <span
+                      className="rep-legend-color"
+                      style={{ background: cat.color }}
+                    />
+                    <span className="rep-legend-name">{cat.label}</span>
+                    <span className="rep-legend-value">
+                      {cat.count} · {pct}%
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ============ Scenario view (3 panel) ============
+interface ScenarioViewProps {
+  host: string
+  pages: QaPage[]
+  allScenarios: ActiveScenario[]
+  activeScenario: ActiveScenario | null
+  onSelectScenario: (item: ActiveScenario) => void
   activeSteps: QaStep[] | null
   stepsLoading: boolean
   stepsError: string | null
-  expandedPages: Set<number>
-  successCount: number
-  failedCount: number
-  scenarioCount: number
-  coveragePct: number
-  onTogglePage: (pageId: number) => void
-  onSelectScenario: (pageId: number, sc: QaScenario) => void
-  onSelectStep: (stepId: string) => void
+  selectedStepIdx: number
+  onSelectStep: (idx: number) => void
+  stepDetail: QaStepDetail | null
+  stepDetailLoading: boolean
+  stepDetailError: string | null
 }
 
-function ReportLayout({
+function ScenarioView({
   host,
-  detail,
   pages,
-  scenariosByPage,
+  allScenarios,
   activeScenario,
+  onSelectScenario,
   activeSteps,
   stepsLoading,
   stepsError,
-  expandedPages,
-  successCount,
-  failedCount,
-  scenarioCount,
-  coveragePct,
-  onTogglePage,
-  onSelectScenario,
+  selectedStepIdx,
   onSelectStep,
-}: ReportLayoutProps) {
-  // Donut math (pass / fail / remainder-as-warn)
-  const radius = 48
-  const circ = 2 * Math.PI * radius
-  const passLen = scenarioCount > 0 ? (successCount / scenarioCount) * circ : 0
-  const failLen = scenarioCount > 0 ? (failedCount / scenarioCount) * circ : 0
-  const warnLen = Math.max(0, circ - passLen - failLen)
-
-  const totalPages = pages.length
-  const formatTime = (iso: string) => {
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return ''
-    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
-  }
-  const statusOf = (sc: QaScenario): 'pass' | 'warn' | 'err' => {
-    if (sc.scenarioStatus === 'FAILED') return 'err'
-    if (sc.failedStepCount > 0) return 'warn'
-    return 'pass'
-  }
-  const pageStatus = (sList: QaScenario[]): 'pass' | 'warn' | 'err' => {
-    if (sList.some((s) => s.scenarioStatus === 'FAILED')) return 'err'
-    if (sList.some((s) => s.failedStepCount > 0)) return 'warn'
-    return 'pass'
-  }
-
-  const activePageId = activeScenario?.pageId ?? null
-  const activeId = activeScenario?.scenario.scenarioId ?? null
+  stepDetail,
+  stepDetailLoading,
+  stepDetailError,
+}: ScenarioViewProps) {
   const activeSc = activeScenario?.scenario ?? null
-  const activeStatus = activeSc ? statusOf(activeSc) : null
-
-  const detailUrl = (() => {
-    if (!activeScenario) return host
-    const page = pages.find((p) => p.pageId === activeScenario.pageId)
-    return page?.pageUrl || host
-  })()
+  const activeSt = activeSteps && selectedStepIdx >= 0 ? activeSteps[selectedStepIdx] : null
+  const activePage = activeScenario
+    ? pages.find((p) => p.pageId === activeScenario.pageId)
+    : null
+  const featureName = activePage ? urlPath(activePage.pageUrl) : '—'
 
   return (
-    <div className="rep-wrap">
-      <div className="rep-split">
-        <div className="rep-left">
-          {/* Overview card: title + metrics + donut */}
-          <div className="glass rep-overview">
-            <div className="rep-overview-body">
-              <div className="rep-overview-left">
-                <div className="rep-overview-info">
-                  <div className="rep-overview-title-row">
-                    <div className="rep-overview-title">
-                      {host || '—'} · 자율 QA 결과
-                    </div>
-                    <Button type="button" className="rep-pdf-btn-inline">
-                      PDF 내보내기
-                    </Button>
-                  </div>
-                  <div className="rep-overview-meta">
-                    {detail ? formatCreatedAt(detail.createdAt) : ''} · DURATION{' '}
-                    {detail ? formatDuration(detail.totalDuration / 1000) : '--:--'}
-                  </div>
-                </div>
-
-                <div className="rep-metric-grid">
-                  <div className="rep-metric">
-                    <div className="k">총 시나리오</div>
-                    <div className="v">{scenarioCount}</div>
-                  </div>
-                  <div className="rep-metric">
-                    <div className="k">소요 시간</div>
-                    <div className="v">
-                      {detail ? formatDuration(detail.totalDuration / 1000) : '--:--'}
-                    </div>
-                  </div>
-                  <div className="rep-metric">
-                    <div className="k">성공</div>
-                    <div className="v ok">{successCount}</div>
-                  </div>
-                  <div className="rep-metric">
-                    <div className="k">실패</div>
-                    <div className="v err">{failedCount}</div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="rep-overview-right">
-                <div className="rep-donut-wrap">
-                  <svg className="rep-donut" viewBox="0 0 120 120">
-                    <circle className="rep-donut-track" cx="60" cy="60" r={radius} />
-                    <circle
-                      className="rep-donut-seg pass"
-                      cx="60"
-                      cy="60"
-                      r={radius}
-                      strokeDasharray={`${passLen} ${circ}`}
-                      strokeDashoffset="0"
-                    />
-                    <circle
-                      className="rep-donut-seg warn"
-                      cx="60"
-                      cy="60"
-                      r={radius}
-                      strokeDasharray={`${warnLen} ${circ}`}
-                      strokeDashoffset={`${-passLen}`}
-                    />
-                    <circle
-                      className="rep-donut-seg fail"
-                      cx="60"
-                      cy="60"
-                      r={radius}
-                      strokeDasharray={`${failLen} ${circ}`}
-                      strokeDashoffset={`${-(passLen + warnLen)}`}
-                    />
-                  </svg>
-                  <div className="rep-donut-center">
-                    <div className="rep-donut-value">{coveragePct}</div>
-                    <div className="rep-donut-label">품질 점수</div>
-                  </div>
-                </div>
-
-                <div className="rep-donut-legend">
-                  <div className="dl">
-                    <span className="d-dot ok" />
-                    성공{' '}
-                    <b>
-                      {scenarioCount > 0
-                        ? Math.round((successCount / scenarioCount) * 100)
-                        : 0}
-                      %
-                    </b>
-                  </div>
-                  <div className="dl">
-                    <span className="d-dot warn" />
-                    경고{' '}
-                    <b>
-                      {scenarioCount > 0
-                        ? Math.max(
-                            0,
-                            100 -
-                              Math.round((successCount / scenarioCount) * 100) -
-                              Math.round((failedCount / scenarioCount) * 100),
-                          )
-                        : 0}
-                      %
-                    </b>
-                  </div>
-                  <div className="dl">
-                    <span className="d-dot err" />
-                    실패{' '}
-                    <b>
-                      {scenarioCount > 0
-                        ? Math.round((failedCount / scenarioCount) * 100)
-                        : 0}
-                      %
-                    </b>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Scenario results — grouped by page */}
-          <div className="glass rep-table-card">
-            <div className="section-head">
-              <div className="section-title">시나리오 결과</div>
-              <div className="section-meta">
-                {scenarioCount}개 시나리오 · {totalPages}개 페이지
-              </div>
-            </div>
-
-            <div className="rep-table-wrap">
-              <div className="rep-page-list">
-                {pages.map((page) => {
-                  const list = scenariosByPage[page.pageId] ?? []
-                  const okN = list.filter((s) => statusOf(s) === 'pass').length
-                  const warnN = list.filter((s) => statusOf(s) === 'warn').length
-                  const errN = list.filter((s) => statusOf(s) === 'err').length
-                  const status = pageStatus(list)
-                  const expanded = expandedPages.has(page.pageId)
-                  return (
-                    <div
-                      key={page.pageId}
-                      className={['rep-page-group', expanded ? 'expanded' : '']
-                        .filter(Boolean)
-                        .join(' ')}
-                    >
-                      <button
-                        type="button"
-                        className="rep-page-head"
-                        onClick={() => onTogglePage(page.pageId)}
-                      >
-                        <div className={`rep-page-status ${status}`} />
-                        <div className="rep-page-info">
-                          <div className="rep-page-name">
-                            {urlPath(page.pageUrl)}
-                          </div>
-                          <div className="rep-page-url">{page.pageUrl}</div>
-                        </div>
-                        <div className="rep-page-summary">
-                          {okN > 0 && (
-                            <span className="rep-page-stat ok">✓ {okN}</span>
-                          )}
-                          {warnN > 0 && (
-                            <span className="rep-page-stat warn">⚠ {warnN}</span>
-                          )}
-                          {errN > 0 && (
-                            <span className="rep-page-stat err">✗ {errN}</span>
-                          )}
-                        </div>
-                        <div className="rep-page-chev" aria-hidden>
-                          ⌄
-                        </div>
-                      </button>
-                      <div className="rep-step-wrap">
-                        <div className="rep-step-list">
-                          {list.length === 0 ? (
-                            <div
-                              className="rep-step-row"
-                              style={{
-                                opacity: 0.6,
-                                fontSize: 12,
-                                color: 'rgba(200, 220, 245, 0.6)',
-                                cursor: 'default',
-                              }}
-                            >
-                              시나리오 없음
-                            </div>
-                          ) : (
-                            list.map((sc, i) => {
-                              const st = statusOf(sc)
-                              const rowCls =
-                                st === 'pass'
-                                  ? 'row-success'
-                                  : st === 'warn'
-                                    ? 'row-warn'
-                                    : 'row-fail'
-                              const isActive =
-                                activePageId === page.pageId &&
-                                activeId === sc.scenarioId
-                              return (
-                                <div
-                                  key={sc.scenarioId}
-                                  className={[
-                                    'rep-step-row',
-                                    rowCls,
-                                    isActive ? 'active' : '',
-                                  ]
-                                    .filter(Boolean)
-                                    .join(' ')}
-                                  onClick={() => onSelectScenario(page.pageId, sc)}
-                                  role="button"
-                                  tabIndex={0}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' || e.key === ' ') {
-                                      e.preventDefault()
-                                      onSelectScenario(page.pageId, sc)
-                                    }
-                                  }}
-                                >
-                                  <div className={`rep-step-status ${st}`} />
-                                  <div className="rep-step-num">{pad2(i + 1)}</div>
-                                  <div className="rep-step-info">
-                                    <div className="rep-step-action">
-                                      {sc.scenarioName}
-                                    </div>
-                                    <div className="rep-step-time">
-                                      {formatTime(sc.startedAt)}
-                                    </div>
-                                  </div>
-                                  <span
-                                    className={[
-                                      'status-pill',
-                                      st === 'pass' ? 'ok' : st,
-                                    ].join(' ')}
-                                  >
-                                    {st === 'pass'
-                                      ? '성공'
-                                      : st === 'warn'
-                                        ? '경고'
-                                        : '실패'}
-                                  </span>
-                                </div>
-                              )
-                            })
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
+    <div className="rep-scenario-layout">
+      {/* Panel 1: scenario list */}
+      <div className="glass rep-panel">
+        <div className="rep-panel-header">
+          <div className="rep-panel-title">시나리오</div>
+          <div className="rep-panel-count">{allScenarios.length}</div>
         </div>
-
-        {/* RIGHT: error / detail card */}
-        <div className="rep-right">
-          <div className="glass rep-detail-card">
-            <div className="section-head">
-              <div className="section-title">시나리오 상세</div>
-              <div className="section-meta">
-                {activeSc
-                  ? `시나리오 #${pad2(activeSc.scenarioId)}`
-                  : '항목을 선택하세요'}
-              </div>
+        <div className="rep-panel-body">
+          {allScenarios.length === 0 ? (
+            <div
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: 12,
+                color: 'rgba(200, 220, 245, 0.55)',
+                padding: '24px 12px',
+                textAlign: 'center',
+              }}
+            >
+              시나리오가 없습니다.
             </div>
-
-            {/* Mock browser screenshot */}
-            <div className="rep-screenshot">
-              <div className="rep-ss-bar">
-                <div className="rep-ss-dot r" />
-                <div className="rep-ss-dot y" />
-                <div className="rep-ss-dot g" />
-                <div className="rep-ss-url">{detailUrl}</div>
-              </div>
-              <div className="rep-ss-body">
-                {activeStatus === 'err' ? (
-                  <div className="rep-ss-error-banner">
-                    <div className="rep-ss-err-icon">⚠</div>
-                    <div className="rep-ss-err-text">
-                      <div className="rep-ss-err-title">시나리오 실행 실패</div>
-                      <div className="rep-ss-err-msg">
-                        {activeSc?.scenarioSummary || '실패한 단계를 확인하세요'}
-                      </div>
-                    </div>
-                  </div>
-                ) : activeStatus === 'warn' ? (
-                  <div
-                    className="rep-ss-error-banner"
-                    style={{
-                      background: 'rgba(251,191,36,0.1)',
-                      boxShadow: 'inset 0 0 0 1.5px rgba(251,191,36,0.4)',
-                    }}
-                  >
-                    <div
-                      className="rep-ss-err-icon"
-                      style={{
-                        background: 'rgba(251,191,36,0.2)',
-                        color: '#fcd34d',
-                      }}
-                    >
-                      ⚠
-                    </div>
-                    <div className="rep-ss-err-text">
-                      <div className="rep-ss-err-title">일부 단계 경고</div>
-                      <div className="rep-ss-err-msg">
-                        {activeSc?.scenarioSummary || '실행은 완료되었지만 경고가 있습니다'}
-                      </div>
-                    </div>
-                  </div>
-                ) : activeStatus === 'pass' ? (
-                  <div className="rep-ss-ok-banner" style={{ display: 'flex' }}>
-                    <div className="rep-ss-ok-icon">✓</div>
-                    <div className="rep-ss-err-text">
-                      <div className="rep-ss-err-title">시나리오 성공</div>
-                      <div className="rep-ss-err-msg">
-                        {activeSc?.scenarioSummary || '모든 단계가 정상 통과했습니다'}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    style={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: 13,
-                      color: 'rgba(200, 220, 245, 0.55)',
-                      textAlign: 'center',
-                      padding: '20px 0',
-                    }}
-                  >
-                    좌측 시나리오를 선택하면 상세가 표시됩니다
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {activeSc && (
-              <>
-                <div className="rep-section-label">
-                  {activeStatus === 'err'
-                    ? '실패 사유'
-                    : activeStatus === 'warn'
-                      ? '경고 사유'
-                      : '실행 요약'}
-                </div>
-                <div className="rep-err-list">
-                  <div
-                    className="rep-err-item"
-                    style={
-                      activeStatus === 'pass'
-                        ? {
-                            background: 'rgba(74,222,128,0.05)',
-                            boxShadow: 'inset 0 0 0 1px rgba(74,222,128,0.2)',
-                          }
-                        : activeStatus === 'warn'
-                          ? {
-                              background: 'rgba(251,191,36,0.05)',
-                              boxShadow: 'inset 0 0 0 1px rgba(251,191,36,0.2)',
-                            }
-                          : undefined
-                    }
-                  >
-                    <span
-                      className="rep-err-bullet"
-                      style={
-                        activeStatus === 'pass'
-                          ? { color: '#4ade80' }
-                          : activeStatus === 'warn'
-                            ? { color: '#fbbf24' }
-                            : undefined
-                      }
-                    >
-                      ●
+          ) : (
+            allScenarios.map((item) => {
+              const kind = scenarioStatus(item.scenario)
+              const isActive =
+                activeScenario?.scenario.scenarioId === item.scenario.scenarioId
+              const page = pages.find((p) => p.pageId === item.pageId)
+              return (
+                <button
+                  type="button"
+                  key={item.scenario.scenarioId}
+                  className={`rep-sce-item ${isActive ? 'active' : ''}`}
+                  onClick={() => onSelectScenario(item)}
+                >
+                  <div className="rep-sce-item-top">
+                    <span className="rep-sce-id">
+                      SC-{pad2(item.scenario.scenarioId)}
                     </span>
-                    <span>
-                      성공 단계 {activeSc.successStepCount}개 / 실패 단계{' '}
-                      {activeSc.failedStepCount}개
+                    <span className={`rep-pill ${kind}`}>
+                      {statusLabel(kind)}
                     </span>
                   </div>
-                  {activeSc.scenarioSummary && (
-                    <div
-                      className="rep-err-item"
-                      style={
-                        activeStatus === 'pass'
-                          ? {
-                              background: 'rgba(74,222,128,0.05)',
-                              boxShadow: 'inset 0 0 0 1px rgba(74,222,128,0.2)',
-                            }
-                          : activeStatus === 'warn'
-                            ? {
-                                background: 'rgba(251,191,36,0.05)',
-                                boxShadow: 'inset 0 0 0 1px rgba(251,191,36,0.2)',
-                              }
-                            : undefined
-                      }
-                    >
-                      <span
-                        className="rep-err-bullet"
-                        style={
-                          activeStatus === 'pass'
-                            ? { color: '#4ade80' }
-                            : activeStatus === 'warn'
-                              ? { color: '#fbbf24' }
-                              : undefined
-                        }
-                      >
-                        ●
-                      </span>
-                      <span>{activeSc.scenarioSummary}</span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="rep-section-label">실행 step</div>
-                {stepsLoading ? (
-                  <div className="node-err-empty">불러오는 중...</div>
-                ) : stepsError ? (
-                  <div className="node-err-empty" style={{ color: 'var(--err)' }}>
-                    {stepsError}
+                  <div className="rep-sce-name">{item.scenario.scenarioName}</div>
+                  <div className="rep-sce-meta">
+                    {page ? urlPath(page.pageUrl) : '—'} · 성공{' '}
+                    {item.scenario.successStepCount} / 실패{' '}
+                    {item.scenario.failedStepCount}
                   </div>
-                ) : !activeSteps || activeSteps.length === 0 ? (
-                  <div className="node-err-empty">기록된 step이 없습니다.</div>
-                ) : (
-                  <div className="step-list">
-                    {activeSteps.map((s, i) => (
-                      <button
-                        type="button"
-                        key={s.stepId}
-                        className={`step-row ${stepRowClass(s.status)}`}
-                        onClick={() => onSelectStep(s.stepId)}
-                      >
-                        <span className="step-row-idx">{pad2(i + 1)}</span>
-                        <span className="step-row-type">{s.stepType}</span>
-                        <span className="step-row-name">{s.stepName}</span>
-                        <span className="step-row-status">{s.status}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+                </button>
+              )
+            })
+          )}
         </div>
       </div>
-    </div>
-  )
-}
 
-
-interface NodeDetailModalProps {
-  node: ReportNode
-  onClose: () => void
-  onSelectScenario: (scenario: QaScenario) => void
-}
-
-function NodeDetailModal({ node, onClose, onSelectScenario }: NodeDetailModalProps) {
-  const [scenarios, setScenarios] = useState<QaScenario[] | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
-  useEffect(() => {
-    if (!node.pageId) {
-      setScenarios([])
-      return
-    }
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-    qaApi
-      .getPageScenarios(node.pageId)
-      .then((res) => {
-        if (cancelled) return
-        setScenarios(res.scenarios ?? [])
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return
-        setError(e instanceof Error ? e.message : '시나리오를 불러오지 못했습니다.')
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [node.pageId])
-
-  const status: 'ok' | 'warn' | 'err' = node.isError ? 'err' : node.isWarning ? 'warn' : 'ok'
-  const statusLabel = status === 'err' ? '실패' : status === 'warn' ? '경고' : '정상'
-
-  return (
-    <div
-      className="node-modal-bg"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
-      <div className="glass node-modal" role="dialog" aria-modal>
-        <div className="node-modal-head">
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="node-modal-url">{node.url}</div>
-            <div className="node-modal-title">{node.name}</div>
+      {/* Panel 2: steps list */}
+      <div className="glass rep-panel">
+        <div className="rep-panel-header">
+          <div className="rep-panel-title">실행</div>
+          <div className="rep-panel-count">
+            {activeSteps ? activeSteps.length : '—'}
           </div>
-          <button
-            type="button"
-            className="node-modal-close"
-            onClick={onClose}
-            aria-label="닫기"
-          >
-            ×
-          </button>
         </div>
-
-        <div className="node-modal-tags">
-          <span className="node-tag type">TYPE · {node.type}</span>
-          <span className="node-tag">STATUS · {node.status}</span>
-          <span className={`rep-tag rep-tag-${status}`}>● {statusLabel}</span>
-        </div>
-
-        <div className="node-modal-grid">
-          <div className="node-modal-panel">
-            <div className="node-mp-title">시나리오</div>
-            {!node.pageId ? (
-              <div className="node-err-empty">이 노드는 시나리오가 없습니다.</div>
-            ) : loading ? (
-              <div className="node-err-empty">불러오는 중...</div>
-            ) : error ? (
-              <div className="node-err-empty" style={{ color: 'var(--err)' }}>
-                {error}
-              </div>
-            ) : !scenarios || scenarios.length === 0 ? (
-              <div className="node-err-empty">이 페이지의 시나리오가 없습니다.</div>
-            ) : (
-              <div className="node-err-list">
-                {scenarios.map((sc) => {
-                  const isFail = sc.scenarioStatus === 'FAILED' || sc.failedStepCount > 0
-                  return (
-                    <button
-                      type="button"
-                      key={sc.scenarioId}
-                      className="node-err-item"
-                      onClick={() => onSelectScenario(sc)}
-                      style={{
-                        width: '100%',
-                        textAlign: 'left',
-                        border: 'none',
-                        cursor: 'pointer',
-                        background: isFail
-                          ? 'rgba(255, 134, 153, 0.06)'
-                          : 'rgba(110, 231, 163, 0.06)',
-                        boxShadow: isFail
-                          ? 'inset 0 0 0 1px rgba(255, 134, 153, 0.15)'
-                          : 'inset 0 0 0 1px rgba(110, 231, 163, 0.18)',
-                      }}
+        <div className="rep-panel-body">
+          {!activeSc ? (
+            <div
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: 12,
+                color: 'rgba(200, 220, 245, 0.55)',
+                padding: '24px 12px',
+                textAlign: 'center',
+              }}
+            >
+              왼쪽에서 시나리오를 선택하세요.
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`rep-sum-item ${selectedStepIdx === -1 ? 'active' : ''}`}
+                onClick={() => onSelectStep(-1)}
+              >
+                <div className="rep-sum-top">
+                  <div className="rep-sum-icon">
+                    <svg
+                      width="10"
+                      height="10"
+                      viewBox="0 0 16 16"
+                      fill="currentColor"
                     >
-                      <div
-                        className="node-err-code"
-                        style={{ color: isFail ? 'var(--err)' : '#6ee7a3' }}
-                      >
-                        {sc.scenarioStatus} · #{sc.scenarioId}
-                      </div>
-                      <div className="node-err-msg">{sc.scenarioName}</div>
-                      <div
-                        style={{
-                          marginTop: 4,
-                          fontSize: 12,
-                          color: 'var(--ink-mute)',
-                          fontFamily: 'var(--font-mono)',
-                        }}
-                      >
-                        성공 {sc.successStepCount} · 실패 {sc.failedStepCount}
-                      </div>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="node-modal-panel">
-            <div className="node-mp-title">기본 정보</div>
-            <div className="node-comp-list">
-              <div className="node-comp">
-                <b>URL</b>
-                <span>{node.url}</span>
-              </div>
-              <div className="node-comp">
-                <b>HTTP</b>
-                <span>{node.status}</span>
-              </div>
-              <div className="node-comp">
-                <b>TYPE</b>
-                <span>{node.type}</span>
-              </div>
-              <div className="node-comp">
-                <b>RESULT</b>
-                <span>{statusLabel}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-interface ScenarioDetailModalProps {
-  scenarioId: number
-  onClose: () => void
-}
-
-function ScenarioDetailModal({ scenarioId, onClose }: ScenarioDetailModalProps) {
-  const [data, setData] = useState<QaScenario | null>(null)
-  const [steps, setSteps] = useState<QaStep[] | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [stepsLoading, setStepsLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [stepsError, setStepsError] = useState<string | null>(null)
-  const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (selectedStepId) setSelectedStepId(null)
-        else onClose()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose, selectedStepId])
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setStepsLoading(true)
-    setError(null)
-    setStepsError(null)
-    qaApi
-      .getScenario(scenarioId)
-      .then((res) => {
-        if (cancelled) return
-        setData(res)
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return
-        setError(e instanceof Error ? e.message : '시나리오 상세를 불러오지 못했습니다.')
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    qaApi
-      .getScenarioSteps(scenarioId)
-      .then((res) => {
-        if (cancelled) return
-        setSteps(res.steps ?? [])
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return
-        setStepsError(e instanceof Error ? e.message : 'step을 불러오지 못했습니다.')
-      })
-      .finally(() => {
-        if (!cancelled) setStepsLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [scenarioId])
-
-  const isFail =
-    data?.scenarioStatus === 'FAILED' || (data?.failedStepCount ?? 0) > 0
-  const sevClass = isFail ? 'err' : 'ok'
-
-  return (
-    <div
-      className="node-modal-bg"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
-      <div className="glass node-modal" role="dialog" aria-modal>
-        <div className="node-modal-head">
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="im-code-line">
-              <span className={`im-sev ${isFail ? 'high' : 'low'}`} />
-              <span className="im-code">SCN-{scenarioId}</span>
-              {data?.scenarioStatus && (
-                <span className={`rep-tag rep-tag-${sevClass}`}>{data.scenarioStatus}</span>
-              )}
-            </div>
-            <div className="node-modal-title" style={{ marginTop: 6 }}>
-              {data?.scenarioName ?? '시나리오 #' + scenarioId}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="node-modal-close"
-            onClick={onClose}
-            aria-label="닫기"
-          >
-            ×
-          </button>
-        </div>
-
-        {loading ? (
-          <div className="node-err-empty">불러오는 중...</div>
-        ) : error ? (
-          <div className="node-err-empty" style={{ color: 'var(--err)' }}>
-            {error}
-          </div>
-        ) : data ? (
-          <>
-            <div className="im-section">
-              <div className="im-section-title">요약</div>
-              <div className="im-desc">{data.scenarioSummary || '—'}</div>
-            </div>
-
-            <div className="im-grid">
-              <div className="im-panel">
-                <div className="im-panel-title">실행 결과</div>
-                <div className="node-comp-list">
-                  <div className="node-comp">
-                    <b>상태</b>
-                    <span>{data.scenarioStatus}</span>
+                      <path d="M5 3l8 5-8 5V3z" />
+                    </svg>
                   </div>
-                  <div className="node-comp">
-                    <b>성공 단계</b>
-                    <span>{data.successStepCount}</span>
-                  </div>
-                  <div className="node-comp">
-                    <b>실패 단계</b>
-                    <span>{data.failedStepCount}</span>
-                  </div>
-                  <div className="node-comp">
-                    <b>시작 시각</b>
-                    <span>{formatCreatedAt(data.startedAt)}</span>
-                  </div>
+                  <span className="rep-sum-label">시나리오 요약</span>
+                  <span
+                    className={`rep-pill ${scenarioStatus(activeSc)}`}
+                    style={{ marginLeft: 'auto' }}
+                  >
+                    {statusLabel(scenarioStatus(activeSc))}
+                  </span>
                 </div>
+                <div className="rep-sum-name">{activeSc.scenarioName}</div>
+                <div className="rep-sum-meta">
+                  SC-{pad2(activeSc.scenarioId)} · {featureName} · 성공{' '}
+                  {activeSc.successStepCount} / 실패 {activeSc.failedStepCount}
+                </div>
+              </button>
+              <div className="rep-steps-divider">
+                Steps · {activeSteps ? activeSteps.length : 0}
               </div>
-              <div className="im-panel">
-                <div className="im-panel-title">녹화 영상</div>
-                {data.scenarioVideoUrl ? (
-                  <video
-                    src={data.scenarioVideoUrl}
-                    controls
-                    style={{
-                      width: '100%',
-                      borderRadius: 12,
-                      background: 'rgba(0,0,0,0.3)',
-                    }}
-                  />
-                ) : (
-                  <div className="node-err-empty">영상이 없습니다.</div>
-                )}
-              </div>
-            </div>
-
-            <div className="im-section">
-              <div className="im-section-title">실행 step</div>
               {stepsLoading ? (
-                <div className="node-err-empty">불러오는 중...</div>
-              ) : stepsError ? (
-                <div className="node-err-empty" style={{ color: 'var(--err)' }}>
-                  {stepsError}
-                </div>
-              ) : !steps || steps.length === 0 ? (
-                <div className="node-err-empty">기록된 step이 없습니다.</div>
-              ) : (
-                <div className="step-list">
-                  {steps.map((s, i) => (
-                    <button
-                      type="button"
-                      key={s.stepId}
-                      className={`step-row ${stepRowClass(s.status)}`}
-                      onClick={() => setSelectedStepId(s.stepId)}
-                    >
-                      <span className="step-row-idx">{String(i + 1).padStart(2, '0')}</span>
-                      <span className="step-row-type">{s.stepType}</span>
-                      <span className="step-row-name">{s.stepName}</span>
-                      <span className="step-row-status">{s.status}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </>
-        ) : null}
-      </div>
-
-      {selectedStepId && (
-        <StepDetailModal
-          stepId={selectedStepId}
-          onClose={() => setSelectedStepId(null)}
-        />
-      )}
-    </div>
-  )
-}
-
-interface StepDetailModalProps {
-  stepId: string
-  onClose: () => void
-}
-
-function StepDetailModal({ stepId, onClose }: StepDetailModalProps) {
-  const [data, setData] = useState<QaStepDetail | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-    qaApi
-      .getStep(stepId)
-      .then((res) => {
-        if (cancelled) return
-        setData(res)
-      })
-      .catch((e: unknown) => {
-        if (cancelled) return
-        setError(e instanceof Error ? e.message : 'step 상세를 불러오지 못했습니다.')
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [stepId])
-
-  const isFail = data?.status === 'FAILED'
-
-  return (
-    <div
-      className="node-modal-bg"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-      style={{ zIndex: 250 }}
-    >
-      <div className="glass node-modal" role="dialog" aria-modal>
-        <div className="node-modal-head">
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="im-code-line">
-              <span className={`im-sev ${isFail ? 'high' : 'low'}`} />
-              <span className="im-code">{stepId}</span>
-              {data?.status && (
-                <span className={`rep-tag rep-tag-${isFail ? 'err' : 'ok'}`}>
-                  {data.status}
-                </span>
-              )}
-              {data?.stepType && <span className="node-tag">{data.stepType}</span>}
-            </div>
-            <div className="node-modal-title" style={{ marginTop: 6 }}>
-              {data?.stepName ?? stepId}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="node-modal-close"
-            onClick={onClose}
-            aria-label="닫기"
-          >
-            ×
-          </button>
-        </div>
-
-        {loading ? (
-          <div className="node-err-empty">불러오는 중...</div>
-        ) : error ? (
-          <div className="node-err-empty" style={{ color: 'var(--err)' }}>
-            {error}
-          </div>
-        ) : data ? (
-          <>
-            <div className="im-grid">
-              <div className="im-panel">
-                <div className="im-panel-title">기본 정보</div>
-                <div className="node-comp-list">
-                  <div className="node-comp">
-                    <b>타입</b>
-                    <span>{data.stepType}</span>
-                  </div>
-                  <div className="node-comp">
-                    <b>상태</b>
-                    <span>{data.status}</span>
-                  </div>
-                  <div className="node-comp">
-                    <b>시작</b>
-                    <span>{formatCreatedAt(data.startedAt)}</span>
-                  </div>
-                  <div className="node-comp">
-                    <b>시나리오</b>
-                    <span>#{data.scenarioId}</span>
-                  </div>
-                </div>
-              </div>
-              <div className="im-panel">
-                <div className="im-panel-title">스크린샷</div>
-                {data.imageUrl ? (
-                  <img
-                    src={data.imageUrl}
-                    alt={data.stepName}
-                    style={{
-                      width: '100%',
-                      borderRadius: 12,
-                      background: 'rgba(0,0,0,0.3)',
-                    }}
-                  />
-                ) : (
-                  <div className="node-err-empty">스크린샷이 없습니다.</div>
-                )}
-              </div>
-            </div>
-
-            {data.log && (
-              <div className="im-section">
-                <div className="im-section-title">로그</div>
                 <div
-                  className="im-stack"
                   style={{
-                    color: isFail ? 'var(--err)' : 'var(--ink-soft)',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 12,
+                    color: 'rgba(200, 220, 245, 0.55)',
+                    padding: '14px 12px',
                   }}
                 >
-                  {data.log}
+                  불러오는 중...
                 </div>
-              </div>
-            )}
-          </>
-        ) : null}
+              ) : stepsError ? (
+                <div
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 12,
+                    color: '#fda4af',
+                    padding: '14px 12px',
+                  }}
+                >
+                  {stepsError}
+                </div>
+              ) : !activeSteps || activeSteps.length === 0 ? (
+                <div
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 12,
+                    color: 'rgba(200, 220, 245, 0.55)',
+                    padding: '14px 12px',
+                  }}
+                >
+                  기록된 step이 없습니다.
+                </div>
+              ) : (
+                activeSteps.map((step, i) => {
+                  const kind = stepStatusKind(step.status)
+                  const isActive = selectedStepIdx === i
+                  return (
+                    <button
+                      type="button"
+                      key={step.stepId}
+                      className={`rep-step-item ${kind} ${isActive ? 'active' : ''}`}
+                      onClick={() => onSelectStep(i)}
+                    >
+                      <div className="rep-step-item-top">
+                        <span className="rep-step-number">{i + 1}</span>
+                        <span className="rep-step-action">{step.stepType}</span>
+                        <span
+                          className={`rep-pill ${kind}`}
+                          style={{ marginLeft: 'auto' }}
+                        >
+                          {stepStatusLabel(kind)}
+                        </span>
+                      </div>
+                      <div className="rep-step-name">{step.stepName}</div>
+                      <div className="rep-step-meta">
+                        {step.startedAt
+                          ? formatCreatedAt(step.startedAt)
+                          : '—'}
+                      </div>
+                    </button>
+                  )
+                })
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Panel 3: detail */}
+      <div className="glass rep-panel rep-detail-panel">
+        {!activeSc ? (
+          <div className="rep-detail-empty">
+            <div className="rep-detail-empty-title">시나리오를 선택하세요</div>
+            <div className="rep-detail-empty-sub">
+              왼쪽 목록에서 시나리오를 클릭하면
+              <br />
+              상세 결과를 확인할 수 있습니다.
+            </div>
+          </div>
+        ) : activeSt ? (
+          <StepDetailPanel
+            host={host}
+            scenarioId={activeSc.scenarioId}
+            step={activeSt}
+            stepIndex={selectedStepIdx}
+            detail={stepDetail}
+            loading={stepDetailLoading}
+            error={stepDetailError}
+          />
+        ) : (
+          <ScenarioSummaryPanel
+            host={host}
+            featureName={featureName}
+            scenario={activeSc}
+            steps={activeSteps}
+          />
+        )}
       </div>
     </div>
+  )
+}
+
+// ============ Detail sub-panels ============
+interface ScenarioSummaryPanelProps {
+  host: string
+  featureName: string
+  scenario: QaScenario
+  steps: QaStep[] | null
+}
+
+function ScenarioSummaryPanel({
+  host,
+  featureName,
+  scenario,
+  steps,
+}: ScenarioSummaryPanelProps) {
+  const kind = scenarioStatus(scenario)
+  return (
+    <>
+      <div className="rep-detail-header">
+        <div className="rep-detail-breadcrumb">
+          <span>SC-{pad2(scenario.scenarioId)}</span>
+          <span className="sep">›</span>
+          <span>시나리오 요약</span>
+        </div>
+        <div className="rep-detail-title">{scenario.scenarioName}</div>
+        <div className="rep-detail-meta-row">
+          <div>
+            <span className="label">상태</span>
+            <span className={`rep-pill ${kind}`}>{statusLabel(kind)}</span>
+          </div>
+          <div>
+            <span className="label">기능</span>
+            {featureName}
+          </div>
+          <div>
+            <span className="label">시작</span>
+            {scenario.startedAt ? formatCreatedAt(scenario.startedAt) : '—'}
+          </div>
+          {steps && (
+            <div>
+              <span className="label">실행</span>
+              {steps.length}개
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="rep-detail-body">
+        {scenario.scenarioSummary && (
+          <div className="rep-detail-section">
+            <div className="rep-recommend">
+              <div className="rep-recommend-head">
+                <svg
+                  className="rep-recommend-icon"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6z" />
+                </svg>
+                <span className="rep-recommend-label">분석 요약</span>
+              </div>
+              <div className="rep-recommend-text">{scenario.scenarioSummary}</div>
+            </div>
+          </div>
+        )}
+
+        <div className="rep-detail-section">
+          <div className="rep-detail-section-title">실행 영상</div>
+          <div className="rep-video-frame">
+            {scenario.scenarioVideoUrl ? (
+              <video src={scenario.scenarioVideoUrl} controls />
+            ) : (
+              <div className="rep-video-placeholder">
+                <div className="rep-play-btn">
+                  <svg viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M8 5v14l11-7L8 5z" />
+                  </svg>
+                </div>
+                <div className="rep-video-caption">녹화 영상 없음</div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="rep-detail-section">
+          <div className="rep-detail-section-title">시나리오 요약</div>
+          <div className="rep-info-grid">
+            <div className="rep-info-cell">
+              <div className="rep-info-label">통과 단계</div>
+              <div className="rep-info-value mono ok">
+                {scenario.successStepCount}
+                {steps ? ` / ${steps.length}` : ''}
+              </div>
+            </div>
+            <div className="rep-info-cell">
+              <div className="rep-info-label">실패 단계</div>
+              <div
+                className={`rep-info-value mono ${scenario.failedStepCount > 0 ? 'err' : ''}`}
+              >
+                {scenario.failedStepCount}
+              </div>
+            </div>
+            <div className="rep-info-cell">
+              <div className="rep-info-label">대상 호스트</div>
+              <div className="rep-info-value mono">{host || '—'}</div>
+            </div>
+            <div className="rep-info-cell">
+              <div className="rep-info-label">시나리오 ID</div>
+              <div className="rep-info-value mono">
+                SC-{pad2(scenario.scenarioId)}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
+  )
+}
+
+interface StepDetailPanelProps {
+  host: string
+  scenarioId: number
+  step: QaStep
+  stepIndex: number
+  detail: QaStepDetail | null
+  loading: boolean
+  error: string | null
+}
+
+function StepDetailPanel({
+  host,
+  scenarioId,
+  step,
+  stepIndex,
+  detail,
+  loading,
+  error,
+}: StepDetailPanelProps) {
+  const kind = stepStatusKind(step.status)
+  // Prefer freshly-fetched detail (full payload), fall back to the row-level step.
+  const source: QaStep | QaStepDetail = detail ?? step
+  const image = source.imageUrl
+  const log = source.log
+
+  return (
+    <>
+      <div className="rep-detail-header">
+        <div className="rep-detail-breadcrumb">
+          <span>SC-{pad2(scenarioId)}</span>
+          <span className="sep">›</span>
+          <span>실행 {stepIndex + 1}</span>
+          <span className="sep">›</span>
+          <span>{step.stepType}</span>
+        </div>
+        <div className="rep-detail-title">{step.stepName}</div>
+        <div className="rep-detail-meta-row">
+          <div>
+            <span className="label">상태</span>
+            <span className={`rep-pill ${kind}`}>{stepStatusLabel(kind)}</span>
+          </div>
+          <div>
+            <span className="label">액션</span>
+            {step.stepType}
+          </div>
+          <div>
+            <span className="label">시작</span>
+            {step.startedAt ? formatCreatedAt(step.startedAt) : '—'}
+          </div>
+        </div>
+      </div>
+      <div className="rep-detail-body">
+        <div className="rep-detail-section">
+          <div className="rep-detail-section-title">스크린샷</div>
+          <div className="rep-screenshot-frame">
+            {loading ? (
+              <div className="rep-screenshot-placeholder">불러오는 중...</div>
+            ) : image ? (
+              <img src={image} alt={step.stepName} />
+            ) : (
+              <div className="rep-screenshot-placeholder">
+                <svg
+                  width="32"
+                  height="32"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                >
+                  <rect x="3" y="5" width="18" height="14" rx="2" />
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M8 5l1.5-2h5L16 5" />
+                </svg>
+                스크린샷 없음
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="rep-detail-section">
+          <div className="rep-detail-section-title">실행 정보</div>
+          <div className="rep-info-grid">
+            <div className="rep-info-cell">
+              <div className="rep-info-label">스텝 ID</div>
+              <div className="rep-info-value mono">{step.stepId}</div>
+            </div>
+            <div className="rep-info-cell">
+              <div className="rep-info-label">시나리오</div>
+              <div className="rep-info-value mono">SC-{pad2(scenarioId)}</div>
+            </div>
+            <div className="rep-info-cell">
+              <div className="rep-info-label">타입</div>
+              <div className="rep-info-value mono">{step.stepType}</div>
+            </div>
+            <div className="rep-info-cell">
+              <div className="rep-info-label">대상 호스트</div>
+              <div className="rep-info-value mono">{host || '—'}</div>
+            </div>
+          </div>
+        </div>
+
+        {(log || error) && (
+          <div className="rep-detail-section">
+            <div className="rep-detail-section-title">로그</div>
+            <div
+              className="rep-log-block"
+              style={
+                kind === 'fail'
+                  ? { color: '#fda4af' }
+                  : kind === 'pass'
+                    ? { color: '#86efac' }
+                    : undefined
+              }
+            >
+              {error ?? log}
+            </div>
+          </div>
+        )}
+      </div>
+    </>
   )
 }

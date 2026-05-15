@@ -23,6 +23,11 @@ public class ReportDetailResponse {
 
     private String summary;
 
+    private String status;
+
+    @JsonProperty("suite_name")
+    private String suiteName;
+
     @JsonProperty("total_scenarios")
     private Integer totalScenarios;
 
@@ -32,13 +37,31 @@ public class ReportDetailResponse {
     @JsonProperty("fail_count")
     private Integer failCount;
 
+    @JsonProperty("partial_count")
+    private Integer partialCount;
+
+    @JsonProperty("skipped_count")
+    private Integer skippedCount;
+
+    @JsonProperty("blocked_count")
+    private Integer blockedCount;
+
     private Integer duration;
+
+    @JsonProperty("health_score")
+    private Integer healthScore;
+
+    @JsonProperty("pass_rate")
+    private Integer passRate;
 
     @JsonProperty("test_browser")
     private String testBrowser;
 
     @JsonProperty("report_json")
     private String reportJson;
+
+    @JsonProperty("metrics_json")
+    private String metricsJson;
 
     private String graph;
 

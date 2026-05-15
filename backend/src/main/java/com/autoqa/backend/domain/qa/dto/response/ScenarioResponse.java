@@ -23,6 +23,9 @@ public class ScenarioResponse {
     @JsonProperty("scenario_index")
     private Integer scenarioIndex;
 
+    @JsonProperty("external_scenario_id")
+    private String externalScenarioId;
+
     @JsonProperty("video_url")
     private String videoUrl;
 
@@ -35,6 +38,42 @@ public class ScenarioResponse {
 
     @JsonProperty("fail_count")
     private Integer failCount;
+
+    @JsonProperty("partial_count")
+    private Integer partialCount;
+
+    @JsonProperty("skipped_count")
+    private Integer skippedCount;
+
+    @JsonProperty("blocked_count")
+    private Integer blockedCount;
+
+    @JsonProperty("duration_ms")
+    private Long durationMs;
+
+    @JsonProperty("tags_json")
+    private String tagsJson;
+
+    @JsonProperty("human_notes_json")
+    private String humanNotesJson;
+
+    @JsonProperty("improvement_notes")
+    private String improvementNotes;
+
+    @JsonProperty("assertion_passed_count")
+    private Integer assertionPassedCount;
+
+    @JsonProperty("assertion_failed_count")
+    private Integer assertionFailedCount;
+
+    @JsonProperty("fallback_locator_usage_count")
+    private Integer fallbackLocatorUsageCount;
+
+    @JsonProperty("self_healing_count")
+    private Integer selfHealingCount;
+
+    @JsonProperty("error_classification_json")
+    private String errorClassificationJson;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     @JsonProperty("created_at")

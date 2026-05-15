@@ -24,6 +24,12 @@ public class QaReport {
     @Column(columnDefinition = "TEXT", nullable = false)
     private String summary;
 
+    @Column(length = 30)
+    private String status;
+
+    @Column(name = "suite_name", length = 255)
+    private String suiteName;
+
     @Column(name = "total_scenarios", nullable = false)
     private Integer totalScenarios;
 
@@ -33,8 +39,23 @@ public class QaReport {
     @Column(name = "fail_count")
     private Integer failCount;
 
+    @Column(name = "partial_count")
+    private Integer partialCount;
+
+    @Column(name = "skipped_count")
+    private Integer skippedCount;
+
+    @Column(name = "blocked_count")
+    private Integer blockedCount;
+
     @Column
     private Integer duration;
+
+    @Column(name = "health_score")
+    private Integer healthScore;
+
+    @Column(name = "pass_rate")
+    private Integer passRate;
 
     @Column(name = "test_browser", length = 255)
     private String testBrowser;
@@ -44,6 +65,9 @@ public class QaReport {
 
     @Column(name = "report_json", columnDefinition = "json")
     private String reportJson;
+
+    @Column(name = "metrics_json", columnDefinition = "json")
+    private String metricsJson;
 
     @Column(columnDefinition = "json")
     private String graph;

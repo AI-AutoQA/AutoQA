@@ -1908,7 +1908,7 @@ function selectNavigationTriggerCandidates(nodes, maxCount) {
     const explicitSubmitWithoutHref = /^(button|input)$/i.test(tag) && type === 'submit' && !hasHref;
     if (explicitSubmitWithoutHref) continue;
 
-    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'nav' || (category === 'link' && hasHref);
+    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'nav' || category === 'login' || (category === 'link' && hasHref);
     if (!looksNavigational && !safeDiscoveryCategory) continue;
 
     // Dedupe by normalized text + href path so buttons/links with the same label

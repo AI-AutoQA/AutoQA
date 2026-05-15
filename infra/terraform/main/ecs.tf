@@ -64,6 +64,17 @@ resource "aws_ecs_task_definition" "worker" {
       { name = "REDIS_PORT", value = "6379" },
       { name = "REDIS_PASSWORD", value = var.redis_password },
       { name = "SECRETS_PREFIX", value = "${var.project}/prod" },
+      { name = "MAX_PAGES", value = "200" },
+      { name = "MAX_PARALLEL_PAGES", value = "5" },
+      { name = "MAX_PARALLEL_PREFLIGHT_CHECKS", value = "16" },
+      { name = "CRAWL_MAX_PAGES_LIMIT", value = "500" },
+      { name = "CRAWL_MAX_PARALLEL_PAGES_LIMIT", value = "16" },
+      { name = "CRAWL_MAX_PREFLIGHT_LIMIT", value = "32" },
+      { name = "RESPECT_ROBOTS_TXT", value = "false" },
+      { name = "QA_MAX_PARALLEL_SCENARIOS", value = "4" },
+      { name = "QA_PARALLEL_SMOKE", value = "6" },
+      { name = "QA_PARALLEL_REGRESSION", value = "4" },
+      { name = "QA_PARALLEL_FULL", value = "2" },
     ]
 
     logConfiguration = {

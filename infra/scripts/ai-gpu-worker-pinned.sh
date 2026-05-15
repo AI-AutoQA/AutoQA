@@ -7,6 +7,7 @@ PROJECT="${PROJECT:-autoqa}"
 CLUSTER="${CLUSTER:-${PROJECT}-gpu-cluster}"
 SERVICE="${SERVICE:-${PROJECT}-gemma-gpu-worker-pinned}"
 AUTO_SERVICE="${AUTO_SERVICE:-${PROJECT}-gemma-gpu-worker}"
+TASK_FAMILY="${TASK_FAMILY:-${PROJECT}-gemma-gpu-worker}"
 LOG_GROUP="${LOG_GROUP:-/${PROJECT}/ecs/ai-worker}"
 AUTO_SERVICE_MIN="${AUTO_SERVICE_MIN:-0}"
 AUTO_SERVICE_MAX="${AUTO_SERVICE_MAX:-1}"
@@ -30,6 +31,7 @@ Environment overrides:
   CLUSTER=$CLUSTER
   SERVICE=$SERVICE
   AUTO_SERVICE=$AUTO_SERVICE
+  TASK_FAMILY=$TASK_FAMILY
   LOG_GROUP=$LOG_GROUP
   AUTO_SERVICE_MIN=$AUTO_SERVICE_MIN
   AUTO_SERVICE_MAX=$AUTO_SERVICE_MAX
@@ -38,6 +40,16 @@ USAGE
 
 autoscaling_resource_id() {
   echo "service/${CLUSTER}/${AUTO_SERVICE}"
+}
+
+latest_task_definition() {
+  aws_cli ecs list-task-definitions \
+    --family-prefix "$TASK_FAMILY" \
+    --status ACTIVE \
+    --sort DESC \
+    --max-results 1 \
+    --query 'taskDefinitionArns[0]' \
+    --output text
 }
 
 describe_service() {
@@ -79,9 +91,24 @@ set_service_desired_count() {
 }
 
 start_service() {
+  local task_definition
+  task_definition="$(latest_task_definition)"
+  if [[ -z "$task_definition" || "$task_definition" == "None" ]]; then
+    echo "No active task definition found for family: $TASK_FAMILY" >&2
+    exit 1
+  fi
+  task_definition="${task_definition##*/}"
+
   set_autoscaling_suspended true
   set_service_desired_count "$AUTO_SERVICE" 0
-  set_service_desired_count "$SERVICE" 1
+
+  aws_cli ecs update-service \
+    --cluster "$CLUSTER" \
+    --service "$SERVICE" \
+    --task-definition "$task_definition" \
+    --desired-count 1 \
+    --query 'service.{service:serviceName,status:status,desired:desiredCount,running:runningCount,pending:pendingCount,taskDefinition:taskDefinition}' \
+    --output table
 }
 
 case "${1:-}" in

@@ -62,8 +62,8 @@ resource "aws_sqs_queue" "execute" {
 resource "aws_sqs_queue" "ai" {
   name = "${var.project}-ai-queue"
 
-  # AI 추론 최대 15분 이상 + 재시도 중복 방지 여유
-  visibility_timeout_seconds = 2400
+  # AI 추론 최대 30분 이상 + 재시도 중복 방지 여유
+  visibility_timeout_seconds = 3600
   message_retention_seconds  = 86400
 
   redrive_policy = jsonencode({

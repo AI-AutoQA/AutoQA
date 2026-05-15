@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import axios from 'axios'
 import Card from '@/components/common/Card'
+import ImageLightbox from '@/components/common/ImageLightbox'
 import {
   qaApi,
   type QaPage,
@@ -1075,6 +1076,7 @@ function StepDetailPanel({
   loading,
   error,
 }: StepDetailPanelProps) {
+  const [zoomed, setZoomed] = useState(false)
   const kind = stepStatusKind(step.status)
   // Prefer freshly-fetched detail (full payload), fall back to the row-level step.
   const source: QaStep | QaStepDetail = detail ?? step
@@ -1114,7 +1116,12 @@ function StepDetailPanel({
             {loading ? (
               <div className="rep-screenshot-placeholder">불러오는 중...</div>
             ) : image ? (
-              <img src={image} alt={step.stepName} />
+              <img
+                src={image}
+                alt={step.stepName}
+                className="clickable-img"
+                onClick={() => setZoomed(true)}
+              />
             ) : (
               <div className="rep-screenshot-placeholder">
                 <svg
@@ -1175,6 +1182,13 @@ function StepDetailPanel({
           </div>
         )}
       </div>
+      {zoomed && image && (
+        <ImageLightbox
+          src={image}
+          alt={step.stepName}
+          onClose={() => setZoomed(false)}
+        />
+      )}
     </>
   )
 }

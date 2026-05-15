@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import * as THREE from 'three'
 import Button from '@/components/common/Button'
+import ImageLightbox from '@/components/common/ImageLightbox'
 import {
   qaApi,
   type PipelineStateResponse,
@@ -2072,13 +2073,16 @@ interface NodeDetailModalProps {
 }
 
 function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
+  const [zoomed, setZoomed] = useState(false)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // 라이트박스가 열려있을 때는 ESC가 라이트박스만 닫도록 양보.
+      if (zoomed) return
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  }, [onClose, zoomed])
 
   const { data } = node
   // eslint-disable-next-line no-console
@@ -2125,6 +2129,8 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
             <img
               src={data.screenshotUrl}
               alt={`${data.name} 스크린샷`}
+              className="clickable-img"
+              onClick={() => setZoomed(true)}
               style={{
                 width: '100%',
                 display: 'block',
@@ -2140,6 +2146,13 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
           )}
         </div>
       </div>
+      {zoomed && data.screenshotUrl && (
+        <ImageLightbox
+          src={data.screenshotUrl}
+          alt={`${data.name} 스크린샷`}
+          onClose={() => setZoomed(false)}
+        />
+      )}
     </div>
   )
 }

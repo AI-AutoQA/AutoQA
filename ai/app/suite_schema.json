@@ -1,0 +1,264 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://example.com/v3/suite-schema.json",
+  "title": "QA Suite Schema",
+  "description": "v3.2 — strict whitelist derived from QA-EXECUTION-CONTRACT.md and qa-ai-scenario-generation-contract.md. Used by vLLM guided_json at inference time and by validator. All enums match executor's runtime registries exactly.",
+  "type": "object",
+  "required": ["suiteId", "title", "description", "analysisContext", "environment", "defaults", "scenarios"],
+  "additionalProperties": true,
+  "properties": {
+    "suiteId": {
+      "type": "string",
+      "minLength": 1,
+      "minLength": 3,
+      "maxLength": 120,
+      "description": "Site-prefixed unique ID e.g. BAEMIN-2026-001"
+    },
+    "title": {"type": "string", "minLength": 1, "maxLength": 200},
+    "description": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "analysisContext": {
+      "type": "object",
+      "required": ["analysisJobId", "siteName", "rootHost"],
+      "additionalProperties": true,
+      "properties": {
+        "analysisJobId": {"type": "string"},
+        "siteName": {"type": "string"},
+        "rootHost": {"type": "string"},
+        "pageCount": {"type": "integer", "minimum": 0},
+        "pageGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "group": {"type": "string"},
+              "count": {"type": "integer", "minimum": 0}
+            }
+          }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "required": ["baseURL"],
+      "additionalProperties": true,
+      "properties": {
+        "baseURL": {"type": "string"},
+        "locale": {"type": "string"},
+        "viewport": {
+          "type": "object",
+          "properties": {
+            "width": {"type": "integer", "minimum": 320, "maximum": 4096},
+            "height": {"type": "integer", "minimum": 320, "maximum": 4096}
+          }
+        }
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "required": ["executionPolicy", "safety"],
+      "additionalProperties": true,
+      "properties": {
+        "executionPolicy": {
+          "type": "object",
+          "required": ["stopOnFailure", "maxStepRetries", "timeoutMs", "expectTimeoutMs"],
+          "properties": {
+            "stopOnFailure": {"type": "boolean"},
+            "maxStepRetries": {"type": "integer", "minimum": 0, "maximum": 5},
+            "timeoutMs": {"type": "integer", "minimum": 1000, "maximum": 60000},
+            "expectTimeoutMs": {"type": "integer", "minimum": 500, "maximum": 30000},
+            "captureOnFailure": {"type": "boolean"},
+            "captureOnSuccess": {"type": "boolean"}
+          }
+        },
+        "safety": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "allowExternalNavigation": {"type": "boolean"},
+            "allowFileUpload": {"type": "boolean"},
+            "allowDestructiveAction": {"type": "boolean"},
+            "allowSensitiveAuthAction": {"type": "boolean"}
+          }
+        }
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {"$ref": "#/definitions/scenario"}
+    },
+    "reasoning": {"type": "string", "maxLength": 5000}
+  },
+  "definitions": {
+    "scenario": {
+      "type": "object",
+      "required": ["scenarioId", "title", "category", "priority", "tags", "data", "preconditions", "steps"],
+      "additionalProperties": true,
+      "properties": {
+        "scenarioId": {
+          "type": "string",
+          "minLength": 1,
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "title": {"type": "string", "minLength": 1, "maxLength": 200},
+        "description": {"type": "string", "maxLength": 500},
+        "category": {
+          "type": "string",
+          "enum": ["smoke", "regression", "e2e", "authSensitive", "contentDiscovery",
+                   "form_fill", "data_variable", "press_key", "select_check",
+                   "capture_compare", "deferredDynamic", "externalNavigation"]
+        },
+        "priority": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+        "tags": {
+          "type": "array",
+          "items": {"type": "string"},
+          "maxItems": 30
+        },
+        "data": {"type": "object"},
+        "preconditions": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 5,
+          "items": {"$ref": "#/definitions/step"}
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "items": {"$ref": "#/definitions/step"}
+        },
+        "reasoning": {
+          "oneOf": [
+            {"type": "string", "minLength": 1, "maxLength": 5000},
+            {"type": "array", "items": {"type": "string"}}
+          ]
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["stepId", "type", "timeoutMs"],
+      "additionalProperties": true,
+      "properties": {
+        "stepId": {"type": "string", "pattern": "^[a-z0-9_-]+$"},
+        "type": {
+          "type": "string",
+          "enum": ["goto", "fill", "click", "expect", "capture", "scroll",
+                   "scrollToElement", "waitFor", "select", "check", "uncheck", "press"]
+        },
+        "name": {"type": "string", "maxLength": 200},
+        "timeoutMs": {"type": "integer", "minimum": 500, "maximum": 60000},
+        "url": {"type": "string"},
+        "targetRef": {
+          "type": "object",
+          "required": ["nodeId"],
+          "additionalProperties": true,
+          "properties": {
+            "nodeId": {
+              "type": "string",
+              "pattern": "^(p[0-9]+_[A-Za-z0-9_.-]+:)?(node|cdp)-[0-9a-zA-Z_-]+$",
+              "description": "nodeId from analysis-summary's actionCandidates. qualified (p001_..._:node-XX) or short (node-XX) form."
+            }
+          }
+        },
+        "assertion": {"$ref": "#/definitions/assertion"},
+        "capture": {"$ref": "#/definitions/capture"},
+        "input": {"$ref": "#/definitions/input"},
+        "key": {"type": "string", "enum": ["Enter", "Tab", "Escape", "Space", "Backspace", "Delete",
+                                            "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+                                            "PageUp", "PageDown", "Home", "End"]},
+        "waitFor": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": {"type": "string", "enum": ["visible", "hidden", "attached", "detached"]}
+          }
+        },
+        "scroll": {
+          "type": "object",
+          "required": ["direction"],
+          "properties": {
+            "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+            "amount": {"type": "integer"}
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "preferred": {"type": "string", "enum": ["analysisRef", "locatorFallback"]},
+            "strict": {"type": "boolean"}
+          }
+        },
+        "expectedSignals": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/signal"},
+          "maxItems": 5
+        }
+      }
+    },
+    "assertion": {
+      "type": "object",
+      "required": ["matcher"],
+      "additionalProperties": true,
+      "properties": {
+        "matcher": {
+          "type": "string",
+          "enum": ["toHaveURL", "toContainURL", "toBeVisible", "toBeHidden",
+                   "toHaveText", "toContainText", "toHaveValue", "toHaveAttribute",
+                   "toHaveCountGreaterThan", "toChangeFromStored",
+                   "textOrAriaStateChanged", "toHaveScrollYLessThanOrEqual",
+                   "toSatisfyAny"]
+        },
+        "targetRef": {
+          "type": "object",
+          "properties": {"nodeId": {"type": "string", "pattern": "^(p[0-9]+_[A-Za-z0-9_.-]+:)?(node|cdp)-[0-9a-zA-Z_-]+$"}}
+        },
+        "value": {},
+        "attributeName": {"type": "string"},
+        "storedKey": {"type": "string"}
+      }
+    },
+    "capture": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": true,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["text", "innerText", "textContent", "value", "attribute",
+                   "aria", "screenshot", "visible", "url", "scrollY"]
+        },
+        "attributeName": {"type": "string"},
+        "saveAs": {"type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"}
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "valueTemplate": {"type": "string"},
+        "value": {"type": "string"},
+        "key": {"type": "string"}
+      }
+    },
+    "signal": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": true,
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["urlChanged", "urlChangedOptional", "networkRequest",
+                   "domChanged", "domChangedOptional", "scrollChanged",
+                   "elementVisible", "popupUrlContains", "popupOpened"]
+        },
+        "required": {"type": "boolean"},
+        "urlContains": {"type": "string"},
+        "timeoutMs": {"type": "integer", "minimum": 500, "maximum": 30000}
+      }
+    }
+  }
+}

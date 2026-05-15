@@ -1,10 +1,10 @@
 """
-AutoQA 모델 서비스 — Qwen3-8B Stage A (LoRA merged) vLLM 추론.
+AutoQA 모델 서비스 — Qwen3-8B Stage C DPO LoRA vLLM 추론.
 
 운영 환경 (handover/ai-server-handover.md §2):
   - 컨테이너 모델 캐시: /models  (호스트 /mnt/nvme/models read-only mount)
-  - BASE_MODEL_PATH 기본값: /models/qwen3-merged (인프라팀이 AMI 에 추가해야 함)
-  - LORA_PATH: 옵션 — 머지 모델 사용 시 빈 값 / 미존재면 무시
+  - BASE_MODEL_PATH 기본값: /models/qwen3-8b-fp8 (인프라팀이 AMI 에 추가해야 함)
+  - LORA_PATH: Stage C DPO LoRA 어댑터 경로 (이미지 안 /app/lora)
 
 Qwen3 특이사항:
   - ChatML 포맷 (`<|im_start|>...`) — apply_chat_template 사용
@@ -14,7 +14,11 @@ Qwen3 특이사항:
   - EOS = <|im_end|> (token id 151645)
   - vocab 151,936
 
-전처리/프롬프트/정규화 로직은 inference/worker.py 의 검증된 구현을 그대로 가져온다.
+LoRA 사양 (qwen3-stage-c-final/adapter_config.json):
+  - base_model: Qwen/Qwen3-8B
+  - r=32, alpha=64, dropout=0.10 (inference 시 비활성)
+  - target_modules: 7개 projection (up/o/gate/down/k/q/v_proj)
+  - peft_version: 0.19.1 — Stage A SFT + Stage C DPO 변경이 단일 LoRA 에 흡수됨
 """
 
 from __future__ import annotations
@@ -48,12 +52,39 @@ VLLM_MAX_LORA_RANK  = int(os.getenv("VLLM_MAX_LORA_RANK", "32"))     # Qwen3 sta
 VLLM_DTYPE          = os.getenv("VLLM_DTYPE", "bfloat16")            # FP8 모델은 "auto"
 VLLM_QUANTIZATION   = os.getenv("VLLM_QUANTIZATION", "")             # FP8 모델은 "fp8"
 
+# guided_json: vLLM 의 JSON Schema 강제 디코딩. raw eval 기준 non_strict_json_rate
+# 0.78 → 0 (JSON 꼬리 미완성 fix). latency 10-15% 증가.
+# 기본 OFF — Stage C LoRA + 한국어 큰 site 조합에서 LLMatcher mask 비효율(0.13 chars/token)
+# 관측됨. 재활성 시 task def 에 USE_GUIDED_JSON=1 명시.
+USE_GUIDED_JSON     = os.getenv("USE_GUIDED_JSON", "0") not in ("0", "false", "False", "")
+SUITE_SCHEMA_PATH   = os.getenv("SUITE_SCHEMA_PATH", "")             # 빈 값이면 모듈 옆 기본 경로
+
 # 모듈 수준 싱글톤
 _tokenizer    = None  # HF tokenizer (chat_template 적용 용)
 _engine       = None  # vllm.LLM 인스턴스
 _lora_request = None  # vllm.LoRARequest (LoRA 어댑터 동적 로드)
 _model_label  = "not-loaded"
 _loaded       = False
+_suite_schema = None  # dict — guided_json 용 QA suite JSON Schema (1회 로드)
+
+
+def _load_suite_schema() -> dict | None:
+    """suite_schema.json 1회 로드. 실패하면 None 반환 → guided_json 비활성."""
+    global _suite_schema
+    if _suite_schema is not None:
+        return _suite_schema
+    candidate = Path(SUITE_SCHEMA_PATH) if SUITE_SCHEMA_PATH else (Path(__file__).parent / "suite_schema.json")
+    try:
+        with candidate.open(encoding="utf-8") as f:
+            _suite_schema = json.load(f)
+        logger.info("suite_schema 로드 완료: %s (keys=%d)", candidate, len(_suite_schema))
+        return _suite_schema
+    except FileNotFoundError:
+        logger.warning("suite_schema.json 미존재 (%s) — guided_json 비활성", candidate)
+    except Exception as e:
+        logger.warning("suite_schema.json 로드 실패 (%s): %s — guided_json 비활성", candidate, e)
+    _suite_schema = None
+    return None
 
 
 def _resolve_base() -> str:
@@ -133,20 +164,26 @@ def load_model() -> None:
 
         if use_lora:
             _lora_request = LoRARequest(
-                lora_name="qa-stage-a",
+                lora_name="qa-stage-c",
                 lora_int_id=1,
                 lora_path=str(lora_dir),
             )
-            _model_label = "qwen3-stage-a-v1+lora"
+            _model_label = "qwen3-stage-c-dpo+lora"
         else:
             _lora_request = None
-            _model_label = "qwen3-stage-a-v1" if "qwen3" in base_src.lower() else os.path.basename(base_src)
+            _model_label = "qwen3-stage-c-dpo" if "qwen3" in base_src.lower() else os.path.basename(base_src)
             if has_lora and not USE_VLLM_LORA:
                 logger.info(
                     "USE_VLLM_LORA=0 — LoRA 동적 로드 비활성. 머지된 모델을 BASE_MODEL_PATH 에 두는 것을 권장."
                 )
 
-        logger.info("vLLM 모델 로드 완료 (%.1fs) — label=%s", time.time() - t0, _model_label)
+        # guided_json 용 schema 1회 로드 (실패해도 모델 로드 자체는 정상 진행)
+        if USE_GUIDED_JSON:
+            _load_suite_schema()
+
+        logger.info("vLLM 모델 로드 완료 (%.1fs) — label=%s guided_json=%s",
+                    time.time() - t0, _model_label,
+                    "on" if (USE_GUIDED_JSON and _suite_schema) else "off")
 
     except Exception as e:
         logger.exception("vLLM 모델 로드 실패: %s", e)
@@ -593,7 +630,7 @@ _CONTRACT_BLOCK = (
     "  - tab_content_changed     → signal=domChanged + matcher=toContainText\n"
     "\n"
     "── Scenario coverage ─────────────────────────────────────────────────\n"
-    "  - 안정적으로 실행 가능한 scenario 를 최소 3개 이상, 상한 없이 생성한다.\n"
+    "  - 안정적으로 실행 가능한 scenario 를 최소 3개, 최대 30개 생성한다.\n"
     "  - 가능한 범위에서 smoke visible, search fill+press, auth entry, tab switch, external popup,\n"
     "    content visibility, data input verification 을 다양하게 포함한다.\n"
     "  - select/maxLength/capture_variable 은 근거 필드가 있을 때만 생성한다. 근거 없으면 다른 안정 흐름으로 대체한다.\n"
@@ -613,8 +650,8 @@ _POLICY_BLOCK = (
     "     - defaults.executionPolicy = {stopOnFailure:false, maxStepRetries:1, timeoutMs:15000, expectTimeoutMs:5000, captureOnFailure:true, captureOnSuccess:false}\n"
     "     - defaults.safety = {allowExternalNavigation:false, allowFileUpload:false, allowDestructiveAction:false, allowSensitiveAuthAction:false}\n"
     "  3. scenario shape: {scenarioId, title, authMode(\"anonymous\"|\"authenticated\"), priority(\"P0\"|\"P1\"|\"P2\"|\"P3\"), tags[], data{}, preconditions[goto], steps[]}\n"
-    "  4. 실행 가능한 시나리오를 최소 3개 생성. 상한은 없다.\n"
-    "     P0 smoke 또는 P0 regression 을 우선 포함하고, 후보가 충분하면 가능한 안정 scenario 를 모두 포함.\n"
+    "  4. 실행 가능한 시나리오를 최소 3개, 최대 30개 생성한다.\n"
+    "     P0 smoke 또는 P0 regression 을 우선 포함하고, 후보가 충분해도 30개를 넘지 않는다.\n"
     "     같은 nodeId/matcher 반복은 피하되, 개수보다 실행 가능성을 우선한다.\n"
     "  5. 절대 [CONTRACT] 의 whitelist 밖 step.type / matcher / signal / capture.kind 사용 금지.\n"
     "\n"
@@ -641,7 +678,8 @@ _POLICY_BLOCK = (
     "  □ functionalPatterns[].nextActionForGenerator==\"avoid_auto_generation\" 의도의 시나리오 없음\n"
     "  □ 모든 step.timeoutMs ≤ 120000, waitFor.ms ≤ 60000\n"
     "  □ CAPTCHA / Turnstile / Cloudflare browser verification 우회 step 없음\n"
-    "  □ ${data.X} 템플릿이 사용된 모든 키가 scenario.data 에 실제 값으로 정의되어 있음"
+    "  □ ${data.X} 템플릿이 사용된 모든 키가 scenario.data 에 실제 값으로 정의되어 있음\n"
+    "  □ scenarios 배열 길이가 30 이하 (출력 토큰 한도 보호 — 30 도달 시 추가 시나리오 생성 중단)"
 )
 
 _INSTRUCTION_BLOCK = (
@@ -656,7 +694,7 @@ _INSTRUCTION_BLOCK = (
     "     assertion target 은 같은 페이지의 actionCandidates/assertionTargets/elements/functionalPaths.feature 에서 고른다.\n"
     "  4) data 에는 nodeId 가 아니라 실제 입력/기대 값을 넣는다.\n"
     "  5) [POLICY] 자체 검증 체크리스트를 통과한 시나리오만 출력에 포함한다 — "
-    "     실패하는 시나리오는 다른 안정 scenario 로 대체해 최소 3개 이상을 유지한다.\n"
+    "     실패하는 시나리오는 다른 안정 scenario 로 대체해 최소 3개, 최대 30개를 유지한다.\n"
     "출력은 JSON 본문 한 개로 끝나야 한다."
 )
 
@@ -698,6 +736,74 @@ def _build_user_message(combined_text: str, user_prompt: str | None = None) -> s
         "[ANALYSIS-SUMMARY]\n" + brief_json + "\n\n"
         "[INSTRUCTION]\n" + _INSTRUCTION_BLOCK
     )
+
+
+def _extract_partial_suite(raw: str) -> dict | None:
+    """잘린 JSON 출력에서 완성된 scenario 객체만 추출해 valid suite JSON 으로 재조립.
+
+    호출 시점: vLLM finish_reason='length' 로 출력이 잘려서 json.loads 실패한 경우.
+
+    동작:
+      1. raw 에서 `"scenarios":` 배열 시작점 탐색.
+      2. 배열 안을 walk — string/escape 추적하면서 balanced brace 로 완성된 scenario 객체 수집.
+      3. 미완성된 마지막 객체는 통째로 drop.
+      4. raw[:array_open] + 완성 객체들 + ']}' 로 valid JSON 재조립.
+      5. json.loads 로 검증 후 dict 반환. 실패하면 None.
+
+    완성 객체가 0개거나 scenarios 키 자체가 없으면 None (caller 가 원본 JSONDecodeError 그대로 raise).
+    """
+    scenarios_match = re.search(r'"scenarios"\s*:\s*\[', raw)
+    if not scenarios_match:
+        return None
+
+    array_open = scenarios_match.end()  # '[' 다음 인덱스
+    complete_objs: list[str] = []
+    depth = 0
+    obj_start: int | None = None
+    in_string = False
+    escape_next = False
+
+    i = array_open
+    while i < len(raw):
+        c = raw[i]
+        if escape_next:
+            escape_next = False
+            i += 1
+            continue
+        if in_string:
+            if c == '\\':
+                escape_next = True
+            elif c == '"':
+                in_string = False
+            i += 1
+            continue
+        # string 밖
+        if c == '"':
+            in_string = True
+        elif c == '{':
+            if depth == 0:
+                obj_start = i
+            depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth == 0 and obj_start is not None:
+                complete_objs.append(raw[obj_start:i + 1])
+                obj_start = None
+        elif c == ']' and depth == 0:
+            # 정상 종료된 배열 — 잘림 아니었을 수도 (드물게 trailing 데이터로 parse 실패한 경우)
+            break
+        i += 1
+
+    if not complete_objs:
+        return None
+
+    # raw[:array_open] 은 suite 헤더 + '"scenarios":[' 까지 포함
+    # 거기에 완성 객체들 join + ']}' 로 닫음
+    suite_str = raw[:array_open] + ','.join(complete_objs) + ']}'
+    try:
+        return json.loads(suite_str)
+    except json.JSONDecodeError:
+        return None
 
 
 def _strip_think_blocks(text: str) -> str:
@@ -1518,13 +1624,26 @@ def generate_scenarios(
     logger.info("프롬프트 빌드 완료: prompt_chars=%d prompt_tokens=%d",
                 len(prompt), prompt_tokens)
 
-    sampling = SamplingParams(
-        max_tokens=max_new_tokens,
-        temperature=0.0,            # do_sample=False 등가
-        skip_special_tokens=True,
-    )
+    sampling_kwargs: dict[str, Any] = {
+        "max_tokens": max_new_tokens,
+        "temperature": 0.0,            # do_sample=False 등가
+        "skip_special_tokens": True,
+        # Qwen3 ChatML EOS / endoftext — 출력 끝 token 인식 안 되어 max_tokens 까지 가는 것 방지
+        "stop": ["<|im_end|>", "<|endoftext|>"],
+    }
+    guided_on = False
+    if USE_GUIDED_JSON and _suite_schema:
+        try:
+            from vllm.sampling_params import GuidedDecodingParams
+            sampling_kwargs["guided_decoding"] = GuidedDecodingParams(json=_suite_schema)
+            guided_on = True
+        except ImportError:
+            logger.warning("GuidedDecodingParams 임포트 실패 — guided_json 비활성")
+    sampling = SamplingParams(**sampling_kwargs)
 
-    logger.info("vLLM generate 호출 시작 (lora=%s)", "on" if _lora_request else "off")
+    logger.info("vLLM generate 호출 시작 (lora=%s, guided_json=%s)",
+                "on" if _lora_request else "off",
+                "on" if guided_on else "off")
     t0 = time.time()
     results = _engine.generate(
         [prompt], sampling,
@@ -1555,7 +1674,19 @@ def generate_scenarios(
     except json.JSONDecodeError as e:
         logger.warning("모델 출력 JSON 파싱 실패 line=%s col=%s — preview=%r",
                        e.lineno, e.colno, raw[:200])
-        raise RuntimeError(f"model output not valid JSON: {e}") from e
+        # finish=length 로 출력이 잘려서 fail 인 경우 partial recovery 시도:
+        # 완성된 scenario 객체만 추출해 valid suite JSON 으로 재조립.
+        recovered = None
+        if output.finish_reason == "length" and '"scenarios"' in raw:
+            recovered = _extract_partial_suite(raw)
+        if recovered is None:
+            raise RuntimeError(f"model output not valid JSON: {e}") from e
+        parsed = recovered
+        scenarios_raw = len(parsed.get("scenarios") or [])
+        logger.warning(
+            "partial JSON recovery 성공 — finish=length 로 잘렸으나 완성 scenarios=%d 만 추출 (마지막 미완성 객체 drop)",
+            scenarios_raw,
+        )
 
     t_norm = time.time()
     normalized = _normalize_qa_output(parsed, brief=brief)

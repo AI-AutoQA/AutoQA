@@ -23,6 +23,9 @@ public class StepResponse {
     @JsonProperty("step_order")
     private Integer stepOrder;
 
+    @JsonProperty("external_step_id")
+    private String externalStepId;
+
     @JsonProperty("action_type")
     private String actionType;
 
@@ -40,6 +43,18 @@ public class StepResponse {
 
     @JsonProperty("duration_ms")
     private Long durationMs;
+
+    @JsonProperty("error_code")
+    private String errorCode;
+
+    @JsonProperty("error_message")
+    private String errorMessage;
+
+    @JsonProperty("resolution_json")
+    private String resolutionJson;
+
+    @JsonProperty("artifacts_json")
+    private String artifactsJson;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     @JsonProperty("created_at")

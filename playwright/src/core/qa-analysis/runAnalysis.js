@@ -1997,8 +1997,7 @@ async function probeSingleNavigationTrigger({
     await navigateTo(page, requestUrl);
 
     const beforeUrl = page.url();
-    const beforeState = await captureProbeState(page);
-    const locator = await resolveProbeLocator(page, candidate);
+    const locator = await resolveProbeLocator(page, candidate, Math.min(5_000, timeoutMs));
     if (!locator) {
       return buildProbeResult(candidate, {
         status: 'skipped',
@@ -2008,10 +2007,11 @@ async function probeSingleNavigationTrigger({
       });
     }
 
-    await locator.click({ timeout: Math.min(4_000, timeoutMs) });
+    const beforeState = await captureProbeState(page);
+    await clickProbeLocatorWithBackoff(locator, timeoutMs);
     await Promise.race([
       page.waitForURL((url) => stripUrlHash(url.href) !== stripUrlHash(beforeUrl), { timeout: timeoutMs }).catch(() => null),
-      page.waitForTimeout(1_200),
+      page.waitForTimeout(Math.min(2_500, timeoutMs)),
     ]);
     await waitForPageSettled(page, { networkIdleTimeoutMs: 2_000, stabilityTimeoutMs: 1_000 }).catch(() => {});
 
@@ -2035,7 +2035,39 @@ async function probeSingleNavigationTrigger({
   }
 }
 
-async function resolveProbeLocator(page, candidate) {
+async function clickProbeLocatorWithBackoff(locator, timeoutMs) {
+  const maxAttempts = Math.max(1, parseInt(process.env.NAV_TRIGGER_CLICK_MAX_ATTEMPTS || '4', 10));
+  const baseTimeoutMs = Math.max(500, parseInt(process.env.NAV_TRIGGER_CLICK_BASE_TIMEOUT_MS || '1000', 10));
+  const baseDelayMs = Math.max(100, parseInt(process.env.NAV_TRIGGER_CLICK_BASE_DELAY_MS || '300', 10));
+
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const clickTimeoutMs = Math.min(timeoutMs, baseTimeoutMs * 2 ** (attempt - 1));
+    try {
+      await locator.click({ timeout: clickTimeoutMs });
+      if (attempt > 1) {
+        console.log(`[phase1] navigation probe click succeeded after ${attempt} attempt(s)`);
+      }
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt >= maxAttempts) break;
+
+      const delayMs = baseDelayMs * 2 ** (attempt - 1);
+      const reason = compactErrorMessage(err);
+      console.log(`[phase1] navigation probe click attempt ${attempt}/${maxAttempts} failed (${reason}); retrying in ${delayMs}ms`);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  throw lastError;
+}
+
+function compactErrorMessage(err) {
+  return String(err?.message ?? err ?? 'unknown error').split('\n')[0];
+}
+
+async function resolveProbeLocator(page, candidate, timeoutMs = 3_000) {
   const text = candidate.target?.text;
   if (!text) return null;
 
@@ -2054,6 +2086,13 @@ async function resolveProbeLocator(page, candidate) {
       if ((await locator.count()) > 0 && await locator.isVisible()) return locator;
     } catch (_) {}
   }
+
+  try {
+    return await Promise.any(locators.map(async (locator) => {
+      await locator.waitFor({ state: 'visible', timeout: timeoutMs });
+      return locator;
+    }));
+  } catch (_) {}
 
   return null;
 }

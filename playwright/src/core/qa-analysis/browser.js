@@ -43,40 +43,17 @@ export async function launchBrowser() {
     headless: true,
     executablePath,
     args: [
-      // --- Sandbox (required for containerized/root environments) ---
       '--no-sandbox',
       '--disable-setuid-sandbox',
-
-      // --- GPU: explicitly disable to avoid init overhead/crash loops on CPU-only hosts ---
       '--disable-gpu',
       '--disable-gpu-sandbox',
-
-      // --- Shared memory: Fargate /dev/shm defaults to 64 MB; writing to /tmp instead ---
       '--disable-dev-shm-usage',
-
-      // --- Background work: reduce CPU steal from non-analysis tasks ---
       '--disable-background-networking',
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
-      '--disable-breakpad',            // no crash-dump subprocess
-      '--disable-client-side-phishing-detection',
-
-      // --- Startup: skip one-time wizard overhead ---
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-extensions',
-      '--disable-default-apps',
-      '--disable-component-update',
-      '--disable-sync',
-
-      // --- Rendering: consistent sRGB avoids ICC-profile negotiation cost ---
-      '--force-color-profile=srgb',
       '--mute-audio',
       '--autoplay-policy=no-user-gesture-required',
-
-      // --- Font rendering: no hinting needed in headless screenshots ---
-      '--font-render-hinting=none',
     ],
   });
 }

@@ -3,6 +3,7 @@ package com.autoqa.backend.domain.qa.service;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,12 +47,13 @@ public class QaQueryService {
 
     // ─── Reports ────────────────────────────────────────────
 
-    public List<ReportListResponse> listReports() {
-        return reportRepository.findAllAsListResponse();
+    public List<ReportListResponse> listReports(Long ownerUserId) {
+        return reportRepository.findByUserIdAsListResponse(ownerUserId);
     }
 
-    public ReportDetailResponse getReport(String reportId) {
+    public ReportDetailResponse getReport(String reportId, Long ownerUserId) {
         QaReport report = getReportOrThrow(reportId);
+        assertOwner(report.getUserId(), ownerUserId, "QaReport " + reportId);
         List<QaPage> pages = pageRepository.findByReportId(reportId);
         List<PageItem> pageItems = pages.stream()
                 .map(this::toPageItem)
@@ -85,12 +87,15 @@ public class QaQueryService {
 
     // ─── Pages ──────────────────────────────────────────────
 
-    public PipelineStateResponse getPipelineState(String reportId) {
-        return PipelineStateResponse.from(redisStateService.getOrThrow(reportId), objectMapper);
+    public PipelineStateResponse getPipelineState(String reportId, Long ownerUserId) {
+        var state = redisStateService.getOrThrow(reportId);
+        assertOwner(state.getUserId(), ownerUserId, "QaPipelineState " + reportId);
+        return PipelineStateResponse.from(state, objectMapper);
     }
 
-    public List<PageItem> listPagesByReport(String reportId) {
-        getReportOrThrow(reportId);
+    public List<PageItem> listPagesByReport(String reportId, Long ownerUserId) {
+        QaReport report = getReportOrThrow(reportId);
+        assertOwner(report.getUserId(), ownerUserId, "QaReport " + reportId);
         return pageRepository.findByReportId(reportId).stream()
                 .map(this::toPageItem)
                 .collect(Collectors.toList());
@@ -98,23 +103,27 @@ public class QaQueryService {
 
     // ─── Scenarios ──────────────────────────────────────────
 
-    public List<ScenarioResponse> listScenariosByReport(String reportId) {
-        getReportOrThrow(reportId);
+    public List<ScenarioResponse> listScenariosByReport(String reportId, Long ownerUserId) {
+        QaReport report = getReportOrThrow(reportId);
+        assertOwner(report.getUserId(), ownerUserId, "QaReport " + reportId);
         return scenarioRepository.findByPage_Report_IdOrderByPage_IdAscScenarioIndexAsc(reportId).stream()
                 .map(this::toScenarioResponse)
                 .collect(Collectors.toList());
     }
 
-    public List<ScenarioResponse> listScenariosByPage(Long pageId) {
+    public List<ScenarioResponse> listScenariosByPage(Long pageId, Long ownerUserId) {
         QaPage page = pageRepository.findById(pageId)
                 .orElseThrow(() -> new EntityNotFoundException("QaPage not found: " + pageId));
+        assertOwner(page.getReport().getUserId(), ownerUserId, "QaPage " + pageId);
         return scenarioRepository.findByPageIdOrderByScenarioIndex(page.getId()).stream()
                 .map(this::toScenarioResponse)
                 .collect(Collectors.toList());
     }
 
-    public ScenarioResponse getScenario(Long scenarioId) {
-        return toScenarioResponse(getScenarioOrThrow(scenarioId));
+    public ScenarioResponse getScenario(Long scenarioId, Long ownerUserId) {
+        QaScenario scenario = getScenarioOrThrow(scenarioId);
+        assertOwner(scenario.getPage().getReport().getUserId(), ownerUserId, "QaScenario " + scenarioId);
+        return toScenarioResponse(scenario);
     }
 
     @Transactional
@@ -171,20 +180,35 @@ public class QaQueryService {
 
     // ─── Steps ──────────────────────────────────────────────
 
-    public List<StepResponse> listStepsByScenario(Long scenarioId) {
-        getScenarioOrThrow(scenarioId);
+    public List<StepResponse> listStepsByScenario(Long scenarioId, Long ownerUserId) {
+        QaScenario scenario = getScenarioOrThrow(scenarioId);
+        assertOwner(scenario.getPage().getReport().getUserId(), ownerUserId, "QaScenario " + scenarioId);
         return stepRepository.findByScenarioIdOrderByStepOrder(scenarioId).stream()
                 .map(this::toStepResponse)
                 .collect(Collectors.toList());
     }
 
-    public StepResponse getStep(Long stepId) {
+    public StepResponse getStep(Long stepId, Long ownerUserId) {
         QaStep step = stepRepository.findById(stepId)
                 .orElseThrow(() -> new EntityNotFoundException("QaStep not found: " + stepId));
+        assertOwner(step.getScenario().getPage().getReport().getUserId(), ownerUserId, "QaStep " + stepId);
         return toStepResponse(step);
     }
 
     // ─── Helpers ────────────────────────────────────────────
+
+    /**
+     * 리소스 소유자 검증. owner 가 null 이거나 호출자와 다르면 403.
+     * 인증된 사용자는 본인 리소스만 접근 가능 (QA 보고서/페이지/시나리오/스텝/파이프라인 state).
+     */
+    private void assertOwner(Long resourceUserId, Long callerUserId, String resourceLabel) {
+        if (callerUserId == null) {
+            throw new AccessDeniedException("authenticated user required: " + resourceLabel);
+        }
+        if (resourceUserId == null || !resourceUserId.equals(callerUserId)) {
+            throw new AccessDeniedException("not the owner of " + resourceLabel);
+        }
+    }
 
     private QaReport getReportOrThrow(String reportId) {
         return reportRepository.findById(reportId)

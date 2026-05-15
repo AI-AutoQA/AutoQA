@@ -571,9 +571,13 @@ export default function AnalysisPage() {
   // SCENARIO_GENERATE_FAILED WS 가 둘 다 와도 중복 오픈 안 되게.
   const failureNotifiedRef = useRef(false)
 
-  // Restore prior progress state from sessionStorage on mount / reportId change
+  // Restore prior progress state from sessionStorage on mount / reportId change.
+  // 새로고침 시 백엔드 Redis 스냅샷이 일시적으로 옛 detail_stage 를 돌려줘서
+  // UI 가 단계 역행하는 문제를 막기 위해, 도달한 최고 단계 인덱스도 함께 복원한다.
   useEffect(() => {
     if (!reportId || typeof window === 'undefined') return
+    // 새 reportId 진입 시 ratchet 을 일단 초기화 — 캐시가 있으면 아래에서 즉시 시드.
+    maxStageIdxRef.current = 0
     try {
       const raw = sessionStorage.getItem(`autoqa.analysis.${reportId}`)
       if (!raw) return
@@ -583,10 +587,24 @@ export default function AnalysisPage() {
         eta?: string
         detailStartMs?: number | null
         scenarioReady?: boolean
+        maxStageIdx?: number
       }
       if (Array.isArray(data.steps) && data.steps.length === INITIAL_STEPS.length) {
         setSteps(data.steps)
         progressRestoredRef.current = true
+        // Seed the ratchet from restored steps (max index that's done or active).
+        const derived = data.steps.reduce(
+          (m, s, i) =>
+            s.status === 'done' || s.status === 'active' ? Math.max(m, i) : m,
+          -1,
+        )
+        if (derived >= 0) {
+          maxStageIdxRef.current = Math.max(maxStageIdxRef.current, derived)
+        }
+      }
+      // 명시적으로 캐시된 maxStageIdx 가 있으면 그것도 함께 반영.
+      if (typeof data.maxStageIdx === 'number' && data.maxStageIdx >= 0) {
+        maxStageIdxRef.current = Math.max(maxStageIdxRef.current, data.maxStageIdx)
       }
       if (typeof data.percent === 'number') setPercent(data.percent)
       if (typeof data.eta === 'string' && data.eta) setEta(data.eta)
@@ -602,19 +620,28 @@ export default function AnalysisPage() {
         setPercent(100)
         setEta('완료')
         progressRestoredRef.current = true
+        maxStageIdxRef.current = INITIAL_STEPS.length - 1
       }
     } catch {
       // ignore corrupt cache
     }
   }, [reportId])
 
-  // Persist progress state to sessionStorage so refresh / re-entry keeps it
+  // Persist progress state to sessionStorage so refresh / re-entry keeps it.
+  // maxStageIdx 도 같이 저장해서 ratchet 이 새로고침을 가로질러 유지되게 한다.
   useEffect(() => {
     if (!reportId || typeof window === 'undefined') return
     try {
       sessionStorage.setItem(
         `autoqa.analysis.${reportId}`,
-        JSON.stringify({ steps, percent, eta, detailStartMs, scenarioReady }),
+        JSON.stringify({
+          steps,
+          percent,
+          eta,
+          detailStartMs,
+          scenarioReady,
+          maxStageIdx: maxStageIdxRef.current,
+        }),
       )
     } catch {
       // ignore quota
@@ -790,7 +817,9 @@ export default function AnalysisPage() {
     readyNotifiedRef.current = false
     incrementalActiveRef.current = false
     lastDetailStageRef.current = null
-    maxStageIdxRef.current = 0
+    // 새로고침 시 restore 이펙트가 sessionStorage 에서 ratchet 을 시드해 둔다.
+    // 여기서 무조건 0 으로 되돌리면 그 시드가 깨지면서 단계가 역행하므로,
+    // restore 가 시드한 값(=>0) 은 그대로 둔다. 시드가 없으면 자동으로 0.
     failureNotifiedRef.current = false
 
     // Restore the previously rendered graph from session cache.

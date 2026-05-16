@@ -72,13 +72,6 @@ function stepStatusLabel(kind: 'pass' | 'fail' | 'skipped'): string {
   return '스킵'
 }
 
-function qualityGrade(score: number): { label: string; tone: 'ok' | 'warn' | 'err' } {
-  if (score >= 90) return { label: '안정', tone: 'ok' }
-  if (score >= 70) return { label: '양호', tone: 'ok' }
-  if (score >= 50) return { label: '주의', tone: 'warn' }
-  return { label: '위험', tone: 'err' }
-}
-
 // ============ Component ============
 type RepView = 'dashboard' | 'scenarios'
 type ActiveScenario = { pageId: number; scenario: QaScenario }
@@ -250,9 +243,23 @@ export default function QAResultPage() {
       ).length,
     [allScenarios],
   )
-  const coveragePct =
-    scenarioCount > 0 ? Math.round((successCount / scenarioCount) * 100) : 0
   const totalDurationSec = (detail?.totalDuration ?? 0) / 1000
+
+  const featureFailures = useMemo(() => {
+    return pages
+      .map((page) => {
+        const count = allScenarios.filter(
+          ({ pageId, scenario }) =>
+            pageId === page.pageId && scenario.scenarioStatus === 'FAILED',
+        ).length
+        return {
+          pageId: page.pageId,
+          name: urlPath(page.pageUrl) || page.pageUrl,
+          count,
+        }
+      })
+      .sort((a, b) => b.count - a.count)
+  }, [pages, allScenarios])
 
   const isFailedReport =
     failedCount > 0 || detail?.resultJson?.overallStatus === 'FAILED'
@@ -287,8 +294,8 @@ export default function QAResultPage() {
               successCount={successCount}
               failedCount={failedCount}
               warnCount={warnCount}
-              coveragePct={coveragePct}
               totalDurationSec={totalDurationSec}
+              featureFailures={featureFailures}
             />
           </div>
 
@@ -436,13 +443,19 @@ function PdfMenu() {
 */
 
 // ============ Dashboard view ============
+interface FeatureFailure {
+  pageId: number
+  name: string
+  count: number
+}
+
 interface DashboardViewProps {
   scenarioCount: number
   successCount: number
   failedCount: number
   warnCount: number
-  coveragePct: number
   totalDurationSec: number
+  featureFailures: FeatureFailure[]
 }
 
 function DashboardView({
@@ -450,31 +463,18 @@ function DashboardView({
   successCount,
   failedCount,
   warnCount,
-  coveragePct,
   totalDurationSec,
+  featureFailures,
 }: DashboardViewProps) {
-  const grade = qualityGrade(coveragePct)
-  // Orbit ring math: r=100, circumference ≈ 628.3
-  const circ = 628.3
-  const fillLen = (coveragePct / 100) * circ
-
   const passRate =
     scenarioCount > 0
       ? Math.round(((successCount + warnCount) / scenarioCount) * 100)
       : 0
 
-  // 기능별 통과율 — 백엔드에 기능 그룹 데이터가 없어 우선 mock으로 채운다.
-  // 실제 데이터가 붙으면 시나리오/스텝의 기능 태그 집계로 교체.
-  const featurePassRates: { pageId: string; name: string; rate: number }[] = [
-    { pageId: 'auth', name: '로그인 / 인증', rate: 95 },
-    { pageId: 'profile', name: '프로필', rate: 88 },
-    { pageId: 'search', name: '검색', rate: 72 },
-    { pageId: 'cart', name: '장바구니', rate: 58 },
-    { pageId: 'checkout', name: '체크아웃', rate: 50 },
-    { pageId: 'payment', name: '결제', rate: 33 },
-    { pageId: 'notification', name: '알림', rate: 25 },
-    { pageId: 'settings', name: '설정', rate: 80 },
-  ]
+  const maxFailureCount = featureFailures.reduce(
+    (m, f) => Math.max(m, f.count),
+    0,
+  )
 
   // 에러 유형 분포 — 백엔드에 카테고리 데이터가 없어 우선 mock으로 채운다.
   // 실제 데이터가 붙으면 이 배열을 step.log/stepType 기반 집계 결과로 교체.
@@ -500,39 +500,6 @@ function DashboardView({
     <div className="rep-dashboard">
       {/* Hero row */}
       <div className="rep-hero">
-        <div className="glass rep-quality-card">
-          <div className="rep-quality-orbit">
-            <svg viewBox="0 0 240 240">
-              <defs>
-                <linearGradient id="repQualityGrad" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stopColor="#4ade80" />
-                  <stop offset="60%" stopColor="#86efac" />
-                  <stop offset="100%" stopColor="#fbbf24" />
-                </linearGradient>
-              </defs>
-              <circle className="rep-quality-track" cx="120" cy="120" r="100" />
-              <circle
-                className="rep-quality-fill"
-                cx="120"
-                cy="120"
-                r="100"
-                strokeDasharray={`${fillLen} ${circ}`}
-              />
-            </svg>
-            <div className="rep-quality-center">
-              <div className="rep-quality-value">{coveragePct}</div>
-              <div className="rep-quality-unit">/ 100</div>
-            </div>
-          </div>
-          <div className="rep-quality-card-info">
-            <div className="rep-quality-label">품질 점수</div>
-            <div className={`rep-quality-grade ${grade.tone === 'ok' ? '' : grade.tone}`}>
-              등급
-              <strong>{grade.label}</strong>
-            </div>
-          </div>
-        </div>
-
         <div className="rep-metric-cards">
           {/* Row 1: 전체 시나리오 / 통과율 / 총 소요 시간 */}
           <div className="glass rep-mc">
@@ -584,20 +551,20 @@ function DashboardView({
         </div>
       </div>
 
-      {/* Right column: feature pass rates (spans both rows) */}
+      {/* Right column: failures per feature (spans both rows) */}
       <div className="glass rep-chart-card rep-feature-chart">
           <div className="rep-chart-header">
             <div className="rep-chart-title">
-              기능별 <em>통과율</em>
+              기능별 <em>실패 개수</em>
             </div>
-            <div className="rep-chart-meta">{featurePassRates.length}개 기능</div>
+            <div className="rep-chart-meta">{featureFailures.length}개 기능</div>
           </div>
           <div className="rep-feature-list">
-            {featurePassRates.length === 0 ? (
+            {featureFailures.length === 0 ? (
               <div
                 style={{
                   fontFamily: 'var(--font-mono)',
-                  fontSize: 12,
+                  fontSize: 13,
                   color: 'rgba(200, 220, 245, 0.55)',
                   padding: '20px 0',
                   textAlign: 'center',
@@ -606,8 +573,10 @@ function DashboardView({
                 페이지 데이터가 없습니다.
               </div>
             ) : (
-              featurePassRates.map((f) => {
-                const cls = f.rate >= 70 ? '' : f.rate >= 50 ? 'warn' : 'danger'
+              featureFailures.map((f) => {
+                const cls = f.count === 0 ? '' : 'danger'
+                const widthPct =
+                  maxFailureCount > 0 ? (f.count / maxFailureCount) * 100 : 0
                 return (
                   <div key={f.pageId} className="rep-feature-row">
                     <div className="rep-feature-name" title={f.name}>
@@ -616,10 +585,10 @@ function DashboardView({
                     <div className="rep-feature-bar">
                       <div
                         className={`rep-feature-fill ${cls}`}
-                        style={{ width: `${f.rate}%` }}
+                        style={{ width: `${widthPct}%` }}
                       />
                     </div>
-                    <div className="rep-feature-value">{f.rate}%</div>
+                    <div className="rep-feature-value">{f.count}건</div>
                   </div>
                 )
               })

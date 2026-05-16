@@ -41,7 +41,7 @@ const DEPTH_COLORS = [
 
 const STATUS_COLORS = {
   ok: { hex: 0x4ade80, css: '#4ade80' },
-  err: { hex: 0xff4d6d, css: '#ff4d6d' },
+  err: { hex: 0x9ca3af, css: '#9ca3af' },
 }
 
 interface NodeRec {
@@ -998,6 +998,10 @@ export default function AnalysisPage() {
           break
         case 'PAGE_ANALYSIS_DONE':
           syncFromRedis()
+          // AI 모델 로드 단계로 명시적 전이 — Qwen3 콜드스타트가 충분히 빠를 때
+          // AI_SERVER_* detail_stage 이벤트가 syncFromRedis 디바운스 사이에 사라져
+          // step 3("AI 모델 로드 중")이 active 로 한 번도 안 들어가는 문제 회피.
+          setStage(3)
           setPercent(50)
           pageAnalysisDoneRef.current = true
           // If realtime ANALYSIS_PAGE_COMPLETED events have been driving the
@@ -1418,7 +1422,7 @@ export default function AnalysisPage() {
 
       if (parent) {
         const lineMat = new THREE.LineBasicMaterial({
-          color: isErr ? 0xff5577 : 0xa8d8ff,
+          color: isErr ? 0x9ca3af : 0x4ade80,
           transparent: true,
           opacity: 1,
         })
@@ -1554,7 +1558,7 @@ export default function AnalysisPage() {
           const parentRec = recById.get(extraParentId)
           if (!parentRec || parentRec === childRec) return
           const lineMat = new THREE.LineBasicMaterial({
-            color: node.isError ? 0xff5577 : 0xa8d8ff,
+            color: node.isError ? 0x9ca3af : 0x4ade80,
             transparent: true,
             // 보조 엣지는 1차 엣지보다 살짝 흐리게 — 시각적 우선순위 구분.
             opacity: 0.55,
@@ -1751,14 +1755,6 @@ export default function AnalysisPage() {
     }
   }, [graphNodes, state.url])
 
-  const okCount = useMemo(
-    () => graphNodes.filter((n) => n.parent && !n.isError).length,
-    [graphNodes],
-  )
-  const errCount = useMemo(
-    () => graphNodes.filter((n) => n.parent && n.isError).length,
-    [graphNodes],
-  )
   const totalElapsedText = useMemo(() => {
     const start = steps[0]?.startedAtMs
     if (start == null) return '—'
@@ -1778,17 +1774,6 @@ export default function AnalysisPage() {
 
           <div className="stage-overlay">
             <div className="stage-title">시나리오 합성 · 페이지 매핑 중</div>
-
-            <div className="rep-graph-legend">
-              <div className="lg ok">
-                <span className="lg-dot" />
-                성공 <b>{okCount}</b>
-              </div>
-              <div className="lg err">
-                <span className="lg-dot" />
-                실패 <b>{errCount}</b>
-              </div>
-            </div>
 
             <div className="stage-hud-tr">
               <div className="big">{percent}%</div>

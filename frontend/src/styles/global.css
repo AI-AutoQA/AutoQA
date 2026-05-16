@@ -5125,7 +5125,7 @@
   }
   .rep-top-meta {
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 14px;
     letter-spacing: 0.04em;
     color: rgba(200, 220, 245, 0.6);
     font-weight: 500;
@@ -5325,7 +5325,7 @@
     grid-template-areas:
       'hero    feature'
       'errors  feature';
-    gap: 18px;
+    gap: 20px;
     flex: 1;
     min-height: 0;
   }
@@ -5343,12 +5343,9 @@
   .rep-hero {
     grid-area: hero;
     display: grid;
-    grid-template-columns: minmax(180px, 1fr) minmax(0, 2.4fr);
+    grid-template-columns: 1fr;
     gap: 12px;
     min-height: 0;
-  }
-  @media (max-width: 1100px) {
-    .rep-hero { grid-template-columns: 1fr; }
   }
   .rep-error-chart { grid-area: errors; min-height: 0; }
   .rep-feature-chart { grid-area: feature; min-height: 0; }
@@ -5457,11 +5454,11 @@
   .rep-mc-label {
     display: flex;
     align-items: center;
-    gap: clamp(5px, 3cqi, 8px);
+    gap: clamp(5px, 2.5cqi, 8px);
     font-family: var(--font-mono);
-    font-size: clamp(9px, 6.5cqi, 13px);
+    font-size: clamp(10px, 5cqi, 14px);
     letter-spacing: 0.02em;
-    color: rgba(200, 220, 245, 0.65);
+    color: rgba(200, 220, 245, 0.7);
     font-weight: 700;
     text-transform: uppercase;
     white-space: nowrap;
@@ -5470,8 +5467,8 @@
     min-width: 0;
   }
   .rep-mc-dot {
-    width: clamp(5px, 3.5cqi, 10px);
-    height: clamp(5px, 3.5cqi, 10px);
+    width: clamp(6px, 3cqi, 10px);
+    height: clamp(6px, 3cqi, 10px);
     border-radius: 50%;
     flex-shrink: 0;
     background: rgba(180, 195, 255, 0.4);
@@ -5485,7 +5482,7 @@
   .rep-mc-value {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: clamp(22px, 22cqi, 40px);
+    font-size: clamp(20px, 14cqi, 44px);
     color: #fff;
     letter-spacing: -0.02em;
     line-height: 1;
@@ -5494,20 +5491,20 @@
   .rep-mc-unit {
     font-family: var(--font-display);
     font-weight: 700;
-    font-size: clamp(12px, 12cqi, 20px);
+    font-size: clamp(11px, 7cqi, 22px);
     color: rgba(200, 220, 245, 0.6);
     margin-left: 2px;
   }
   .rep-mc-sub {
     font-family: var(--font-body);
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 500;
     color: rgba(200, 220, 245, 0.55);
   }
 
   /* --- Chart cards (feature pass rates / error donut) --- */
   .rep-chart-card {
-    padding: 24px 28px;
+    padding: clamp(14px, 4cqi, 24px) clamp(16px, 4.5cqi, 28px);
     border-radius: 22px;
     display: flex;
     flex-direction: column;
@@ -5520,25 +5517,27 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    padding-bottom: 14px;
-    margin-bottom: 14px;
+    padding-bottom: clamp(8px, 2.5cqi, 14px);
+    margin-bottom: clamp(8px, 2.5cqi, 14px);
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     flex-shrink: 0;
   }
   .rep-chart-title {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: 18px;
+    font-size: clamp(14px, 3.4cqi, 20px);
     color: #fff;
     letter-spacing: -0.01em;
   }
   .rep-chart-title em { font-style: normal; color: #86efac; }
   .rep-chart-title.violet em { color: #c4a8ff; }
+  /* feature 차트 제목 — '실패 개수' 강조는 통과(초록)가 아니므로 톤 다운 */
+  .rep-feature-chart .rep-chart-title em { color: #fda4af; }
   .rep-chart-meta {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: clamp(10px, 2.2cqi, 13px);
     letter-spacing: 0.08em;
-    color: rgba(200, 220, 245, 0.5);
+    color: rgba(200, 220, 245, 0.55);
     font-weight: 600;
     text-transform: uppercase;
   }
@@ -5546,7 +5545,7 @@
   .rep-feature-list {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: clamp(8px, 2.2cqi, 14px);
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -5554,13 +5553,13 @@
   }
   .rep-feature-row {
     display: grid;
-    grid-template-columns: minmax(80px, 1fr) minmax(0, 1.4fr) 44px;
+    grid-template-columns: minmax(80px, 1fr) minmax(0, 1.4fr) 60px;
     align-items: center;
     gap: 12px;
   }
   .rep-feature-name {
     font-family: var(--font-body);
-    font-size: 13px;
+    font-size: clamp(12px, 2.6cqi, 15px);
     font-weight: 600;
     color: rgba(220, 235, 255, 0.85);
     overflow: hidden;
@@ -5591,17 +5590,18 @@
   }
   .rep-feature-value {
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: clamp(12px, 2.6cqi, 15px);
     font-weight: 700;
     color: #fff;
     text-align: right;
+    white-space: nowrap;
   }
 
   .rep-error-donut-wrap {
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 28px;
+    gap: clamp(12px, 4cqi, 28px);
     flex: 1;
     justify-content: center;
   }
@@ -5613,8 +5613,8 @@
   }
   .rep-error-donut {
     position: relative;
-    width: clamp(120px, 32cqi, 200px);
-    height: clamp(120px, 32cqi, 200px);
+    width: clamp(80px, 28cqi, 200px);
+    height: clamp(80px, 28cqi, 200px);
     flex-shrink: 0;
   }
   .rep-error-donut svg { width: 100%; height: 100%; }
@@ -5628,7 +5628,7 @@
   }
   .rep-donut-sub {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: clamp(9px, 2.2cqi, 12px);
     letter-spacing: 0.12em;
     color: rgba(200, 220, 245, 0.55);
     text-transform: uppercase;
@@ -5640,13 +5640,13 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: clamp(5px, 1.6cqi, 8px);
   }
   .rep-legend-item {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 8px 12px;
+    gap: clamp(6px, 2cqi, 10px);
+    padding: clamp(5px, 1.6cqi, 8px) clamp(8px, 2.4cqi, 12px);
     border-radius: 8px;
     background: rgba(255, 255, 255, 0.025);
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
@@ -5659,13 +5659,13 @@
   }
   .rep-legend-name {
     font-family: var(--font-body);
-    font-size: 13px;
+    font-size: clamp(12px, 2.6cqi, 15px);
     font-weight: 600;
     color: rgba(220, 235, 255, 0.85);
   }
   .rep-legend-count {
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: clamp(11px, 2.4cqi, 14px);
     font-weight: 700;
     color: rgba(220, 235, 255, 0.85);
     letter-spacing: 0.02em;
@@ -5673,7 +5673,7 @@
   .rep-legend-value {
     margin-left: auto;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: clamp(11px, 2.4cqi, 14px);
     font-weight: 600;
     color: rgba(200, 220, 245, 0.55);
   }

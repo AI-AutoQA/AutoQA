@@ -152,7 +152,7 @@ export async function runAnalysis({
 
   // Scope guard — requestHost must match rootHost exactly (no subdomain expansion)
   if (requestHost !== rootHost) {
-    const stopReason = `request host ${requestHost} does not match root host ${rootHost}`;
+    const stopReason = `요청 호스트 ${requestHost}가 루트 호스트 ${rootHost}와 일치하지 않습니다`;
     console.log(`[scope] STOP — ${stopReason}`);
 
     const stoppedReport = {
@@ -186,6 +186,7 @@ export async function runAnalysis({
       rootHost,
       requestHost,
       reason:            stopReason,
+      offendingUrl:      requestUrl,
       summary:           { phase1: null, phase3: null, graphUpdate: null },
     };
   }
@@ -402,17 +403,18 @@ export async function runAnalysis({
           console.log(`[challenge] stopped → ${outDir}`);
 
           return {
-            outputPath:        outDir,
-            finalReport:       challengeReport,
-            currentPageStatus: 'manual_verification_required',
+            outputPath:              outDir,
+            finalReport:             challengeReport,
+            currentPageStatus:       'manual_verification_required',
             originalUrl,
             requestUrl,
             rootHost,
             requestHost,
-            reason:            'automation challenge detected; manual verification required',
-            nextQueueUrls:     [],
-            authGatedUrls:     [],
-            inputPage:         null,
+            reason:                  `자동화 차단 감지: ${automationChallenge.challengeTypes.join(', ') || '알 수 없는 유형'}`,
+            challengeScreenshotPath: challengeScreenshot,
+            nextQueueUrls:           [],
+            authGatedUrls:           [],
+            inputPage:               null,
             summary: {
               phase1: { automationChallenge, rawNodeCount: 0, finalLabeledNodeCount: 0 },
               phase3: { discoveredUrlCount: 0, filteredUrlCount: 0, queueReadyCount: 0, holdCount: 0 },
@@ -893,8 +895,10 @@ export async function runAnalysis({
     const finalUrl          = pageMeta.finalUrl || requestUrl;
     const finalRenderedHost = new URL(finalUrl).hostname;
     if (finalRenderedHost !== rootHost) {
-      const stopReason = `final rendered URL moved to ${finalRenderedHost}, outside root host ${rootHost}`;
+      const stopReason = `최종 렌더링된 URL이 ${finalRenderedHost}로 이동하여 루트 호스트 ${rootHost}를 벗어났습니다`;
       console.log(`[scope] STOP (redirect) — ${stopReason}`);
+      const domainBoundaryPng = path.join(outDir, 'baseline-annotated.png');
+      await basePage.screenshot({ path: domainBoundaryPng, fullPage: false }).catch(() => {});
       await baseCtx.close();
       baseCtxClosed = true;
 
@@ -922,14 +926,16 @@ export async function runAnalysis({
       await writeJson(path.join(outDir, 'final-report.json'), stoppedReport);
 
       return {
-        outputPath:        outDir,
-        currentPageStatus: 'stopped_redirect_out_of_scope',
+        outputPath:                   outDir,
+        currentPageStatus:            'stopped_redirect_out_of_scope',
         originalUrl,
         requestUrl,
         rootHost,
         requestHost,
-        reason:            stopReason,
-        summary:           { phase1: null, phase3: null, graphUpdate: null },
+        reason:                       stopReason,
+        offendingUrl:                 finalUrl,
+        domainBoundaryScreenshotPath: domainBoundaryPng,
+        summary:                      { phase1: null, phase3: null, graphUpdate: null },
       };
     }
 

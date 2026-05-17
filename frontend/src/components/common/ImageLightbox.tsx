@@ -5,6 +5,13 @@ interface ImageLightboxProps {
   src: string
   alt?: string
   onClose: () => void
+  // 좌/우 네비게이션 — 시나리오 스텝 같은 이미지 시퀀스에서 라이트박스를
+  // 닫지 않고 이전/다음 스크린샷으로 넘어갈 수 있게 한다. 콜백을 넘기는 쪽이
+  // 양 끝(prev/next 없음)을 hasPrev/hasNext 로 알린다.
+  onPrev?: () => void
+  onNext?: () => void
+  hasPrev?: boolean
+  hasNext?: boolean
 }
 
 const MIN_SCALE = 1
@@ -15,7 +22,15 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v))
 }
 
-export default function ImageLightbox({ src, alt, onClose }: ImageLightboxProps) {
+export default function ImageLightbox({
+  src,
+  alt,
+  onClose,
+  onPrev,
+  onNext,
+  hasPrev,
+  hasNext,
+}: ImageLightboxProps) {
   const [scale, setScale] = useState(1)
   const [tx, setTx] = useState(0)
   const [ty, setTy] = useState(0)
@@ -33,13 +48,15 @@ export default function ImageLightbox({ src, alt, onClose }: ImageLightboxProps)
     tyRef.current = ty
   }, [scale, tx, ty])
 
-  // Body scroll lock + Escape key
+  // Body scroll lock + Escape / 좌우 화살표 / 줌 단축키
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
       else if (e.key === '+' || e.key === '=') zoomAtCenter(WHEEL_FACTOR)
       else if (e.key === '-' || e.key === '_') zoomAtCenter(1 / WHEEL_FACTOR)
       else if (e.key === '0') reset()
+      else if (e.key === 'ArrowLeft' && onPrev && (hasPrev ?? true)) onPrev()
+      else if (e.key === 'ArrowRight' && onNext && (hasNext ?? true)) onNext()
     }
     window.addEventListener('keydown', onKey)
     const prevOverflow = document.body.style.overflow
@@ -49,7 +66,15 @@ export default function ImageLightbox({ src, alt, onClose }: ImageLightboxProps)
       document.body.style.overflow = prevOverflow
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onClose])
+  }, [onClose, onPrev, onNext, hasPrev, hasNext])
+
+  // src 가 바뀌면 (좌/우 이동) zoom/pan 을 초기화 — 이전 이미지의 확대 상태가
+  // 다음 이미지에 잘못 적용되는 걸 막는다.
+  useEffect(() => {
+    setScale(1)
+    setTx(0)
+    setTy(0)
+  }, [src])
 
   // Drag-to-pan — global mousemove/up so user can pan while leaving the image.
   useEffect(() => {
@@ -153,6 +178,36 @@ export default function ImageLightbox({ src, alt, onClose }: ImageLightboxProps)
       >
         ×
       </button>
+      {onPrev && (
+        <button
+          type="button"
+          className="image-lightbox-nav prev"
+          onClick={(e) => {
+            e.stopPropagation()
+            if (hasPrev ?? true) onPrev()
+          }}
+          disabled={hasPrev === false}
+          aria-label="이전 스크린샷 (←)"
+          title="이전 스크린샷 (←)"
+        >
+          ‹
+        </button>
+      )}
+      {onNext && (
+        <button
+          type="button"
+          className="image-lightbox-nav next"
+          onClick={(e) => {
+            e.stopPropagation()
+            if (hasNext ?? true) onNext()
+          }}
+          disabled={hasNext === false}
+          aria-label="다음 스크린샷 (→)"
+          title="다음 스크린샷 (→)"
+        >
+          ›
+        </button>
+      )}
       <img
         ref={imgRef}
         className="image-lightbox-img"

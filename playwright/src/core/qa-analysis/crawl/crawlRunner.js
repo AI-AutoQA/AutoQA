@@ -618,10 +618,19 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               parentUrl,
               internalPageId:  pageSlug,
               artifactSafeName: pageSlug,
-              reason:     result.reason ?? null,
+              reason:      result.reason ?? null,
+              offendingUrl: result.offendingUrl ?? null,
               artifactDir: toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
               startedAt, finishedAt, durationMs, workerSlot,
             };
+            if (isS3Configured() && result.domainBoundaryScreenshotPath) {
+              const s3Result = await uploadPageScreenshotImmediate({
+                jobId,
+                artifactSafeName: pageSlug,
+                localImagePath:   result.domainBoundaryScreenshotPath,
+              }).catch(() => null);
+              if (s3Result) outOfScopeUpdate.screenshotPresignedUrl = s3Result.presignedUrl;
+            }
             pageResults.push(outOfScopeUpdate);
             await emitAnalysisPageUpdated(emit, {
               page: outOfScopeUpdate,
@@ -642,10 +651,18 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               parentUrl,
               internalPageId:  pageSlug,
               artifactSafeName: pageSlug,
-              reason:     result.reason ?? 'automation challenge detected; manual verification required',
+              reason:     result.reason ?? '자동화 차단 감지; 수동 검증 필요',
               artifactDir: toRelPath('outputs', 'web', jobId, 'pages', pageSlug),
               startedAt, finishedAt, durationMs, workerSlot,
             };
+            if (isS3Configured() && result.challengeScreenshotPath) {
+              const s3Result = await uploadPageScreenshotImmediate({
+                jobId,
+                artifactSafeName: pageSlug,
+                localImagePath:   result.challengeScreenshotPath,
+              }).catch(() => null);
+              if (s3Result) manualUpdate.screenshotPresignedUrl = s3Result.presignedUrl;
+            }
             pageResults.push(manualUpdate);
             await emitAnalysisPageUpdated(emit, {
               page: manualUpdate,
@@ -1110,6 +1127,7 @@ function buildRealtimePageSummary({ page, pageReport }) {
     failureReason: page?.error ?? page?.reason ?? null,
     discoveredFrom: buildRealtimeDiscoveredFrom(page),
     screenshotPresignedUrl: page?.screenshotPresignedUrl ?? null,
+    offendingUrl: page?.offendingUrl ?? null,
   });
 }
 

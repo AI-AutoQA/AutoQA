@@ -894,6 +894,8 @@ function ScenarioView({
             scenarioId={activeSc.scenarioId}
             step={activeSt}
             stepIndex={selectedStepIdx}
+            steps={activeSteps ?? []}
+            onSelectStep={onSelectStep}
             detail={stepDetail}
             loading={stepDetailLoading}
             error={stepDetailError}
@@ -1037,6 +1039,11 @@ interface StepDetailPanelProps {
   scenarioId: number
   step: QaStep
   stepIndex: number
+  // 라이트박스에서 좌/우로 다른 스텝 스크린샷으로 넘어가기 위해 전체 step 배열과
+  // 선택 콜백을 같이 받는다. 라이트박스를 닫으면 마지막으로 이동한 스텝이
+  // 선택 상태로 남아있어야 하므로, 이동 시 부모 selectedStepIdx 를 갱신한다.
+  steps: QaStep[]
+  onSelectStep: (idx: number) => void
   detail: QaStepDetail | null
   loading: boolean
   error: string | null
@@ -1047,6 +1054,8 @@ function StepDetailPanel({
   scenarioId,
   step,
   stepIndex,
+  steps,
+  onSelectStep,
   detail,
   loading,
   error,
@@ -1057,6 +1066,23 @@ function StepDetailPanel({
   const source: QaStep | QaStepDetail = detail ?? step
   const image = source.imageUrl
   const log = source.log
+
+  // 스크린샷이 있는 스텝들의 원본 인덱스 목록. 라이트박스 좌/우 이동은
+  // 이미지가 있는 스텝 사이에서만 일어난다 (없는 스텝은 보여줄 게 없음).
+  const imageStepIndices = useMemo(
+    () =>
+      steps
+        .map((s, i) => (s.imageUrl ? i : -1))
+        .filter((i): i is number => i >= 0),
+    [steps],
+  )
+  const posInImage = imageStepIndices.indexOf(stepIndex)
+  const prevImageIdx =
+    posInImage > 0 ? imageStepIndices[posInImage - 1] : -1
+  const nextImageIdx =
+    posInImage >= 0 && posInImage < imageStepIndices.length - 1
+      ? imageStepIndices[posInImage + 1]
+      : -1
 
   return (
     <>
@@ -1162,6 +1188,18 @@ function StepDetailPanel({
           src={image}
           alt={step.stepName}
           onClose={() => setZoomed(false)}
+          onPrev={
+            prevImageIdx >= 0
+              ? () => onSelectStep(prevImageIdx)
+              : undefined
+          }
+          onNext={
+            nextImageIdx >= 0
+              ? () => onSelectStep(nextImageIdx)
+              : undefined
+          }
+          hasPrev={prevImageIdx >= 0}
+          hasNext={nextImageIdx >= 0}
         />
       )}
     </>

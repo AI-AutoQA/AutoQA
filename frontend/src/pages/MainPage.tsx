@@ -8,6 +8,7 @@ import {
   connectQaSocket,
   type QaWsEvent,
   type PipelineDetailStageData,
+  type PlaywrightRealtimeEvent,
   type QaExecuteDoneData,
   type QaExecuteFailedData,
 } from '@/api/qaWs'
@@ -74,6 +75,69 @@ function formatElapsed(ms: number): string {
 const URL_PATTERN = /^https?:\/\/.+/i
 const MONTH_NAMES = ['1월', '2월', '3월', '4월', '5월', '6월', '7월', '8월', '9월', '10월', '11월', '12월']
 
+// ============ 전체 QA 파이프라인 진행률 매핑 ============
+// 백엔드 detail_order 는 분석/AI 단계에만 갱신되고 READY_TO_EXECUTE 이후로는
+// 신호가 없다. 메인 페이지 진행 카드는 분석 → 시나리오 생성 → 검토 대기 →
+// 실행 → 완료 까지 전 과정을 보여줘야 하므로, 프론트에서 status + detail_stage
+// 를 percent + message 로 매핑해 단계 사이의 공백을 채운다.
+//
+// 구간:
+//   0..30   분석 (PAGE_ANALYZING)
+//   30..55  AI 시나리오 생성 (SCENARIO_GENERATING)
+//   60      시나리오 검토 대기 (READY_TO_EXECUTE)
+//   65..95  QA 실행 (EXECUTING) — playwright progress.percent 로 세분화
+//   100     완료 / 실패 / 취소
+interface PhaseSpec {
+  percent: number
+  message: string
+}
+
+const DETAIL_STAGE_PHASE: Record<string, PhaseSpec> = {
+  PAGE_ANALYSIS_REQUESTED: { percent: 3, message: '페이지 분석 요청됨' },
+  ANALYSIS_SERVER_STARTING: { percent: 8, message: '분석 서버 준비 중' },
+  SITE_ANALYZING: { percent: 18, message: '사이트 분석 중' },
+  ANALYSIS_RESULT_CHECKING: { percent: 28, message: '분석 결과 점검 중' },
+  AI_SERVER_REQUESTED: { percent: 32, message: 'AI 서버 요청됨' },
+  AI_SERVER_STARTING: { percent: 38, message: 'AI 서버 시작 중' },
+  AI_SERVER_LOADING: { percent: 44, message: 'AI 모델 로드 중' },
+  SCENARIO_GENERATING: { percent: 50, message: '시나리오 생성 중' },
+  VALIDATING_AND_PREPARING: { percent: 55, message: '검증 및 준비 중' },
+  EXECUTE_REQUESTED: { percent: 62, message: 'QA 실행 요청됨' },
+  EXECUTE_SERVER_STARTING: { percent: 65, message: '실행 서버 시작 중' },
+  EXECUTING: { percent: 70, message: 'QA 실행 중' },
+}
+
+const STATUS_PHASE: Record<string, PhaseSpec> = {
+  PAGE_ANALYZING: { percent: 5, message: '페이지 분석 중' },
+  SCENARIO_GENERATING: { percent: 45, message: '시나리오 생성 중' },
+  READY_TO_EXECUTE: { percent: 60, message: '시나리오 검토 대기 중' },
+  EXECUTING: { percent: 70, message: 'QA 실행 중' },
+  COMPLETED: { percent: 100, message: '실행 완료' },
+  FAILED: { percent: 100, message: '실패' },
+  CANCELLED: { percent: 100, message: '취소됨' },
+}
+
+function resolvePhase(
+  status: string | null | undefined,
+  detailStage: string | null | undefined,
+): PhaseSpec | null {
+  // 같은 reportId 안에서 detail_stage 가 status 보다 세분화돼 있으므로 우선 채택.
+  // detail_stage 가 모르는 키면 status 로 폴백.
+  if (detailStage && DETAIL_STAGE_PHASE[detailStage]) {
+    return DETAIL_STAGE_PHASE[detailStage]
+  }
+  if (status && STATUS_PHASE[status]) {
+    return STATUS_PHASE[status]
+  }
+  return null
+}
+
+// 실행 중 playwright 의 진행률(0..100)을 전체 진행률 70..95 구간으로 매핑.
+function executeProgressToOverall(pwPercent: number): number {
+  const clamped = Math.max(0, Math.min(100, pwPercent))
+  return Math.round(70 + (clamped / 100) * 25)
+}
+
 export default function MainPage() {
   const navigate = useNavigate()
   const [url, setUrl] = useState('https://www.naver.com')
@@ -106,6 +170,9 @@ export default function MainPage() {
   const datePickerRef = useRef<HTMLDivElement | null>(null)
   const analysisDoneNotifiedRef = useRef(false)
   const executeDoneNotifiedRef = useRef(false)
+  // 전체 진행률은 단조 증가만 — 백엔드 detail_order 가 stale 한 값으로 잠시
+  // 돌아오거나 status/detail_stage 가 동시에 도착하면서 뒤로 점프하는 걸 막는다.
+  const maxStagePercentRef = useRef(0)
 
   useEffect(() => {
     let cancelled = false
@@ -154,6 +221,8 @@ export default function MainPage() {
     setExecuteSummary(null)
     setExecuteError(null)
     executeDoneNotifiedRef.current = false
+    // 새 reportId 진입 시 단조 진행률 추적도 0 으로 초기화.
+    maxStagePercentRef.current = 0
   }, [activeReportId])
 
   // Fire desktop notification whenever analysisDone transitions to true
@@ -243,8 +312,23 @@ export default function MainPage() {
     }
     setStageMessage(bestMessage)
     setStagePercent(bestPercent)
+    maxStagePercentRef.current = Math.max(maxStagePercentRef.current, bestPercent)
     setFallbackUrl(bestUrl)
     setFallbackStartMs(bestStartMs)
+
+    // 전체 진행률을 단조 증가로만 갱신. 동일/낮은 값은 무시.
+    const bumpPercent = (next: number) => {
+      const clamped = Math.max(0, Math.min(100, next))
+      if (clamped <= maxStagePercentRef.current) return
+      maxStagePercentRef.current = clamped
+      setStagePercent(clamped)
+    }
+    // 종결 상태(완료/실패/취소)에서 percent 를 강제 설정. 단조 가드 우회.
+    const forcePercent = (next: number) => {
+      const clamped = Math.max(0, Math.min(100, next))
+      maxStagePercentRef.current = clamped
+      setStagePercent(clamped)
+    }
 
     let cancelled = false
     // 재진입 시 권위 있는 현재 상태를 한 번만 가져온다 (폴링 X). WS 는 구독
@@ -255,27 +339,29 @@ export default function MainPage() {
       .then((data) => {
         if (cancelled || !data) return
         if (data.status === 'COMPLETED') {
-          setStagePercent(100)
+          forcePercent(100)
           setStageMessage('실행 완료')
           setExecuteDone(true)
+          setAnalysisDone(true)
           return
         }
         if (data.status === 'FAILED' || data.status === 'CANCELLED') {
+          forcePercent(100)
           setStageMessage(
             data.failure_reason ||
               (data.status === 'CANCELLED' ? '취소됨' : '실패'),
           )
           return
         }
-        if (
-          typeof data.detail_order === 'number' &&
-          data.detail_order !== 900
-        ) {
-          setStagePercent(Math.max(0, Math.min(100, data.detail_order)))
+        const spec = resolvePhase(data.status, data.detail_stage)
+        if (spec) {
+          bumpPercent(spec.percent)
+          setStageMessage(data.detail_message || spec.message)
+        } else if (data.detail_message) {
+          setStageMessage(data.detail_message)
         }
-        if (data.detail_message) setStageMessage(data.detail_message)
         if (data.status === 'READY_TO_EXECUTE') {
-          // 시나리오 검토 대기 — analysisDone 만 켜고 percent 는 detail_order(60) 유지
+          // 시나리오 검토 대기 — 사용자 액션 필요. analysisDone 켜고 60% 고정.
           setAnalysisDone(true)
         }
       })
@@ -286,6 +372,9 @@ export default function MainPage() {
     const handleEvent = (event: QaWsEvent) => {
       if (event.eventType === 'SCENARIO_GENERATE_DONE') {
         setAnalysisDone(true)
+        // 시나리오 검토 대기 단계로 진입 — 60% 로 끌어올린다.
+        bumpPercent(STATUS_PHASE.READY_TO_EXECUTE.percent)
+        setStageMessage(STATUS_PHASE.READY_TO_EXECUTE.message)
         // /analysis 로 다시 들어왔을 때 버튼이 "시나리오 보기" 로 보이도록
         // scenarioReady 플래그만 머지한다. percent/eta 는 AnalysisPage 가
         // 자체적으로 채우므로 여기서 덮어쓰지 않는다 — MainPage 의 progress
@@ -301,32 +390,64 @@ export default function MainPage() {
         } catch {
           // ignore
         }
+        return
       }
       if (event.eventType === 'QA_EXECUTE_DONE') {
         const data = event.data as QaExecuteDoneData | undefined
         if (data) setExecuteSummary(data)
         setExecuteDone(true)
-        setStagePercent(100)
+        forcePercent(100)
         setStageMessage('실행 완료')
+        return
       }
       if (event.eventType === 'QA_EXECUTE_FAILED') {
         const data = event.data as QaExecuteFailedData | undefined
         setExecuteError(data?.errorMessage ?? event.message ?? 'QA 실행 실패')
         setExecuteDone(true)
+        forcePercent(100)
+        setStageMessage(data?.errorMessage ?? event.message ?? 'QA 실행 실패')
+        return
       }
+      // detail_stage 페이로드는 모든 토픽(page-discover/scenario-generate/execute)에
+      // 공통으로 흐른다. 프론트 매핑이 있으면 사용, 없으면 detail_message 만 갱신.
       const detail = event.data as PipelineDetailStageData | null
-      if (!detail || typeof detail.detailStage !== 'string') return
-      if (typeof detail.detailMessage === 'string' && detail.detailMessage) {
-        setStageMessage(detail.detailMessage)
-      }
-      if (typeof detail.detailOrder === 'number' && detail.detailOrder !== 900) {
-        setStagePercent(Math.max(0, Math.min(100, detail.detailOrder)))
+      if (detail && typeof detail.detailStage === 'string') {
+        const spec = DETAIL_STAGE_PHASE[detail.detailStage]
+        if (spec) {
+          bumpPercent(spec.percent)
+          setStageMessage(detail.detailMessage || spec.message)
+          return
+        }
+        if (typeof detail.detailMessage === 'string' && detail.detailMessage) {
+          setStageMessage(detail.detailMessage)
+        }
       }
     }
+
+    // QA 실행 단계의 세분화된 진행률은 playwright realtime 이벤트의
+    // progress.percent(0..100) 로 채운다. 전체 진행률 70..95 구간에 매핑.
+    const handlePlaywrightEvent = (event: PlaywrightRealtimeEvent) => {
+      if (event.stage !== 'execute') return
+      const progress = event.progress
+      if (!progress || typeof progress.percent !== 'number') return
+      bumpPercent(executeProgressToOverall(progress.percent))
+      if (
+        progress.scope === 'overall' &&
+        typeof progress.current === 'number' &&
+        typeof progress.total === 'number' &&
+        progress.total > 0
+      ) {
+        setStageMessage(
+          `QA 실행 중 · ${progress.current}/${progress.total} 스텝`,
+        )
+      }
+    }
+
     const client = connectQaSocket(activeReportId, {
       onPageDiscover: handleEvent,
       onScenarioGenerate: handleEvent,
       onExecute: handleEvent,
+      onPlaywrightEvent: handlePlaywrightEvent,
     })
     return () => {
       cancelled = true

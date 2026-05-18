@@ -383,7 +383,7 @@ export async function runAnalysis({
           const jobDirName = path.basename(outDir);
           const challengeScreenshot = path.join(outDir, 'challenge.png');
           const challengeFinalUrl = (() => { try { return basePage.url(); } catch { return requestUrl; } })();
-          await basePage.screenshot({ path: challengeScreenshot, fullPage: false }).catch(() => {});
+          await basePage.screenshot({ path: challengeScreenshot, fullPage: false, animations: 'disabled' }).catch(() => {});
           await baseCtx.close().catch(() => {});
           baseCtxClosed = true;
 
@@ -533,13 +533,13 @@ export async function runAnalysis({
     try {
       if (dimensions.height > 15000 || dimensions.width > 8000) {
         console.log('[phase1] page too large for fullPage screenshot, using viewport screenshot');
-        await basePage.screenshot({ path: baselinePng, fullPage: false });
+        await basePage.screenshot({ path: baselinePng, fullPage: false, animations: 'disabled' });
       } else {
         try {
-          await basePage.screenshot({ path: baselinePng, fullPage: true });
+          await basePage.screenshot({ path: baselinePng, fullPage: true, animations: 'disabled' });
         } catch (err) {
           console.log(`[phase1] fullPage screenshot failed (${err.message}), retrying with viewport screenshot...`);
-          await basePage.screenshot({ path: baselinePng, fullPage: false });
+          await basePage.screenshot({ path: baselinePng, fullPage: false, animations: 'disabled' });
         }
       }
     } catch (screenshotErr) {
@@ -898,7 +898,7 @@ export async function runAnalysis({
       const stopReason = `최종 렌더링된 URL이 ${finalRenderedHost}로 이동하여 루트 호스트 ${rootHost}를 벗어났습니다`;
       console.log(`[scope] STOP (redirect) — ${stopReason}`);
       const domainBoundaryPng = path.join(outDir, 'baseline-annotated.png');
-      await basePage.screenshot({ path: domainBoundaryPng, fullPage: false }).catch(() => {});
+      await basePage.screenshot({ path: domainBoundaryPng, fullPage: false, animations: 'disabled' }).catch(() => {});
       await baseCtx.close();
       baseCtxClosed = true;
 

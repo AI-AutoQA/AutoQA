@@ -71,6 +71,7 @@ resource "aws_ecs_task_definition" "worker" {
       { name = "CRAWL_MAX_PARALLEL_PAGES_LIMIT", value = "16" },
       { name = "CRAWL_MAX_PREFLIGHT_LIMIT", value = "32" },
       { name = "RESPECT_ROBOTS_TXT", value = "false" },
+      { name = "BLOCK_ANALYSIS_RESOURCES", value = "true" },
       { name = "QA_MAX_PARALLEL_SCENARIOS", value = "4" },
       { name = "QA_PARALLEL_SMOKE", value = "6" },
       { name = "QA_PARALLEL_REGRESSION", value = "4" },

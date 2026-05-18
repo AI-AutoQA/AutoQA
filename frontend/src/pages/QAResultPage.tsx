@@ -73,6 +73,55 @@ function stepStatusLabel(kind: 'pass' | 'fail' | 'skipped'): string {
   return '스킵'
 }
 
+// playwright ERROR_CODES → 한국어 라벨 + 도넛 색상.
+// 백엔드가 새 코드를 추가하면 unknown으로 처리되어 fallback 색/이름이 적용된다.
+const ERROR_CODE_META: Record<string, { label: string; color: string }> = {
+  timeout: { label: '타임아웃', color: '#fda4af' },
+  target_not_found: { label: '요소 찾기 실패', color: '#fbbf24' },
+  target_not_visible: { label: '요소 보이지 않음', color: '#fb923c' },
+  assertion_failed: { label: '검증 실패', color: '#c4a8ff' },
+  navigation_blocked: { label: '이동 차단', color: '#93c5fd' },
+  out_of_scope: { label: '범위 이탈', color: '#a78bfa' },
+  auth_required: { label: '인증 필요', color: '#fcd34d' },
+  context_destroyed: { label: '컨텍스트 파괴', color: '#f87171' },
+  render_unstable: { label: '렌더링 불안정', color: '#fb7185' },
+  modal_blocked: { label: '모달 차단', color: '#38bdf8' },
+  manual_verification_required: { label: '수동 확인 필요', color: '#c084fc' },
+  capture_failed: { label: '캡처 실패', color: '#94a3b8' },
+  unsupported_step: { label: '미지원 스텝', color: '#a8a29e' },
+  unsupported_matcher: { label: '미지원 매처', color: '#d6d3d1' },
+}
+const UNKNOWN_ERROR_COLOR = '#6ee7b7'
+
+interface ErrorCategory {
+  key: string
+  label: string
+  count: number
+  color: string
+}
+
+function aggregateErrorCategories(scenarios: ActiveScenario[]): ErrorCategory[] {
+  const totals: Record<string, number> = {}
+  for (const { scenario } of scenarios) {
+    const ec = scenario.errorClassification
+    if (!ec) continue
+    for (const [code, n] of Object.entries(ec)) {
+      if (n > 0) totals[code] = (totals[code] ?? 0) + n
+    }
+  }
+  return Object.entries(totals)
+    .map(([key, count]) => {
+      const meta = ERROR_CODE_META[key]
+      return {
+        key,
+        label: meta?.label ?? key,
+        color: meta?.color ?? UNKNOWN_ERROR_COLOR,
+        count,
+      }
+    })
+    .sort((a, b) => b.count - a.count)
+}
+
 // ============ Component ============
 type RepView = 'dashboard' | 'scenarios'
 type ActiveScenario = { pageId: number; scenario: QaScenario }
@@ -246,6 +295,11 @@ export default function QAResultPage() {
   )
   const totalDurationSec = (detail?.totalDuration ?? 0) / 1000
 
+  const errorCategories = useMemo(
+    () => aggregateErrorCategories(allScenarios),
+    [allScenarios],
+  )
+
   const featureFailures = useMemo(() => {
     return pages
       .map((page) => {
@@ -297,6 +351,7 @@ export default function QAResultPage() {
               warnCount={warnCount}
               totalDurationSec={totalDurationSec}
               featureFailures={featureFailures}
+              errorCategories={errorCategories}
             />
           </div>
 
@@ -479,6 +534,7 @@ interface DashboardViewProps {
   warnCount: number
   totalDurationSec: number
   featureFailures: FeatureFailure[]
+  errorCategories: ErrorCategory[]
 }
 
 function DashboardView({
@@ -488,6 +544,7 @@ function DashboardView({
   warnCount,
   totalDurationSec,
   featureFailures,
+  errorCategories,
 }: DashboardViewProps) {
   const passRate =
     scenarioCount > 0
@@ -499,14 +556,6 @@ function DashboardView({
     0,
   )
 
-  // 에러 유형 분포 — 백엔드에 카테고리 데이터가 없어 우선 mock으로 채운다.
-  // 실제 데이터가 붙으면 이 배열을 step.log/stepType 기반 집계 결과로 교체.
-  const errorCategories: { key: string; label: string; count: number; color: string }[] = [
-    { key: 'timeout', label: '타임아웃', count: 10, color: '#fda4af' },
-    { key: 'notFound', label: '요소 찾기 실패', count: 7, color: '#fbbf24' },
-    { key: 'verify', label: '검증 실패', count: 4, color: '#c4a8ff' },
-    { key: 'network', label: '네트워크 오류', count: 3, color: '#6ee7b7' },
-  ]
   const errorTotal = errorCategories.reduce((s, c) => s + c.count, 0)
   const donutR = 70
   const donutCirc = 2 * Math.PI * donutR
@@ -659,21 +708,35 @@ function DashboardView({
               </div>
             </div>
             <div className="rep-error-legend">
-              {errorCategories.map((cat) => {
-                const pct =
-                  errorTotal > 0 ? Math.round((cat.count / errorTotal) * 100) : 0
-                return (
-                  <div key={cat.key} className="rep-legend-item">
-                    <span
-                      className="rep-legend-color"
-                      style={{ background: cat.color }}
-                    />
-                    <span className="rep-legend-name">{cat.label}</span>
-                    <span className="rep-legend-count">{cat.count}건</span>
-                    <span className="rep-legend-value">{pct}%</span>
-                  </div>
-                )
-              })}
+              {errorCategories.length === 0 ? (
+                <div
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 13,
+                    color: 'rgba(200, 220, 245, 0.55)',
+                    padding: '20px 0',
+                    textAlign: 'center',
+                  }}
+                >
+                  분류된 에러가 없습니다.
+                </div>
+              ) : (
+                errorCategories.map((cat) => {
+                  const pct =
+                    errorTotal > 0 ? Math.round((cat.count / errorTotal) * 100) : 0
+                  return (
+                    <div key={cat.key} className="rep-legend-item">
+                      <span
+                        className="rep-legend-color"
+                        style={{ background: cat.color }}
+                      />
+                      <span className="rep-legend-name">{cat.label}</span>
+                      <span className="rep-legend-count">{cat.count}건</span>
+                      <span className="rep-legend-value">{pct}%</span>
+                    </div>
+                  )
+                })
+              )}
             </div>
           </div>
       </div>

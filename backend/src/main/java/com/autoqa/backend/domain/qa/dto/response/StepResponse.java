@@ -2,6 +2,7 @@ package com.autoqa.backend.domain.qa.dto.response;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.Builder;
 import lombok.Getter;
 
@@ -53,8 +54,13 @@ public class StepResponse {
     @JsonProperty("resolution_json")
     private String resolutionJson;
 
+    @JsonProperty("resolution_result")
+    private JsonNode resolutionResult;
+
     @JsonProperty("artifacts_json")
     private String artifactsJson;
+
+    private JsonNode artifacts;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     @JsonProperty("created_at")

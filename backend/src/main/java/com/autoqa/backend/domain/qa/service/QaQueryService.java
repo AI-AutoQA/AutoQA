@@ -24,6 +24,7 @@ import com.autoqa.backend.domain.qa.repository.QaScenarioRepository;
 import com.autoqa.backend.domain.qa.repository.QaStepRepository;
 import com.autoqa.backend.infrastructure.redis.QaRedisStateService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.JsonNode;
 
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -73,7 +74,9 @@ public class QaQueryService {
                 .passRate(report.getPassRate())
                 .testBrowser(report.getTestBrowser())
                 .reportJson(report.getReportJson())
+                .suiteReport(jsonNodeOrNull(report.getReportJson()))
                 .metricsJson(report.getMetricsJson())
+                .metrics(jsonNodeOrNull(report.getMetricsJson()))
                 .graph(report.getGraph())
                 .pageCount(pages.size())
                 .pages(pageItems)
@@ -221,13 +224,16 @@ public class QaQueryService {
                 .blockedCount(s.getBlockedCount())
                 .durationMs(s.getDurationMs())
                 .tagsJson(s.getTagsJson())
+                .tags(jsonNodeOrNull(s.getTagsJson()))
                 .humanNotesJson(s.getHumanNotesJson())
+                .humanNotes(jsonNodeOrNull(s.getHumanNotesJson()))
                 .improvementNotes(s.getHumanNotesJson())
                 .assertionPassedCount(s.getAssertionPassedCount())
                 .assertionFailedCount(s.getAssertionFailedCount())
                 .fallbackLocatorUsageCount(s.getFallbackLocatorUsageCount())
                 .selfHealingCount(s.getSelfHealingCount())
                 .errorClassificationJson(s.getErrorClassificationJson())
+                .errorClassification(jsonNodeOrNull(s.getErrorClassificationJson()))
                 .createdAt(s.getCreatedAt())
                 .build();
     }
@@ -249,8 +255,22 @@ public class QaQueryService {
                 .errorCode(s.getErrorCode())
                 .errorMessage(s.getErrorMessage())
                 .resolutionJson(s.getResolutionJson())
+                .resolutionResult(jsonNodeOrNull(s.getResolutionJson()))
                 .artifactsJson(s.getArtifactsJson())
+                .artifacts(jsonNodeOrNull(s.getArtifactsJson()))
                 .createdAt(s.getCreatedAt())
                 .build();
+    }
+
+    private JsonNode jsonNodeOrNull(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(rawJson);
+        } catch (Exception e) {
+            log.debug("Failed to parse stored JSON field: {}", e.getMessage());
+            return null;
+        }
     }
 }

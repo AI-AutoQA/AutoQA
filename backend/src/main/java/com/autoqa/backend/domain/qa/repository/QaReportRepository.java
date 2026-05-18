@@ -21,7 +21,10 @@ public interface QaReportRepository extends JpaRepository<QaReport, String> {
     @Query("""
         SELECT new com.autoqa.backend.domain.qa.dto.response.ReportListResponse(
             r.id, r.userId, r.pageUrl, r.summary,
+            r.status, r.suiteName,
             r.totalScenarios, r.successCount, r.failCount,
+            r.partialCount, r.skippedCount, r.blockedCount,
+            r.healthScore, r.passRate,
             r.duration, r.testBrowser, r.createdAt
         )
         FROM QaReport r

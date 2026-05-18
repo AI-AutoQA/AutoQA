@@ -2,6 +2,7 @@ package com.autoqa.backend.domain.qa.dto.response;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.Builder;
 import lombok.Getter;
 
@@ -54,8 +55,13 @@ public class ScenarioResponse {
     @JsonProperty("tags_json")
     private String tagsJson;
 
+    private JsonNode tags;
+
     @JsonProperty("human_notes_json")
     private String humanNotesJson;
+
+    @JsonProperty("human_notes")
+    private JsonNode humanNotes;
 
     @JsonProperty("improvement_notes")
     private String improvementNotes;
@@ -74,6 +80,9 @@ public class ScenarioResponse {
 
     @JsonProperty("error_classification_json")
     private String errorClassificationJson;
+
+    @JsonProperty("error_classification")
+    private JsonNode errorClassification;
 
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     @JsonProperty("created_at")

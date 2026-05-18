@@ -31,6 +31,20 @@ public class User extends BaseTimeEntity {
     @Enumerated(EnumType.STRING)
     private UserStatus status;
 
+    /**
+     * Atlassian 계정 email (AutoQA 가입 email 과 다를 수 있음). Jira Basic auth username 으로 사용.
+     * Jira 설정 등록 전엔 null.
+     */
+    @Column(name = "jira_email", length = 255)
+    private String jiraEmail;
+
+    /**
+     * AWS Secrets Manager 의 secret 이름 (예: "autoqa/prod/user-jira/{userId}").
+     * token 평문은 DB / 로그 / SQS 어디에도 저장하지 않음. Jira 설정 등록 전엔 null.
+     */
+    @Column(name = "jira_secret_ref", length = 255)
+    private String jiraSecretRef;
+
     @Builder
     private User(String username, String email, String passwordHash, UserStatus status) {
         this.username = username;
@@ -45,5 +59,15 @@ public class User extends BaseTimeEntity {
 
     public void withdraw() {
         this.status = UserStatus.DELETED;
+    }
+
+    public void updateJiraSettings(String jiraEmail, String jiraSecretRef) {
+        this.jiraEmail = jiraEmail;
+        this.jiraSecretRef = jiraSecretRef;
+    }
+
+    public void clearJiraSettings() {
+        this.jiraEmail = null;
+        this.jiraSecretRef = null;
     }
 }

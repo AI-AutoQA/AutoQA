@@ -76,6 +76,14 @@ public class ReportDetailResponse {
 
     private List<PageItem> pages;
 
+    /** 이 보고서에 연결된 Jira project key. null 이면 미연결 (첫 발급 시 자동 저장). */
+    @JsonProperty("jira_project_key")
+    private String jiraProjectKey;
+
+    /** 이 보고서에 연결된 Jira issue type. null 이면 미연결. */
+    @JsonProperty("jira_issue_type")
+    private String jiraIssueType;
+
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     @JsonProperty("created_at")
     private LocalDateTime createdAt;

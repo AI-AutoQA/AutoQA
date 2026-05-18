@@ -88,6 +88,8 @@ export interface QaScenario {
   startedAt: string
   successStepCount: number
   failedStepCount: number
+  // playwright의 ERROR_CODES 키를 그대로 사용 — { timeout: 1, target_not_found: 2, ... }
+  errorClassification: Record<string, number> | null
 }
 
 export interface QaPageScenarios {
@@ -437,6 +439,31 @@ interface RawScenario {
   fail_count?: number
   pageId?: number
   page_id?: number
+  // 백엔드는 객체(error_classification) 와 JSON 문자열(error_classification_json) 두 키로 내림
+  errorClassification?: unknown
+  error_classification?: unknown
+  errorClassificationJson?: unknown
+  error_classification_json?: unknown
+}
+
+function normalizeErrorClassification(raw: RawScenario): Record<string, number> | null {
+  const candidates = [
+    raw.errorClassification,
+    raw.error_classification,
+    raw.errorClassificationJson,
+    raw.error_classification_json,
+  ]
+  for (const c of candidates) {
+    const parsed = parseJsonField<Record<string, unknown>>(c)
+    if (!parsed || typeof parsed !== 'object') continue
+    const out: Record<string, number> = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      const n = Number(v)
+      if (Number.isFinite(n) && n > 0) out[k] = n
+    }
+    if (Object.keys(out).length > 0) return out
+  }
+  return null
 }
 
 function normalizeScenario(raw: RawScenario): QaScenario {
@@ -452,6 +479,7 @@ function normalizeScenario(raw: RawScenario): QaScenario {
       raw.successStepCount ?? raw.success_step_count ?? raw.successCount ?? raw.success_count ?? 0,
     failedStepCount:
       raw.failedStepCount ?? raw.failed_step_count ?? raw.failCount ?? raw.fail_count ?? 0,
+    errorClassification: normalizeErrorClassification(raw),
   }
 }
 

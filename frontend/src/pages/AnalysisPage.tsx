@@ -674,12 +674,27 @@ export default function AnalysisPage() {
 
     const applyPipelineState = (data: PipelineStateResponse) => {
       const status = data.status
-      const willMarkReady =
-        status === 'READY_TO_EXECUTE' ||
-        status === 'COMPLETED' ||
-        status === 'EXECUTING'
+      // 사용자가 이미 분석 이후 단계로 넘어간 상태에서 /analysis 로 재진입한 경우 —
+      // 분석 완료 화면을 띄울 게 아니라 곧장 해당 단계 페이지로 보낸다.
+      // (정상 동선에서는 MainPage 의 "진행 상황 보기" 가 미리 분기하지만,
+      //  URL 직접 입력 / 새로고침 등 우회 진입의 안전망)
+      if (status === 'EXECUTING') {
+        navigate(`/qa/progress/${reportId}`, { replace: true })
+        return
+      }
+      if (status === 'COMPLETED') {
+        navigate(`/qa/result/${reportId}`, { replace: true })
+        return
+      }
+      if (status === 'READY_TO_EXECUTE') {
+        navigate('/qa/scenario', {
+          replace: true,
+          state: { reportId, url: state.url },
+        })
+        return
+      }
+      // 여기 도달했다면 분석/시나리오 생성 중이거나 FAILED/CANCELLED.
       // 핵심 필드만 풀어서 찍는다 — Chrome console truncation 대비.
-      // 전체 data 는 두 번째 인자로 같이 출력 (DevTools 에서 펼쳐 보기).
       // eslint-disable-next-line no-console
       console.log('[QA pipeline-state]', {
         status,
@@ -690,27 +705,12 @@ export default function AnalysisPage() {
         result_s3_url: data.result_s3_url,
         failure_reason: data.failure_reason,
         scenarioReady_current: scenarioReadyRef.current,
-        willMarkReady,
       }, data)
 
-      // 분석 단계는 끝났다고 볼 수 있는 상태들 — 그래프 폴링 로직이 동작하도록
-      // 플래그를 켜둔다 (WS 이펙트의 setInterval이 REST에서 그래프를 끌어옴).
-      if (
-        status === 'SCENARIO_GENERATING' ||
-        status === 'READY_TO_EXECUTE' ||
-        status === 'COMPLETED' ||
-        status === 'EXECUTING'
-      ) {
+      // SCENARIO_GENERATING 이면 그래프 폴링 로직이 동작하도록 플래그를 켠다
+      // (WS 이펙트의 setInterval 이 REST 에서 그래프를 끌어옴).
+      if (status === 'SCENARIO_GENERATING') {
         pageAnalysisDoneRef.current = true
-      }
-      // 시나리오 준비 끝났거나 그 이후 단계면 완료 화면으로.
-      if (willMarkReady) {
-        setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
-        setPercent(100)
-        setEta('완료')
-        setScenarioReady(true)
-        progressRestoredRef.current = true
-        return
       }
 
       if (status === 'FAILED' || status === 'CANCELLED') {

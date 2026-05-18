@@ -25,8 +25,8 @@ alert_email = "ops@example.com"
 # worker_max_count = 4    # 최대 동시 실행 수 (기본값)
 # infra/scripts/autoqa-worker-pinned.sh start|stop 으로 수동 예열 worker를 1/0 전환
 
-# AI GPU Worker (ECS EC2 capacity provider, 1x L40S GPU)
-# ai_instance_type = "g6e.xlarge"  # CPU/RAM 여유가 필요하면 g6e.2xlarge 또는 g6e.4xlarge
+# AI GPU Worker (ECS EC2 capacity provider, 1x NVIDIA RTX PRO 6000 Blackwell Server Edition GPU)
+# ai_instance_type = "g7e.2xlarge"  # CPU/RAM 여유가 필요하면 g7e.4xlarge 또는 g7e.8xlarge
 # ai_gpu_worker_desired_count = 0
 # ai_gpu_worker_max_count = 1
 # ai_worker_idle_timeout_seconds = 900 # 일반 worker idle 종료 fallback; 수동 예열 pinned service는 0으로 고정

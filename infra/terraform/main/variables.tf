@@ -105,11 +105,11 @@ variable "alert_email" {
   default     = ""
 }
 
-# ── AI GPU Worker (ECS on EC2, g6e capacity provider) ──────────────────────
+# ── AI GPU Worker (ECS on EC2, g7e capacity provider) ──────────────────────
 variable "ai_instance_type" {
-  description = "AI GPU ECS capacity provider EC2 인스턴스 타입. g6e.xlarge부터 1x L40S GPU를 제공합니다."
+  description = "AI GPU ECS capacity provider EC2 인스턴스 타입. g7e.2xlarge는 1x NVIDIA RTX PRO 6000 Blackwell GPU를 제공합니다."
   type        = string
-  default     = "g6e.xlarge"
+  default     = "g7e.2xlarge"
 }
 
 variable "ai_gpu_ami_id" {

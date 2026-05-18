@@ -249,15 +249,13 @@ export default function QAProgressPage() {
     }
   }, [reportId])
 
-  // QA 실행 완료 시점에 한 번 호출해 DB persist 된 모든 시나리오의 video URL 을
-  // 끌어와 화면 state 에 머지한다.
+  // 시나리오 종료 시점마다 호출되어 DB persist 된 시나리오들의 video URL 을 끌어와
+  // 화면 state 에 머지한다. 호출 빈도 제어는 scheduleBackfill 의 디바운스로 처리.
   //
-  // 왜 per-scenario 가 아니라 일괄인가:
+  // 왜 per-scenario REST 가 아니라 일괄인가:
   //   1) realtime WS 의 scenarioId 는 Redis 문자열 ID ('search_flow_001' 등).
   //   2) backend `/scenarios/:id` 는 숫자 DB ID 만 받음 → 문자열 ID 호출은 500.
-  //   3) DB scenario 엔티티는 실행 종료 후 QaScenarioResultConsumer 가 persist —
-  //      즉, 개별 시나리오 종료 시점엔 호출해도 의미가 없다.
-  //   4) `/reports/:id/pages` + `/pages/:id/scenarios` 흐름으로 DB 시나리오를
+  //   3) `/reports/:id/pages` + `/pages/:id/scenarios` 흐름으로 DB 시나리오를
   //      읽어 scenarioName 매칭으로 frontend state 의 title 과 연결.
   const backfillVideoUrls = async () => {
     if (!reportId) return
@@ -296,11 +294,7 @@ export default function QAProgressPage() {
         withVideo: videoByName.size,
         sampleNames: Array.from(videoByName.keys()).slice(0, 5),
       })
-      if (videoByName.size === 0) {
-        // 아직 persist 가 끝나기 전 — 다음 트리거에서 재시도 가능하도록 해제.
-        videoBackfillInFlightRef.current = false
-        return
-      }
+      if (videoByName.size === 0) return
       setScenarios((prev) =>
         prev.map((s) => {
           if (s.videoUrl) return s
@@ -311,8 +305,23 @@ export default function QAProgressPage() {
     } catch (err: unknown) {
       // eslint-disable-next-line no-console
       console.warn('[QA VIDEO DEBUG] 일괄 백필 실패', { err })
+    } finally {
+      // 한 번 성공해도 다음 시나리오 종료 때 또 호출돼야 하니 항상 해제.
       videoBackfillInFlightRef.current = false
     }
+  }
+
+  // 짧은 시간 안에 여러 시나리오가 동시에 끝나도 backfill 은 한 번만.
+  // 백엔드 persist 가 비동기라 종료 이벤트와 DB 반영 사이 약간의 시차를 위해 800ms.
+  const pendingBackfillTimerRef = useRef<number | null>(null)
+  const scheduleBackfill = () => {
+    if (pendingBackfillTimerRef.current != null) return
+    const tid = window.setTimeout(() => {
+      pendingBackfillTimerRef.current = null
+      void backfillVideoUrls()
+    }, 800)
+    pendingBackfillTimerRef.current = tid
+    backfillTimersRef.current.push(tid)
   }
 
   // ============ 새로고침 대응 — Redis 스냅샷으로 현재 단계 복구 (스펙 §14) ============
@@ -491,7 +500,9 @@ export default function QAProgressPage() {
           nextStatus === 'warn' ||
           nextStatus === 'err'
         ) {
-          // 시나리오가 끝나는 이벤트인데 video URL 이 없음 — 페이로드 덤프
+          // 시나리오가 끝나는 이벤트인데 video URL 이 없음 — 페이로드 덤프 후 backfill 트리거.
+          // 백엔드의 QaScenarioResultConsumer 가 DB persist 를 비동기로 처리해
+          // 종료 이벤트 시점엔 DB에 아직 없을 수 있으니 디바운스 대기 후 일괄 fetch.
           // eslint-disable-next-line no-console
           console.warn(
             '[QA VIDEO DEBUG] ✗ scenario finished but no video url in event:',
@@ -501,6 +512,7 @@ export default function QAProgressPage() {
               event,
             },
           )
+          scheduleBackfill()
         }
         setScenarios((prev) => {
           const next = prev.map((s) => {
@@ -533,10 +545,9 @@ export default function QAProgressPage() {
           })
         }
 
-        // per-scenario REST 보강은 더 이상 안 한다 — backend `/scenarios/:id` 는
-        // 숫자 DB ID 만 받는데 WS scenarioId 는 Redis 문자열이라 500. DB persist
-        // 도 QA 실행 종료 후 (QaScenarioResultConsumer) 일괄로 일어나므로 개별
-        // 시점 호출이 의미 없음. video 백필은 QA_EXECUTE_DONE 핸들러에서 일괄.
+        // per-scenario REST 호출은 안 한다 — backend `/scenarios/:id` 는 숫자 DB ID
+        // 만 받는데 WS scenarioId 는 Redis 문자열이라 500. 대신 종료 시점에
+        // scheduleBackfill() 로 일괄 backfill 을 디바운스 트리거 (위 분기 참고).
       }
 
       // 스텝 상태 갱신

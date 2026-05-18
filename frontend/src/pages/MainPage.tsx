@@ -695,14 +695,33 @@ export default function MainPage() {
             <div className="qa-running-actions">
               <Button
                 variant="ghost"
-                onClick={() =>
-                  navigate('/analysis', {
-                    state: {
-                      url: activeEntry?.url ?? '',
-                      reportId: activeReportId ?? undefined,
-                    },
-                  })
-                }
+                onClick={async () => {
+                  if (!activeReportId) return
+                  const stateArg = {
+                    url: activeEntry?.url ?? '',
+                    reportId: activeReportId,
+                  }
+                  // pipeline status 에 따라 알맞은 단계 페이지로. 실패 시 /analysis fallback.
+                  try {
+                    const ps = await qaApi.getPipelineState(activeReportId)
+                    if (ps.status === 'EXECUTING') {
+                      navigate(`/qa/progress/${activeReportId}`)
+                      return
+                    }
+                    if (ps.status === 'COMPLETED') {
+                      navigate(`/qa/result/${activeReportId}`)
+                      return
+                    }
+                    if (ps.status === 'READY_TO_EXECUTE') {
+                      navigate('/qa/scenario', { state: stateArg })
+                      return
+                    }
+                    // PAGE_ANALYZING / SCENARIO_GENERATING / FAILED / CANCELLED
+                    navigate('/analysis', { state: stateArg })
+                  } catch {
+                    navigate('/analysis', { state: stateArg })
+                  }
+                }}
               >
                 진행 상황 보기 →
               </Button>

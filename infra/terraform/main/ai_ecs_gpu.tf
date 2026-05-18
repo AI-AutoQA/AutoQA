@@ -370,8 +370,11 @@ resource "aws_ecs_task_definition" "ai_gpu_worker" {
       { name = "WORKER_MODE", value = "pinned" },
       { name = "LOG_LEVEL", value = var.ai_log_level },
       { name = "USE_VLLM_LORA", value = var.ai_use_vllm_lora ? "1" : "0" },
-      { name = "VLLM_ATTENTION_BACKEND", value = "FLASH_ATTN_VLLM_V1" },
-      { name = "VLLM_GPU_MEMORY_UTIL", value = "0.92" },
+      { name = "USE_GUIDED_JSON", value = "1" },
+      { name = "MULTI_SHOT_ENABLED", value = "1" },
+      { name = "MULTI_SHOT_MAX_RETRY", value = "2" },
+      { name = "VLLM_ATTENTION_BACKEND", value = "TRITON_ATTN_VLLM_V1" },
+      { name = "VLLM_GPU_MEMORY_UTIL", value = "0.93" },
       { name = "VLLM_MAX_MODEL_LEN", value = tostring(var.ai_vllm_max_model_len) },
       { name = "VLLM_MAX_LORA_RANK", value = tostring(var.ai_vllm_max_lora_rank) },
     ]

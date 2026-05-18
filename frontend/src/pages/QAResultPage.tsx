@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import axios from 'axios'
 import Card from '@/components/common/Card'
@@ -71,6 +71,13 @@ function stepStatusLabel(kind: 'pass' | 'fail' | 'skipped'): string {
   if (kind === 'pass') return '통과'
   if (kind === 'fail') return '실패'
   return '스킵'
+}
+
+// Jira 발급 가능한 시나리오 여부 — 명세: PASSED / SKIPPED 가 아닌 모든 상태
+// DONE 은 mock/legacy 의 성공 상태이므로 동등 취급해서 제외.
+function isIssuableScenario(status: string | null | undefined): boolean {
+  const s = (status ?? '').toUpperCase()
+  return s !== 'PASSED' && s !== 'DONE' && s !== 'SKIPPED'
 }
 
 // playwright ERROR_CODES → 한국어 라벨 + 도넛 색상.
@@ -300,6 +307,69 @@ export default function QAResultPage() {
     [allScenarios],
   )
 
+  // ---- Jira 발급 상태 ----
+  // null 이면 모달 닫힘. 단건은 { kind:'single', scenarioId }, 일괄은 { kind:'bulk' }.
+  type IssueTarget =
+    | { kind: 'single'; scenarioId: number }
+    | { kind: 'bulk' }
+  const [issueTarget, setIssueTarget] = useState<IssueTarget | null>(null)
+  // 발급 가능한(미발급 + 발급 가능 상태) 시나리오 ID
+  const issuableIds = useMemo(
+    () =>
+      allScenarios
+        .filter(
+          ({ scenario }) =>
+            !scenario.jiraIssueKey && isIssuableScenario(scenario.scenarioStatus),
+        )
+        .map(({ scenario }) => scenario.scenarioId),
+    [allScenarios],
+  )
+
+  // 발급 성공 → scenariosByPage 캐시에 jiraIssueKey 반영 (낙관적 갱신)
+  const applyJiraKeys = useCallback(
+    (entries: Array<{ scenarioId: number; key: string }>) => {
+      if (entries.length === 0) return
+      const keyMap = new Map<number, string>(
+        entries.map((e) => [e.scenarioId, e.key]),
+      )
+      setScenariosByPage((prev) => {
+        const next: Record<number, QaScenario[]> = {}
+        for (const [pageIdStr, list] of Object.entries(prev)) {
+          const pageId = Number(pageIdStr)
+          next[pageId] = list.map((sc) =>
+            keyMap.has(sc.scenarioId)
+              ? {
+                  ...sc,
+                  jiraIssueKey: keyMap.get(sc.scenarioId) ?? sc.jiraIssueKey,
+                }
+              : sc,
+          )
+        }
+        return next
+      })
+    },
+    [],
+  )
+
+  const handleSingleIssued = useCallback(
+    (data: { scenarioId: number; result: { key: string } }) => {
+      applyJiraKeys([{ scenarioId: data.scenarioId, key: data.result.key }])
+    },
+    [applyJiraKeys],
+  )
+
+  const handleBulkDone = useCallback(
+    (status: {
+      results: Array<{ scenario_id: number; status: string; key: string | null }>
+    }) => {
+      const entries = status.results
+        .filter((r) => r.status === 'SUCCESS' && !!r.key)
+        .map((r) => ({ scenarioId: r.scenario_id, key: r.key as string }))
+      applyJiraKeys(entries)
+    },
+    [applyJiraKeys],
+  )
+
   const featureFailures = useMemo(() => {
     return pages
       .map((page) => {
@@ -341,6 +411,8 @@ export default function QAResultPage() {
             view={view}
             onSwitch={setView}
             isFailedReport={isFailedReport}
+            issuableIds={issuableIds}
+            onIssueAll={() => setIssueTarget({ kind: 'bulk' })}
           />
 
           <div className={`rep-view ${view === 'dashboard' ? 'active' : ''}`}>
@@ -370,8 +442,31 @@ export default function QAResultPage() {
               stepDetail={stepDetail}
               stepDetailLoading={stepDetailLoading}
               stepDetailError={stepDetailError}
+              onRequestIssueScenario={(scenarioId) =>
+                setIssueTarget({ kind: 'single', scenarioId })
+              }
             />
           </div>
+
+          {issueTarget?.kind === 'single' && reportId && (
+            <JiraConnectModal
+              open
+              mode="single"
+              scenarioId={issueTarget.scenarioId}
+              onClose={() => setIssueTarget(null)}
+              onIssued={handleSingleIssued}
+            />
+          )}
+          {issueTarget?.kind === 'bulk' && reportId && (
+            <JiraConnectModal
+              open
+              mode="bulk"
+              reportId={reportId}
+              scenarioIds={issuableIds}
+              onClose={() => setIssueTarget(null)}
+              onBulkDone={handleBulkDone}
+            />
+          )}
         </div>
       )}
     </div>
@@ -385,9 +480,19 @@ interface TopBarProps {
   view: RepView
   onSwitch: (v: RepView) => void
   isFailedReport: boolean
+  issuableIds: number[]
+  onIssueAll: () => void
 }
 
-function TopBar({ host, detail, view, onSwitch, isFailedReport }: TopBarProps) {
+function TopBar({
+  host,
+  detail,
+  view,
+  onSwitch,
+  isFailedReport,
+  issuableIds,
+  onIssueAll,
+}: TopBarProps) {
   return (
     <div className="rep-top-bar">
       <div className="rep-top-info">
@@ -430,27 +535,50 @@ function TopBar({ host, detail, view, onSwitch, isFailedReport }: TopBarProps) {
       {/* PDF 내보내기 버튼 — 백엔드 기능 연결 전까지 숨김 */}
       {/* <PdfMenu /> */}
 
-      <JiraConnectButton />
+      <JiraIssueButton count={issuableIds.length} onClick={onIssueAll} />
     </div>
   )
 }
 
-function JiraConnectButton() {
-  const [open, setOpen] = useState(false)
+interface JiraIssueButtonProps {
+  count: number
+  onClick: () => void
+}
+
+function JiraIssueButton({ count, onClick }: JiraIssueButtonProps) {
+  const disabled = count === 0
   return (
     <div className="rep-pdf-wrap">
       <button
         type="button"
         className="rep-pdf-icon-btn"
-        onClick={() => setOpen(true)}
-        aria-label="JIRA 티켓 연결"
+        onClick={onClick}
+        disabled={disabled}
+        aria-label={`JIRA 티켓 일괄 발급${count > 0 ? ` (${count}건)` : ''}`}
+        title={
+          disabled
+            ? '발급 가능한 시나리오가 없습니다'
+            : `실패/부분/블록 시나리오 ${count}건 일괄 발급`
+        }
+        style={{
+          width: 'auto',
+          padding: '0 16px',
+          gap: 8,
+          fontFamily: 'var(--font-body)',
+          fontSize: 13,
+          fontWeight: 700,
+          letterSpacing: '0.01em',
+          ...(disabled ? { opacity: 0.4, cursor: 'not-allowed' } : null),
+        }}
       >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07L11 5" />
-          <path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07L13 19" />
+        {/* Atlassian Jira mark — 3개 겹친 L 모양 */}
+        <svg viewBox="0 0 32 32" fill="currentColor">
+          <path d="M28.5 0H15.4c0 3.3 2.7 6 6 6h2.4v2.3c0 3.3 2.7 6 6 6V1.5c0-.8-.7-1.5-1.3-1.5z" />
+          <path d="M22 6.6H8.9c0 3.3 2.7 6 6 6h2.4v2.4c0 3.3 2.7 6 6 6V8.1c0-.8-.7-1.5-1.3-1.5z" />
+          <path d="M15.5 13.2H2.4c0 3.3 2.7 6 6 6h2.4v2.4c0 3.3 2.7 6 6 6V14.6c0-.8-.6-1.4-1.3-1.4z" />
         </svg>
+        <span>JIRA 발급{count > 0 ? ` (${count})` : ''}</span>
       </button>
-      <JiraConnectModal open={open} onClose={() => setOpen(false)} />
     </div>
   )
 }
@@ -759,6 +887,7 @@ interface ScenarioViewProps {
   stepDetail: QaStepDetail | null
   stepDetailLoading: boolean
   stepDetailError: string | null
+  onRequestIssueScenario: (scenarioId: number) => void
 }
 
 function ScenarioView({
@@ -775,6 +904,7 @@ function ScenarioView({
   stepDetail,
   stepDetailLoading,
   stepDetailError,
+  onRequestIssueScenario,
 }: ScenarioViewProps) {
   const activeSc = activeScenario?.scenario ?? null
   const activeSt = activeSteps && selectedStepIdx >= 0 ? activeSteps[selectedStepIdx] : null
@@ -992,6 +1122,7 @@ function ScenarioView({
             featureName={featureName}
             scenario={activeSc}
             steps={activeSteps}
+            onRequestIssue={() => onRequestIssueScenario(activeSc.scenarioId)}
           />
         )}
       </div>
@@ -1005,6 +1136,7 @@ interface ScenarioSummaryPanelProps {
   featureName: string
   scenario: QaScenario
   steps: QaStep[] | null
+  onRequestIssue: () => void
 }
 
 function ScenarioSummaryPanel({
@@ -1012,15 +1144,81 @@ function ScenarioSummaryPanel({
   featureName,
   scenario,
   steps,
+  onRequestIssue,
 }: ScenarioSummaryPanelProps) {
   const kind = scenarioStatus(scenario)
+  const issuable = isIssuableScenario(scenario.scenarioStatus)
   return (
     <>
       <div className="rep-detail-header">
-        <div className="rep-detail-breadcrumb">
-          <span>SC-{pad2(scenario.scenarioId)}</span>
-          <span className="sep">›</span>
-          <span>시나리오 요약</span>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <div className="rep-detail-breadcrumb">
+            <span>SC-{pad2(scenario.scenarioId)}</span>
+            <span className="sep">›</span>
+            <span>시나리오 요약</span>
+          </div>
+          {scenario.jiraIssueKey ? (
+            <span
+              title="JIRA 발급 완료"
+              style={{
+                flexShrink: 0,
+                fontFamily: 'var(--font-mono)',
+                fontSize: 12,
+                fontWeight: 700,
+                letterSpacing: '0.04em',
+                padding: '6px 10px',
+                borderRadius: 8,
+                background: 'rgba(168, 255, 217, 0.12)',
+                color: '#86efac',
+                boxShadow: 'inset 0 0 0 1px rgba(168, 255, 217, 0.3)',
+              }}
+            >
+              JIRA {scenario.jiraIssueKey}
+            </span>
+          ) : issuable ? (
+            <button
+              type="button"
+              onClick={onRequestIssue}
+              style={{
+                flexShrink: 0,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontFamily: 'var(--font-body)',
+                fontSize: 12,
+                fontWeight: 700,
+                letterSpacing: '0.02em',
+                padding: '8px 14px',
+                borderRadius: 10,
+                border: 'none',
+                cursor: 'pointer',
+                background: 'rgba(140, 205, 255, 0.12)',
+                color: '#fff',
+                boxShadow:
+                  'inset 0 0 0 1px rgba(180, 220, 255, 0.55), inset 0 1px 0 rgba(255,255,255,0.45)',
+              }}
+            >
+              <svg
+                viewBox="0 0 32 32"
+                fill="currentColor"
+                width={13}
+                height={13}
+                aria-hidden
+              >
+                <path d="M28.5 0H15.4c0 3.3 2.7 6 6 6h2.4v2.3c0 3.3 2.7 6 6 6V1.5c0-.8-.7-1.5-1.3-1.5z" />
+                <path d="M22 6.6H8.9c0 3.3 2.7 6 6 6h2.4v2.4c0 3.3 2.7 6 6 6V8.1c0-.8-.7-1.5-1.3-1.5z" />
+                <path d="M15.5 13.2H2.4c0 3.3 2.7 6 6 6h2.4v2.4c0 3.3 2.7 6 6 6V14.6c0-.8-.6-1.4-1.3-1.4z" />
+              </svg>
+              <span>JIRA 발급</span>
+            </button>
+          ) : null}
         </div>
         <div className="rep-detail-title">{scenario.scenarioName}</div>
         <div className="rep-detail-meta-row">

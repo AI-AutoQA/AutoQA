@@ -87,9 +87,8 @@ resource "aws_iam_user" "ec2_app" {
   tags = { Name = "${var.project}-ec2-app", Purpose = "Backend+CloudWatchAgent on external EC2" }
 }
 
-resource "aws_iam_user_policy" "ec2_app" {
+resource "aws_iam_policy" "ec2_app" {
   name = "${var.project}-ec2-app-policy"
-  user = aws_iam_user.ec2_app.name
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -129,6 +128,17 @@ resource "aws_iam_user_policy" "ec2_app" {
         Resource = "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${var.project}/prod/qa-creds/*"
       },
       {
+        Sid    = "SecretsUserJira"
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:CreateSecret",
+          "secretsmanager:PutSecretValue",
+          "secretsmanager:GetSecretValue",
+          "secretsmanager:DeleteSecret",
+        ]
+        Resource = "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${var.project}/prod/user-jira/*"
+      },
+      {
         Sid    = "SecretsInfraRead"
         Effect = "Allow"
         Action = ["secretsmanager:GetSecretValue"]
@@ -154,6 +164,11 @@ resource "aws_iam_user_policy" "ec2_app" {
       },
     ]
   })
+}
+
+resource "aws_iam_user_policy_attachment" "ec2_app" {
+  user       = aws_iam_user.ec2_app.name
+  policy_arn = aws_iam_policy.ec2_app.arn
 }
 
 resource "aws_iam_access_key" "ec2_app" {

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import axios from 'axios'
 import Card from '@/components/common/Card'
 import ImageLightbox from '@/components/common/ImageLightbox'
+import JiraConnectModal from '@/components/JiraConnectModal'
 import {
   qaApi,
   type QaPage,
@@ -373,6 +374,28 @@ function TopBar({ host, detail, view, onSwitch, isFailedReport }: TopBarProps) {
 
       {/* PDF 내보내기 버튼 — 백엔드 기능 연결 전까지 숨김 */}
       {/* <PdfMenu /> */}
+
+      <JiraConnectButton />
+    </div>
+  )
+}
+
+function JiraConnectButton() {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="rep-pdf-wrap">
+      <button
+        type="button"
+        className="rep-pdf-icon-btn"
+        onClick={() => setOpen(true)}
+        aria-label="JIRA 티켓 연결"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07L11 5" />
+          <path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07L13 19" />
+        </svg>
+      </button>
+      <JiraConnectModal open={open} onClose={() => setOpen(false)} />
     </div>
   )
 }

@@ -29,13 +29,12 @@ import java.util.List;
  * 시나리오 단위로 Jira 이슈 발급.
  * <p>
  * 인증 모델: Atlassian 계정 (email + token) 은 user 단위, workspace base_url 은 보고서 단위.
- * 별도 등록 endpoint 없음 — 이 발급 endpoint 가 첫 사용 시 5개 다 받아서 users / qa_report 에 저장.
+ * 단계별 흐름: user 등록은 별도 endpoint ({@code PUT /api/users/me/jira-settings}) 로 선등록.
+ * 발급 endpoint 는 미등록 사용자에게 400 응답 → 프론트가 등록 후 다시 시도.
  * <p>
  * 흐름:
  *   1. ownership 검증, status PASSED/SKIPPED 거부
- *   2. users.jira_* 비어있고 body 에 email/api_token 없음 → 400
- *      users.jira_* 채워졌고 body 에 email/api_token 있음 → 400 (이미 연동됨)
- *      users.jira_* 비어있고 body 에 email/api_token 있음 → users + Secrets Manager 저장
+ *   2. users.jira_* 미등록 → 400 "Jira 연동 필요"
  *   3. qa_report.jira_* 비어있고 body 에 base_url/project_key 없음 → 400
  *      qa_report.jira_* 채워졌고 body 에 base_url/project_key/issue_type 있음 → 400 (이미 발급된 보고서)
  *      qa_report.jira_* 비어있고 base_url + project_key 있음 → qa_report 저장 (issue_type 미입력 시 Task default)
@@ -63,8 +62,6 @@ public class QaScenarioJiraService {
 
     @Transactional
     public JiraClient.CreatedIssue issueForScenario(Long scenarioId, Long ownerUserId,
-                                                    String emailFromBody,
-                                                    String apiTokenFromBody,
                                                     String baseUrlFromBody,
                                                     String projectKeyFromBody,
                                                     String issueTypeFromBody) {
@@ -86,26 +83,11 @@ public class QaScenarioJiraService {
                     "Jira 발급은 통과/스킵 시나리오에는 불가합니다 (현재 status=" + status + ")");
         }
 
-        // Jira 연동 (users.jira_email / jira_secret_ref) 처리
+        // Jira 연동 (users.jira_email / jira_secret_ref) — 미등록이면 등록 endpoint 로 유도
         User user = userJiraSettingsService.getUser(ownerUserId);
-        boolean userAlreadyRegistered = userJiraSettingsService.isRegistered(user);
-        boolean bodyHasUserCreds = !isBlank(emailFromBody) || !isBlank(apiTokenFromBody);
-
-        if (!userAlreadyRegistered && !bodyHasUserCreds) {
+        if (!userJiraSettingsService.isRegistered(user)) {
             throw new IllegalArgumentException(
-                    "Jira 연동 필요. email 과 api_token 을 body 에 보내주세요.");
-        }
-        if (userAlreadyRegistered && bodyHasUserCreds) {
-            throw new IllegalArgumentException(
-                    "이미 Jira 연동된 사용자입니다. body 에서 email/api_token 을 제거하세요. " +
-                    "수정은 추후 별도 계정 수정 기능 사용.");
-        }
-        if (!userAlreadyRegistered) {
-            if (isBlank(emailFromBody) || isBlank(apiTokenFromBody)) {
-                throw new IllegalArgumentException(
-                        "Jira 연동 시 email 과 api_token 모두 필요합니다.");
-            }
-            userJiraSettingsService.registerFirstTime(ownerUserId, emailFromBody, apiTokenFromBody);
+                    "Jira 연동 필요. PUT /api/users/me/jira-settings 로 email/api_token 먼저 등록하세요.");
         }
 
         // 보고서 발급 정보 (qa_report.jira_*) 처리

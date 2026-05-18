@@ -266,23 +266,21 @@ public class QaController {
 
     @Operation(summary = "실패 시나리오 Jira 자동 발급",
             description = "PASSED/SKIPPED 외 시나리오만 발급 가능. " +
-                    "Jira 첫 사용 시 body 에 email + api_token, 보고서 첫 발급 시 body 에 base_url + project_key 필요. " +
-                    "issue_type 은 optional — 생략 시 Task 자동 적용 (대부분 project 가 Task 포함). " +
-                    "이미 연동된 사용자가 email/api_token 보내거나 이미 발급된 보고서가 base_url 등 보내면 400. " +
-                    "이미 발급된 시나리오는 기존 issue key 그대로 반환 (idempotent).")
+                    "미등록 사용자는 먼저 PUT /api/users/me/jira-settings 로 email/api_token 등록 필요 (400 응답 시). " +
+                    "보고서 첫 발급 시 body 에 base_url + project_key 필요 (issue_type 생략 시 Task 자동). " +
+                    "이미 발급된 보고서가 base_url 등 또 보내면 400. " +
+                    "이미 발급된 시나리오는 기존 issue key 반환 (idempotent).")
     @PostMapping("/scenarios/{scenarioId}/jira-issue")
     public ResponseEntity<ApiResponse<JiraClient.CreatedIssue>> createJiraIssueForScenario(
             @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "시나리오 ID") @PathVariable Long scenarioId,
             @RequestBody(required = false) JiraIssueCreateRequest request) {
-        String email = request == null ? null : request.getEmail();
-        String apiToken = request == null ? null : request.getApiToken();
         String baseUrl = request == null ? null : request.getBaseUrl();
         String projectKey = request == null ? null : request.getProjectKey();
         String issueType = request == null ? null : request.getIssueType();
         JiraClient.CreatedIssue issue = jiraService.issueForScenario(
                 scenarioId, userDetails.getUserId(),
-                email, apiToken, baseUrl, projectKey, issueType);
+                baseUrl, projectKey, issueType);
         return ResponseEntity.ok(ApiResponse.ok(issue));
     }
 

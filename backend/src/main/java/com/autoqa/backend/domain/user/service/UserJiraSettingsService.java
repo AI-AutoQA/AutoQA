@@ -13,8 +13,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 사용자 Atlassian 계정 (email + token) 관리.
  * <p>
- * 별도 등록 endpoint 없음 — 발급 endpoint 가 첫 사용 시 {@link #registerFirstTime} 로 저장하고,
- * 발급 시점에 {@link #getApiToken} 로 token fetch.
+ * 발급 endpoint 가 미등록 사용자에게 400 "Jira 연동 필요" 반환 → 프론트가
+ * {@code PUT /api/users/me/jira-settings} 로 먼저 등록 → 다시 발급 시도하는 단계별 흐름.
  * <p>
  * token 평문은 등록 시점에만 메모리에 있고, AWS Secrets Manager 저장 후 즉시 폐기.
  * 수정 / token rotation 은 추후 일반 "계정 수정" 기능에서 처리.
@@ -28,11 +28,17 @@ public class UserJiraSettingsService {
     private final UserJpaRepository userRepository;
     private final UserJiraSecretVault secretVault;
 
-    /** Jira 연동 안 된 user 에게 처음 등록. token 은 Secrets Manager 에, email + secret_ref 만 users 컬럼에. */
+    /**
+     * Atlassian 계정 (email + token) 첫 등록. 이미 등록된 user 면 IllegalStateException.
+     * token 은 Secrets Manager 에, email + secret_ref 만 users 컬럼에.
+     */
     @Transactional
     public void registerFirstTime(Long userId, String email, String apiToken) {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new EntityNotFoundException("User not found: " + userId));
+        if (isRegistered(user)) {
+            throw new IllegalStateException("이미 Jira 연동된 사용자입니다. 수정은 추후 별도 계정 수정 기능 사용.");
+        }
         String secretRef = secretVault.storeOrUpdate(userId, apiToken);
         user.updateJiraSettings(email, secretRef);
         log.info("User Jira settings registered (first time): userId={}, email={}", userId, email);

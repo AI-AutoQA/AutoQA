@@ -64,12 +64,16 @@ interface ReportFieldsForm {
 const POLL_INTERVAL_MS = 2000
 
 // ─── Helpers ─────────────────────────────────────────────────
+// 백엔드 message 추출.
+// attachAuthInterceptors 가 axios 에러를 plain Error(message=백엔드 message) 로 변환해서
+// reject 하므로, 주로 err 는 일반 Error 인스턴스. axios 케이스도 안전망으로 같이 처리.
 function extractMessage(err: unknown, fallback: string): string {
   if (axios.isAxiosError(err)) {
     const data = err.response?.data as { message?: string } | undefined
     return data?.message ?? err.message ?? fallback
   }
-  if (err instanceof Error) return err.message
+  if (err instanceof Error) return err.message || fallback
+  if (typeof err === 'string') return err
   return fallback
 }
 
@@ -164,15 +168,12 @@ export default function JiraConnectModal(props: Props) {
   }
 
   const handleIssueError = (err: unknown) => {
-    if (!axios.isAxiosError(err)) {
-      setFatalMessage(extractMessage(err, '발급 실패'))
-      setPhase('fatal')
-      return
-    }
+    // attachAuthInterceptors 가 axios 에러를 plain Error 로 변환해서 reject 하므로
+    // axios.isAxiosError 체크는 무의미. 메시지 키워드로만 분기.
     const message = extractMessage(err, '발급 실패')
-    // status code 에 의존하지 않고 메시지 키워드로 케이스 판별.
-    // (백엔드가 400 외 다른 status 로 보내도 안전하게 동작)
     const c = detectJiraCase(message)
+    // eslint-disable-next-line no-console
+    console.log('[Jira] error message:', message, 'detected case:', c)
     if (c === 'NEED_SETTINGS') {
       setCaseType(c)
       setPhase('need-settings')
@@ -384,7 +385,9 @@ export default function JiraConnectModal(props: Props) {
         }
       } catch (err) {
         if (cancelledRef.current || doneHandledRef.current) return
-        if (axios.isAxiosError(err) && err.response?.status === 404) {
+        const msg = extractMessage(err, '')
+        // interceptor 가 status 정보를 날리므로 message 키워드로 404/만료 판별.
+        if (/not found/i.test(msg) || /만료/.test(msg) || /존재하지 않/.test(msg)) {
           setFatalMessage('일괄 발급 작업이 만료되었거나 존재하지 않습니다.')
           setPhase('fatal')
           pollingActiveRef.current = false

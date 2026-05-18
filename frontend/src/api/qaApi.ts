@@ -447,19 +447,22 @@ interface RawScenario {
 }
 
 function normalizeErrorClassification(raw: RawScenario): Record<string, number> | null {
+  // 백엔드가 JsonNode 필드(error_classification)를 Java bean으로 잘못 직렬화하는 케이스가 있어
+  // {containerNode: true, object: true, ...} 같은 가짜 키가 섞여 오기도 한다.
+  // 원본인 _json 문자열 필드를 우선 사용하고, 숫자 값만 허용해서 boolean → 1 coercion 차단.
   const candidates = [
-    raw.errorClassification,
-    raw.error_classification,
     raw.errorClassificationJson,
     raw.error_classification_json,
+    raw.errorClassification,
+    raw.error_classification,
   ]
   for (const c of candidates) {
     const parsed = parseJsonField<Record<string, unknown>>(c)
     if (!parsed || typeof parsed !== 'object') continue
     const out: Record<string, number> = {}
     for (const [k, v] of Object.entries(parsed)) {
-      const n = Number(v)
-      if (Number.isFinite(n) && n > 0) out[k] = n
+      if (typeof v !== 'number') continue
+      if (Number.isFinite(v) && v > 0) out[k] = v
     }
     if (Object.keys(out).length > 0) return out
   }

@@ -2,6 +2,7 @@ package com.autoqa.backend.domain.qa.dto.response;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.Builder;
 import lombok.Getter;
 
@@ -60,8 +61,13 @@ public class ReportDetailResponse {
     @JsonProperty("report_json")
     private String reportJson;
 
+    @JsonProperty("suite_report")
+    private JsonNode suiteReport;
+
     @JsonProperty("metrics_json")
     private String metricsJson;
+
+    private JsonNode metrics;
 
     private String graph;
 

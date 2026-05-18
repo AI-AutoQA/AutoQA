@@ -72,6 +72,36 @@ public class QaReport {
     @Column(columnDefinition = "json")
     private String graph;
 
+    /**
+     * 이 보고서가 발급될 Atlassian workspace URL (예: https://garoo112.atlassian.net).
+     * 첫 발급 시 request 로 받아 저장 → 같은 보고서의 다음 시나리오는 자동 사용.
+     */
+    @Column(name = "jira_base_url", length = 255)
+    private String jiraBaseUrl;
+
+    /**
+     * 이 보고서에 연결된 Jira project key (예: "AUTO"). 첫 Jira 발급 시 저장됨.
+     * 이후 시나리오 발급은 자동으로 이 값 사용 — 매번 project key 보낼 필요 없음.
+     */
+    @Column(name = "jira_project_key", length = 50)
+    private String jiraProjectKey;
+
+    /** 이 보고서에 연결된 Jira issue type (예: "Bug"). 첫 발급 시 저장. */
+    @Column(name = "jira_issue_type", length = 50)
+    private String jiraIssueType;
+
+    public void setJiraBaseUrl(String jiraBaseUrl) {
+        this.jiraBaseUrl = jiraBaseUrl;
+    }
+
+    public void setJiraProjectKey(String jiraProjectKey) {
+        this.jiraProjectKey = jiraProjectKey;
+    }
+
+    public void setJiraIssueType(String jiraIssueType) {
+        this.jiraIssueType = jiraIssueType;
+    }
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false, nullable = false)
     private LocalDateTime createdAt;

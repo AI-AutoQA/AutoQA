@@ -90,6 +90,8 @@ export interface QaScenario {
   failedStepCount: number
   // playwright의 ERROR_CODES 키를 그대로 사용 — { timeout: 1, target_not_found: 2, ... }
   errorClassification: Record<string, number> | null
+  // 이미 Jira 발급된 시나리오면 issue key (예: 'AUTO-142'). 미발급은 null.
+  jiraIssueKey: string | null
 }
 
 export interface QaPageScenarios {
@@ -444,6 +446,8 @@ interface RawScenario {
   error_classification?: unknown
   errorClassificationJson?: unknown
   error_classification_json?: unknown
+  jiraIssueKey?: string | null
+  jira_issue_key?: string | null
 }
 
 function normalizeErrorClassification(raw: RawScenario): Record<string, number> | null {
@@ -483,6 +487,7 @@ function normalizeScenario(raw: RawScenario): QaScenario {
     failedStepCount:
       raw.failedStepCount ?? raw.failed_step_count ?? raw.failCount ?? raw.fail_count ?? 0,
     errorClassification: normalizeErrorClassification(raw),
+    jiraIssueKey: raw.jiraIssueKey ?? raw.jira_issue_key ?? null,
   }
 }
 

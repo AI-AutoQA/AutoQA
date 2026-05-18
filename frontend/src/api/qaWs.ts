@@ -373,3 +373,92 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
   client.activate()
   return client
 }
+
+// ─── Jira 일괄 발급 진행률 구독 ──────────────────────────────────
+// 명세: /topic/qa/jira-bulk/{job_id}
+// SCENARIO_COMPLETED 이벤트: 시나리오 1건 끝날 때마다 push
+// SUMMARY 이벤트: 전체 끝났을 때 1회 push
+//
+// reportId 기반의 connectQaSocket 과 별개로 job_id 기반의 독립 클라이언트.
+// 모달 마운트 시 activate → 완료/언마운트 시 deactivate.
+export interface JiraBulkScenarioCompletedEvent {
+  event_type: 'SCENARIO_COMPLETED'
+  scenario_id: number
+  status: 'SUCCESS' | 'SKIPPED' | 'FAILED' | string
+  key: string | null
+  url: string | null
+  error: string | null
+  done: number
+  total: number
+}
+
+export interface JiraBulkSummaryEvent {
+  event_type: 'SUMMARY'
+  total: number
+  done: number
+  success_count: number
+  skipped_count: number
+  failed_count: number
+}
+
+export type JiraBulkEvent = JiraBulkScenarioCompletedEvent | JiraBulkSummaryEvent
+
+export interface JiraBulkWsHandlers {
+  onConnect?: () => void
+  onScenarioCompleted?: (e: JiraBulkScenarioCompletedEvent) => void
+  onSummary?: (e: JiraBulkSummaryEvent) => void
+  onError?: (e: unknown) => void
+  onWebSocketClose?: () => void
+}
+
+export function subscribeJiraBulkJob(
+  jobId: string,
+  handlers: JiraBulkWsHandlers,
+): Client {
+  const client = new Client({
+    webSocketFactory: () => new SockJS('/ws') as unknown as WebSocket,
+    reconnectDelay: 4000,
+    heartbeatIncoming: 10000,
+    heartbeatOutgoing: 10000,
+    connectHeaders: buildAuthHeaders(),
+    beforeConnect: () => {
+      client.connectHeaders = buildAuthHeaders()
+    },
+    onConnect: () => {
+      const destination = `/topic/qa/jira-bulk/${jobId}`
+      client.subscribe(
+        destination,
+        (msg: IMessage) => {
+          logIncoming('jira-bulk', jobId, msg)
+          try {
+            const event = JSON.parse(msg.body) as JiraBulkEvent
+            if (event.event_type === 'SCENARIO_COMPLETED') {
+              handlers.onScenarioCompleted?.(event)
+            } else if (event.event_type === 'SUMMARY') {
+              handlers.onSummary?.(event)
+            }
+          } catch (e) {
+            handlers.onError?.(e)
+          }
+        },
+        buildSubscribeHeaders(`qa-jira-bulk-${jobId}`),
+      )
+      handlers.onConnect?.()
+    },
+    onStompError: (frame) => {
+      // eslint-disable-next-line no-console
+      console.error('[QA-WS:jira-bulk] STOMP error', frame.headers, frame.body)
+      handlers.onError?.(frame)
+    },
+    onWebSocketError: (e) => {
+      // eslint-disable-next-line no-console
+      console.error('[QA-WS:jira-bulk] WebSocket error', e)
+      handlers.onError?.(e)
+    },
+    onWebSocketClose: () => {
+      handlers.onWebSocketClose?.()
+    },
+  })
+  client.activate()
+  return client
+}

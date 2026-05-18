@@ -91,8 +91,19 @@ public class QaScenario {
     @Column(name = "recommendation", columnDefinition = "TEXT")
     private String recommendation;
 
+    /**
+     * Jira 자동 발급된 이슈 키 (예: "PROJ-123"). 같은 시나리오 중복 발급 방지용.
+     * 사용자가 보고서 화면에서 "Jira 발급" 버튼 클릭 시 생성됨. 미발급은 null.
+     */
+    @Column(name = "jira_issue_key", length = 50)
+    private String jiraIssueKey;
+
     public void setRecommendation(String recommendation) {
         this.recommendation = recommendation;
+    }
+
+    public void setJiraIssueKey(String jiraIssueKey) {
+        this.jiraIssueKey = jiraIssueKey;
     }
 
     @CreationTimestamp

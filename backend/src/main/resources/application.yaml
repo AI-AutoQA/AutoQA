@@ -46,6 +46,8 @@ management:
 autoqa:
   swagger:
     enabled: true              # 단일 토글. application-prod.yml 에서 false 로 덮음.
+  user-jira:
+    secret-prefix: ${AUTOQA_USER_JIRA_SECRET_PREFIX:autoqa/prod/user-jira/}
 
 springdoc:
   api-docs:
@@ -85,3 +87,5 @@ gms:
   model: ${GMS_MODEL:}
   fix-model: ${GMS_FIX_MODEL:}
   timeout-ms: ${GMS_TIMEOUT_MS:30000}
+
+# Jira 연결 — autoqa.user-jira.secret-prefix 위쪽 autoqa: 블록으로 통합 (YAML duplicate key 방지)

@@ -86,6 +86,8 @@ public class QaQueryService {
                 .graph(report.getGraph())
                 .pageCount(pages.size())
                 .pages(pageItems)
+                .jiraProjectKey(report.getJiraProjectKey())
+                .jiraIssueType(report.getJiraIssueType())
                 .createdAt(report.getCreatedAt())
                 .build();
     }
@@ -264,6 +266,7 @@ public class QaQueryService {
                 .errorClassificationJson(s.getErrorClassificationJson())
                 .errorClassification(jsonNodeOrNull(s.getErrorClassificationJson()))
                 .recommendation(s.getRecommendation())
+                .jiraIssueKey(s.getJiraIssueKey())
                 .createdAt(s.getCreatedAt())
                 .build();
     }

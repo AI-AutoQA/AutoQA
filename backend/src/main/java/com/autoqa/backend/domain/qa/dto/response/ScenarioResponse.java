@@ -91,6 +91,10 @@ public class ScenarioResponse {
     @JsonProperty("recommendation")
     private String recommendation;
 
+    /** 발급된 Jira 이슈 키 (예: "PROJ-123"). 미발급은 null — 프론트 버튼 활성화 판단에 사용. */
+    @JsonProperty("jira_issue_key")
+    private String jiraIssueKey;
+
     @JsonFormat(pattern = "yyyy-MM-dd'T'HH:mm:ss")
     @JsonProperty("created_at")
     private LocalDateTime createdAt;

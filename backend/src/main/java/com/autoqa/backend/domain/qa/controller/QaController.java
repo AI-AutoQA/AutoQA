@@ -20,6 +20,7 @@ import com.autoqa.backend.common.ApiResponse;
 import com.autoqa.backend.domain.qa.dto.request.AnalyzeRequest;
 import com.autoqa.backend.domain.qa.dto.request.CancelRequest;
 import com.autoqa.backend.domain.qa.dto.request.ExecuteRequest;
+import com.autoqa.backend.domain.qa.dto.request.JiraIssueCreateRequest;
 import com.autoqa.backend.domain.qa.dto.request.PageDiscoverRequest;
 import com.autoqa.backend.domain.qa.dto.request.ScenarioAddRequest;
 import com.autoqa.backend.domain.qa.dto.request.ScenarioCreateRequest;
@@ -49,6 +50,8 @@ import com.autoqa.backend.domain.qa.service.QaScenarioEditService;
 import com.autoqa.backend.domain.qa.service.QaScenarioQueryService;
 import com.autoqa.backend.domain.qa.service.QaScenarioPromptService;
 import com.autoqa.backend.domain.qa.service.QaScenarioRecommendationService;
+import com.autoqa.backend.domain.qa.service.QaScenarioJiraService;
+import com.autoqa.backend.infrastructure.external.jira.JiraClient;
 import com.autoqa.backend.domain.qa.validation.QaSuiteValidationService;
 import com.autoqa.backend.domain.qa.validation.SuiteValidationResult;
 import com.autoqa.backend.domain.auth.security.CustomUserDetails;
@@ -80,6 +83,7 @@ public class QaController {
     private final QaCancelService cancelService;
     private final QaSuiteValidationService suiteValidationService;
     private final QaScenarioRecommendationService recommendationService;
+    private final QaScenarioJiraService jiraService;
 
     // ─── 0. 파이프라인 시작 (자동 진행) ──────────────────────
 
@@ -258,6 +262,28 @@ public class QaController {
             @AuthenticationPrincipal CustomUserDetails userDetails,
             @Parameter(description = "시나리오 ID") @PathVariable Long scenarioId) {
         return ResponseEntity.ok(ApiResponse.ok(queryService.getScenario(scenarioId, userDetails.getUserId())));
+    }
+
+    @Operation(summary = "실패 시나리오 Jira 자동 발급",
+            description = "PASSED/SKIPPED 외 시나리오만 발급 가능. " +
+                    "Jira 첫 사용 시 body 에 email + api_token, 보고서 첫 발급 시 body 에 base_url + project_key 필요. " +
+                    "issue_type 은 optional — 생략 시 Task 자동 적용 (대부분 project 가 Task 포함). " +
+                    "이미 연동된 사용자가 email/api_token 보내거나 이미 발급된 보고서가 base_url 등 보내면 400. " +
+                    "이미 발급된 시나리오는 기존 issue key 그대로 반환 (idempotent).")
+    @PostMapping("/scenarios/{scenarioId}/jira-issue")
+    public ResponseEntity<ApiResponse<JiraClient.CreatedIssue>> createJiraIssueForScenario(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @Parameter(description = "시나리오 ID") @PathVariable Long scenarioId,
+            @RequestBody(required = false) JiraIssueCreateRequest request) {
+        String email = request == null ? null : request.getEmail();
+        String apiToken = request == null ? null : request.getApiToken();
+        String baseUrl = request == null ? null : request.getBaseUrl();
+        String projectKey = request == null ? null : request.getProjectKey();
+        String issueType = request == null ? null : request.getIssueType();
+        JiraClient.CreatedIssue issue = jiraService.issueForScenario(
+                scenarioId, userDetails.getUserId(),
+                email, apiToken, baseUrl, projectKey, issueType);
+        return ResponseEntity.ok(ApiResponse.ok(issue));
     }
 
     @Operation(summary = "시나리오 수정")

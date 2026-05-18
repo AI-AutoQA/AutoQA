@@ -50,8 +50,7 @@ public class QaQueryService {
 
     public List<ReportListResponse> listReports(Long ownerUserId) {
         // TODO[테스트용 비활성화]: 모든 보고서 노출. 운영 복귀 시 아래 줄로 교체.
-        // return reportRepository.findByUserIdAsListResponse(ownerUserId);
-        return reportRepository.findAllAsListResponse();
+        return reportRepository.findByUserIdAsListResponse(ownerUserId);
     }
 
     public ReportDetailResponse getReport(String reportId, Long ownerUserId) {
@@ -210,12 +209,12 @@ public class QaQueryService {
      */
     private void assertOwner(Long resourceUserId, Long callerUserId, String resourceLabel) {
         // TODO[테스트용 비활성화]: 권한 검증 일시 비활성화. 운영 복귀 시 아래 두 if 블록 주석 해제.
-        // if (callerUserId == null) {
-        //     throw new AccessDeniedException("authenticated user required: " + resourceLabel);
-        // }
-        // if (resourceUserId == null || !resourceUserId.equals(callerUserId)) {
-        //     throw new AccessDeniedException("not the owner of " + resourceLabel);
-        // }
+        if (callerUserId == null) {
+            throw new AccessDeniedException("authenticated user required: " + resourceLabel);
+        }
+        if (resourceUserId == null || !resourceUserId.equals(callerUserId)) {
+            throw new AccessDeniedException("not the owner of " + resourceLabel);
+        }
     }
 
     private QaReport getReportOrThrow(String reportId) {

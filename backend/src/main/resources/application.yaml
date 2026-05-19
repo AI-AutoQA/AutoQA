@@ -86,6 +86,6 @@ gms:
   base-url: ${GMS_BASE_URL:}
   model: ${GMS_MODEL:}
   fix-model: ${GMS_FIX_MODEL:}
-  timeout-ms: ${GMS_TIMEOUT_MS:30000}
+  timeout-ms: ${GMS_TIMEOUT_MS:60000}
 
 # Jira 연결 — autoqa.user-jira.secret-prefix 위쪽 autoqa: 블록으로 통합 (YAML duplicate key 방지)

@@ -5531,8 +5531,6 @@
   }
   .rep-chart-title em { font-style: normal; color: #86efac; }
   .rep-chart-title.violet em { color: #c4a8ff; }
-  /* feature 차트 제목 — '실패 개수' 강조는 통과(초록)가 아니므로 톤 다운 */
-  .rep-feature-chart .rep-chart-title em { color: #fda4af; }
   .rep-chart-meta {
     font-family: var(--font-mono);
     font-size: clamp(10px, 2.2cqi, 13px);
@@ -5542,6 +5540,13 @@
     text-transform: uppercase;
   }
 
+  .rep-feature-subtitle {
+    font-family: var(--font-mono);
+    font-size: clamp(10px, 2.1cqi, 12px);
+    color: rgba(200, 220, 245, 0.55);
+    margin-bottom: clamp(8px, 2cqi, 12px);
+    line-height: 1.4;
+  }
   .rep-feature-list {
     display: flex;
     flex-direction: column;
@@ -5550,6 +5555,22 @@
     min-height: 0;
     overflow-y: auto;
     padding-right: 6px;
+  }
+  .rep-tier-section {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(8px, 2.2cqi, 14px);
+    margin-top: clamp(6px, 1.6cqi, 10px);
+    padding-top: clamp(10px, 2.6cqi, 14px);
+    border-top: 1px solid rgba(140, 205, 255, 0.12);
+  }
+  .rep-tier-header {
+    font-family: var(--font-mono);
+    font-size: clamp(10px, 2.2cqi, 12px);
+    font-weight: 600;
+    color: rgba(200, 220, 245, 0.55);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
   .rep-feature-row {
     display: grid;

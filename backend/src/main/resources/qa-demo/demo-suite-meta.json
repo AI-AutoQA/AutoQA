@@ -1,0 +1,23 @@
+{
+  "reportVersion": "2.0",
+  "suiteId": "autoqa-smoke-suite",
+  "suiteName": "AutoQA smoke suite",
+  "baseURL": "https://www.autoqa.site",
+  "environment": {
+    "baseURL": "https://www.autoqa.site",
+    "locale": "ko-KR",
+    "viewport": {
+      "width": 1920,
+      "height": 1080
+    }
+  },
+  "defaults": {
+    "executionPolicy": {
+      "timeoutMs": 30000,
+      "maxStepRetries": 0
+    }
+  },
+  "scenario_count": 10,
+  "model_used": "scenario-generator",
+  "fallback": true
+}

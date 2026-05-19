@@ -1,0 +1,342 @@
+[
+  {
+    "scenarioId": "AUTOQA-SMOKE-001",
+    "title": "home page loads",
+    "description": "Home page should be reachable.",
+    "category": "smoke",
+    "priority": "P0",
+    "tags": ["@smoke", "@home"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/",
+        "timeoutMs": 30000,
+        "name": "open home",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/"
+        },
+        "timeoutMs": 5000,
+        "name": "home route is active"
+      }
+    ],
+    "reasoning": "The public landing page must remain reachable."
+  },
+  {
+    "scenarioId": "AUTOQA-SMOKE-002",
+    "title": "login page loads",
+    "description": "Login page should be reachable.",
+    "category": "smoke",
+    "priority": "P0",
+    "tags": ["@smoke", "@login"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/login",
+        "timeoutMs": 30000,
+        "name": "open login",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/login"
+        },
+        "timeoutMs": 5000,
+        "name": "login route is active"
+      }
+    ],
+    "reasoning": "Users need a stable login entry point."
+  },
+  {
+    "scenarioId": "AUTOQA-SMOKE-003",
+    "title": "forgot id page loads",
+    "description": "Forgot-id page should be reachable.",
+    "category": "smoke",
+    "priority": "P1",
+    "tags": ["@smoke", "@forgot-id"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/forgot-id",
+        "timeoutMs": 30000,
+        "name": "open forgot id",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/forgot-id"
+        },
+        "timeoutMs": 5000,
+        "name": "forgot id route is active"
+      }
+    ],
+    "reasoning": "Account recovery routes should be available."
+  },
+  {
+    "scenarioId": "AUTOQA-SMOKE-004",
+    "title": "signup page loads",
+    "description": "Signup page should be reachable.",
+    "category": "smoke",
+    "priority": "P0",
+    "tags": ["@smoke", "@signup"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/signup",
+        "timeoutMs": 30000,
+        "name": "open signup",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/signup"
+        },
+        "timeoutMs": 5000,
+        "name": "signup route is active"
+      }
+    ],
+    "reasoning": "The signup entry page is visible even though final account creation is blocked."
+  },
+  {
+    "scenarioId": "AUTOQA-SMOKE-005",
+    "title": "home to login route check",
+    "description": "Login route should remain directly accessible from the public surface.",
+    "category": "navigation",
+    "priority": "P1",
+    "tags": ["@navigation", "@login"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/login",
+        "timeoutMs": 30000,
+        "name": "open login directly",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/login"
+        },
+        "timeoutMs": 5000,
+        "name": "login direct route works"
+      }
+    ],
+    "reasoning": "Direct navigation to login should not depend on previous state."
+  },
+  {
+    "scenarioId": "AUTOQA-SMOKE-006",
+    "title": "signup direct route check",
+    "description": "Signup route should remain directly accessible.",
+    "category": "navigation",
+    "priority": "P1",
+    "tags": ["@navigation", "@signup"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/signup",
+        "timeoutMs": 30000,
+        "name": "open signup directly",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/signup"
+        },
+        "timeoutMs": 5000,
+        "name": "signup direct route works"
+      }
+    ],
+    "reasoning": "Direct access to signup should be stable for new users."
+  },
+  {
+    "scenarioId": "AUTOQA-SMOKE-007",
+    "title": "forgot password direct route check",
+    "description": "Forgot-password route should remain directly accessible.",
+    "category": "navigation",
+    "priority": "P2",
+    "tags": ["@navigation", "@forgot-password"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/forgot-password",
+        "timeoutMs": 30000,
+        "name": "open forgot password directly",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/forgot-password"
+        },
+        "timeoutMs": 5000,
+        "name": "forgot password direct route works"
+      }
+    ],
+    "reasoning": "Recovery routes should not break during navigation changes."
+  },
+  {
+    "scenarioId": "AUTOQA-SMOKE-008",
+    "title": "login refresh stability",
+    "description": "Login route should remain stable after direct load.",
+    "category": "stability",
+    "priority": "P1",
+    "tags": ["@stability", "@login"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/login",
+        "timeoutMs": 30000,
+        "name": "open login for stability check",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "waitFor",
+        "waitFor": {
+          "kind": "timeout",
+          "ms": 500
+        },
+        "timeoutMs": 1000,
+        "name": "wait briefly"
+      },
+      {
+        "stepId": "s2",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/login"
+        },
+        "timeoutMs": 5000,
+        "name": "login route remains active"
+      }
+    ],
+    "reasoning": "A short stability check catches unexpected client-side redirects."
+  },
+  {
+    "scenarioId": "AUTOQA-SMOKE-009",
+    "title": "signup refresh stability",
+    "description": "Signup route should remain stable before account creation.",
+    "category": "stability",
+    "priority": "P1",
+    "tags": ["@stability", "@signup"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/signup",
+        "timeoutMs": 30000,
+        "name": "open signup for stability check",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "waitFor",
+        "waitFor": {
+          "kind": "timeout",
+          "ms": 500
+        },
+        "timeoutMs": 1000,
+        "name": "wait briefly"
+      },
+      {
+        "stepId": "s2",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/signup"
+        },
+        "timeoutMs": 5000,
+        "name": "signup route remains active"
+      }
+    ],
+    "reasoning": "Signup should not redirect before a user submits the protected flow."
+  },
+  {
+    "scenarioId": "AUTOQA-SMOKE-010",
+    "title": "signup submit is blocked",
+    "description": "Signup completion is expected to fail because account creation is intentionally blocked.",
+    "category": "functional",
+    "priority": "P0",
+    "tags": ["@signup", "@expected-failure"],
+    "data": {},
+    "preconditions": [
+      {
+        "stepId": "pre-1",
+        "type": "goto",
+        "url": "/signup",
+        "timeoutMs": 30000,
+        "name": "open signup",
+        "waitUntil": "domcontentloaded"
+      }
+    ],
+    "steps": [
+      {
+        "stepId": "s1",
+        "type": "expect",
+        "assertion": {
+          "matcher": "toContainURL",
+          "value": "/main"
+        },
+        "timeoutMs": 5000,
+        "name": "signup completion should navigate to main"
+      }
+    ],
+    "reasoning": "This is the expected signup failure. Signup remains blocked, so the user does not reach the main page."
+  }
+]

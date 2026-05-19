@@ -154,6 +154,12 @@ public class GmsDescriptionService {
         }
     }
 
+    public boolean hasCached(String reportId) {
+        String json = stringRedisTemplate.opsForValue()
+                .get(String.format(DESCRIPTIONS_KEY_FORMAT, reportId));
+        return json != null && !json.isBlank();
+    }
+
     /** 특정 scenarioId 의 description 만 제거하고 다시 저장. 시나리오 삭제 동기화에 사용. */
     public void removeFromCache(String reportId, String scenarioId) {
         List<ScenarioDescription> cached = new ArrayList<>(loadCached(reportId));

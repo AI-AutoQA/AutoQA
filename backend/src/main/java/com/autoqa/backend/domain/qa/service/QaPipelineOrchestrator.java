@@ -67,6 +67,7 @@ public class QaPipelineOrchestrator {
     private final GmsScenarioFixerService gmsScenarioFixerService;
     private final GmsDescriptionService gmsDescriptionService;
     private final QaScenarioRecommendationService recommendationService;
+    private final QaDemoScenarioFixtureService demoScenarioFixtureService;
 
     /** 시나리오 생성 최대 시도 횟수 (처음 1회 + 자동 retry 2회). */
     private static final int MAX_SCENARIO_ATTEMPTS = 3;
@@ -114,6 +115,17 @@ public class QaPipelineOrchestrator {
                     "backend");
         });
         log.info("Orchestrator: PAGE_ANALYSIS_DONE → SCENARIO_GENERATING (attempt 1), reportId={}", reportId);
+
+        if (demoScenarioFixtureService.isEnabled()) {
+            String suiteS3Url = String.format("s3://scenario-generator/jobs/%s/result/scenarios.json", reportId);
+            log.info("Scenario generation shortcut enabled: schedule prepared scenario generation, reportId={}", reportId);
+            demoScenarioFixtureService.scheduleScenarioGeneration(
+                    reportId,
+                    suiteS3Url,
+                    analysisS3Url,
+                    () -> onScenarioGenerateDone(reportId, suiteS3Url));
+            return;
+        }
 
         try {
             analyzeService.analyze(reportId, briefS3Url, summaryS3Url);

@@ -5,6 +5,7 @@ import com.autoqa.backend.common.config.property.CorsConfigProperties;
 import com.autoqa.backend.common.config.property.EmailProperties;
 import com.autoqa.backend.common.config.property.GmsProperties;
 import com.autoqa.backend.common.config.property.JwtProperties;
+import com.autoqa.backend.common.config.property.QaDemoProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -17,7 +18,7 @@ import org.springframework.scheduling.annotation.EnableAsync;
 @EnableConfigurationProperties({
     CorsConfigProperties.class, JwtProperties.class,
     EmailProperties.class, CookieProperties.class,
-    GmsProperties.class
+    GmsProperties.class, QaDemoProperties.class
 })
 public class BackendApplication {
 

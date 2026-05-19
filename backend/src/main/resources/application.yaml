@@ -88,4 +88,11 @@ gms:
   fix-model: ${GMS_FIX_MODEL:}
   timeout-ms: ${GMS_TIMEOUT_MS:30000}
 
+qa:
+  demo:
+    enabled: ${QA_DEMO_ENABLED:false}
+    scenario-delay-ms: ${QA_DEMO_SCENARIO_DELAY_MS:60000}
+    scenarios-path: ${QA_DEMO_SCENARIOS_PATH:classpath:qa-demo/demo-scenarios.json}
+    suite-meta-path: ${QA_DEMO_SUITE_META_PATH:classpath:qa-demo/demo-suite-meta.json}
+
 # Jira 연결 — autoqa.user-jira.secret-prefix 위쪽 autoqa: 블록으로 통합 (YAML duplicate key 방지)

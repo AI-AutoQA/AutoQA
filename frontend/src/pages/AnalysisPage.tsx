@@ -20,6 +20,7 @@ import {
   type PlaywrightRealtimeEvent,
   type QaWsEvent,
 } from '@/api/qaWs'
+import { showDesktopNotification } from '@/lib/desktopNotification'
 
 interface PageType {
   name: string
@@ -822,23 +823,15 @@ export default function AnalysisPage() {
   useEffect(() => {
     if (!scenarioReady) return
     if (readyNotifiedRef.current) return
-    if (typeof window === 'undefined' || !('Notification' in window)) return
-    if (Notification.permission !== 'granted') return
     readyNotifiedRef.current = true
-    try {
-      const notification = new Notification('QA 분석 완료', {
-        body: '시나리오 검토 후 다음 단계를 진행하세요.',
-        icon: '/AutoQA_logo.png',
-        tag: `qa-ready-${reportId}`,
-      })
-      notification.onclick = () => {
-        window.focus()
-        notification.close()
+    void showDesktopNotification({
+      title: 'QA 분석 완료',
+      body: '시나리오 검토 후 다음 단계를 진행하세요.',
+      tag: `qa-ready-${reportId}`,
+      onClick: () => {
         navigate('/analysis', { state: { reportId, url: state.url } })
-      }
-    } catch {
-      // ignore
-    }
+      },
+    })
   }, [scenarioReady, reportId, navigate, state.url])
 
   // ============ WebSocket subscription driven by reportId ============

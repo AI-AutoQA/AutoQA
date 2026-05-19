@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import axios from 'axios'
 import Card from '@/components/common/Card'
@@ -6,6 +6,7 @@ import ImageLightbox from '@/components/common/ImageLightbox'
 import JiraConnectModal from '@/components/JiraConnectModal'
 import JiraReissueModal from '@/components/JiraReissueModal'
 import JiraResetModal from '@/components/JiraResetModal'
+import { showDesktopNotification } from '@/lib/desktopNotification'
 import {
   qaApi,
   type FeatureCoverage,
@@ -258,6 +259,7 @@ export default function QAResultPage() {
   const [stepDetailError, setStepDetailError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState<string | null>(null)
+  const resultNotifiedRef = useRef(false)
 
   // ---- Initial fetch ----
   useEffect(() => {
@@ -613,6 +615,33 @@ export default function QAResultPage() {
 
   const isFailedReport =
     failedCount > 0 || detail?.resultJson?.overallStatus === 'FAILED'
+
+  useEffect(() => {
+    if (!reportId || !detail || loading || fetchError) return
+    if (resultNotifiedRef.current) return
+    resultNotifiedRef.current = true
+    const title = isFailedReport ? 'QA 리포트 확인 필요' : 'QA 리포트 준비됨'
+    const body = isFailedReport
+      ? `실패 ${failedCount}건 · 경고 ${warnCount}건 · 총 ${scenarioCount}개 시나리오`
+      : `통과 ${successCount}건 · 총 ${scenarioCount}개 시나리오`
+    void showDesktopNotification({
+      title,
+      body,
+      tag: `qa-result-${reportId}`,
+      onClick: () => navigate(`/qa/result/${reportId}`),
+    })
+  }, [
+    detail,
+    failedCount,
+    fetchError,
+    isFailedReport,
+    loading,
+    navigate,
+    reportId,
+    scenarioCount,
+    successCount,
+    warnCount,
+  ])
 
   return (
     <div className="page-container max-w-[1920px] !pt-4 !pb-8">

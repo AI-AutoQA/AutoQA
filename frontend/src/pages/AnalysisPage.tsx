@@ -807,18 +807,6 @@ export default function AnalysisPage() {
     }
   }, [reportId])
 
-  // WS 마지막 이벤트가 유실되면 Redis 는 READY_TO_EXECUTE/FAILED 로 바뀌었는데
-  // 화면은 "검증 및 준비"에 머문다. AnalysisPage 가 열려 있는 동안에는
-  // pipeline-state 를 가볍게 폴링해 terminal 상태로 반드시 수렴시킨다.
-  useEffect(() => {
-    if (!reportId) return
-    const id = window.setInterval(() => {
-      if (scenarioReadyRef.current || pipelineTerminalRef.current) return
-      pipelineRefetchRef.current?.()
-    }, 2500)
-    return () => window.clearInterval(id)
-  }, [reportId])
-
   // Fire desktop notification whenever scenarioReady transitions to true
   useEffect(() => {
     if (!scenarioReady) return

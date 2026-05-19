@@ -1891,22 +1891,41 @@ const AUTH_URL_PATH_RE = /\/(login|signin|sign-in|sign_in|auth|oauth|sso|account
 const AUTH_URL_HOST_RE = /^(accounts|login|auth|sso|id|passport)\./i;
 const SAFE_DISCOVERY_CATEGORIES = new Set(['nav', 'link', 'tab', 'dropdown', 'modal', 'pagination']);
 
+// Tags that are purely decorative / inline and should never be treated as
+// stand-alone clickable-container navigation candidates.
+const DECORATIVE_TAGS = new Set(['span', 'i', 'b', 'em', 'strong', 'svg', 'path', 'img', 'picture', 'p', 'a', 'button', 'input', 'select', 'textarea']);
+
 function selectNavigationTriggerCandidates(nodes, maxCount) {
   const candidates = [];
   const seen = new Set();
 
   for (const node of nodes || []) {
     if (!node || typeof node !== 'object') continue;
-    const text = normalizeProbeText(node.text ?? node.accessibleName ?? node.label ?? '');
-    if (!text || text.length > 90) continue;
-    if (NAV_TRIGGER_BLOCK_RE.test(text)) continue;
+    const rawText = node.text ?? node.accessibleName ?? node.label ?? '';
+    const text = normalizeProbeText(rawText);
 
     const tag = String(node.tagName ?? '').toLowerCase();
     const role = String(node.role ?? '').toLowerCase();
     const category = String(node.functionalCategory ?? '').toLowerCase();
     const type = String(node.type ?? '').toLowerCase();
+
+    // SPA clickable container: a non-link/non-button element with cursor-pointer
+    // and no direct text (all content lives in child nodes). Common in React apps
+    // that use navigate() instead of <a href>. These are handled via selectorHint
+    // in resolveProbeLocator — one representative probe per unique CSS shape.
+    const isClickableContainer =
+      !text &&
+      node.visibility?.interactiveVisible === true &&
+      Array.isArray(node.classList) &&
+      node.classList.includes('cursor-pointer') &&
+      !DECORATIVE_TAGS.has(tag);
+
+    if (!text && !isClickableContainer) continue;
+    if (!isClickableContainer && text.length > 90) continue;
+    if (NAV_TRIGGER_BLOCK_RE.test(text)) continue;
+
     const nativeInteractive = tag === 'button' || tag === 'a' || role === 'button' || role === 'link' || (tag === 'input' && /^(button|submit|reset)$/i.test(type));
-    const interactive = nativeInteractive || category === 'button' || SAFE_DISCOVERY_CATEGORIES.has(category);
+    const interactive = nativeInteractive || category === 'button' || SAFE_DISCOVERY_CATEGORIES.has(category) || isClickableContainer;
     if (!interactive) continue;
 
     const hasHref = typeof node.href === 'string' && node.href.trim().length > 0;
@@ -1914,31 +1933,33 @@ function selectNavigationTriggerCandidates(nodes, maxCount) {
     const explicitSubmitWithoutHref = /^(button|input)$/i.test(tag) && type === 'submit' && !hasHref;
     if (explicitSubmitWithoutHref) continue;
 
-    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'nav' || category === 'login' || (category === 'link' && hasHref);
+    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'nav' || category === 'login' || (category === 'link' && hasHref) || isClickableContainer;
     if (!looksNavigational && !safeDiscoveryCategory) continue;
 
-    // Dedupe by normalized text + href path so buttons/links with the same label
-    // but different destinations are treated as distinct navigation candidates.
+    // Dedupe by normalized text + href path (or selectorHint for containers).
+    // All identically-styled cursor-pointer containers share the same selectorHint
+    // so only one representative probe is issued per visual shape.
     const hrefPath = hasHref ? (() => { try { return new URL(node.href, 'http://x').pathname; } catch { return node.href.trim(); } })() : '';
-    const key = `${tag}|${role}|${category}|${normalizeNavigationTriggerKey(text)}|${hrefPath}`;
+    const dedupeLabel = text || (node.selectorHint ?? tag);
+    const key = `${tag}|${role}|${category}|${normalizeNavigationTriggerKey(dedupeLabel)}|${hrefPath}`;
     if (seen.has(key)) continue;
     seen.add(key);
 
     const authSensitiveHint = /로그인|이미\s*계정|login|log\s*in|sign\s*in|already\s+have/i.test(text) || category === 'login';
-    const discoveryBonus = safeDiscoveryCategory ? 30 : 0;
+    const discoveryBonus = safeDiscoveryCategory ? 30 : isClickableContainer ? 20 : 0;
     const hrefBonus = hasHref ? 15 : 0;
-    const score = (authSensitiveHint ? 100 : 0) + discoveryBonus + hrefBonus + (tag === 'button' || role === 'button' ? 20 : 0) + Math.min(20, text.length);
+    const score = (authSensitiveHint ? 100 : 0) + discoveryBonus + hrefBonus + (tag === 'button' || role === 'button' ? 20 : 0) + Math.min(20, (text || dedupeLabel).length);
     candidates.push({
       triggerId: `nav-probe-${candidates.length + 1}`,
       action: 'click',
-      probeMode: safeDiscoveryCategory && !looksNavigational ? 'safe_discovery' : 'navigation_or_discovery',
+      probeMode: isClickableContainer ? 'safe_discovery' : (safeDiscoveryCategory && !looksNavigational ? 'safe_discovery' : 'navigation_or_discovery'),
       authSensitiveHint,
       priorityScore: score,
       target: {
         nodeId: node.nodeId ?? node.id ?? null,
         tagName: tag || null,
         role: role || null,
-        text,
+        text: text || null,
         href: node.href ?? null,
         selectorHint: node.selectorHint ?? null,
         group: node.group ?? null,
@@ -2104,30 +2125,50 @@ function compactErrorMessage(err) {
 
 async function resolveProbeLocator(page, candidate, timeoutMs = 3_000) {
   const text = candidate.target?.text;
-  if (!text) return null;
+  const selectorHint = candidate.target?.selectorHint;
 
-  const textLiteral = cssTextLiteral(text);
-  const locators = [
-    page.getByRole('button', { name: text }).first(),
-    page.getByRole('link', { name: text }).first(),
-    page.locator(`button:has-text(${textLiteral})`).first(),
-    page.locator(`[role="button"]:has-text(${textLiteral})`).first(),
-    page.locator(`a:has-text(${textLiteral})`).first(),
-    page.getByText(text, { exact: true }).first(),
-  ];
+  if (!text && !selectorHint) return null;
 
-  for (const locator of locators) {
+  if (text) {
+    const textLiteral = cssTextLiteral(text);
+    const locators = [
+      page.getByRole('button', { name: text }).first(),
+      page.getByRole('link', { name: text }).first(),
+      page.locator(`button:has-text(${textLiteral})`).first(),
+      page.locator(`[role="button"]:has-text(${textLiteral})`).first(),
+      page.locator(`a:has-text(${textLiteral})`).first(),
+      page.getByText(text, { exact: true }).first(),
+    ];
+
+    for (const locator of locators) {
+      try {
+        if ((await locator.count()) > 0 && await locator.isVisible()) return locator;
+      } catch (_) {}
+    }
+
     try {
-      if ((await locator.count()) > 0 && await locator.isVisible()) return locator;
+      return await Promise.any(locators.map(async (locator) => {
+        await locator.waitFor({ state: 'visible', timeout: timeoutMs });
+        return locator;
+      }));
     } catch (_) {}
   }
 
-  try {
-    return await Promise.any(locators.map(async (locator) => {
-      await locator.waitFor({ state: 'visible', timeout: timeoutMs });
-      return locator;
-    }));
-  } catch (_) {}
+  // Fallback for cursor-pointer containers that have no accessible text.
+  // Try the full selectorHint first, then degrade to tag.cursor-pointer.
+  if (selectorHint) {
+    const tag = candidate.target?.tagName ?? 'div';
+    const fallbacks = [
+      page.locator(selectorHint).first(),
+      page.locator(`${tag}.cursor-pointer`).first(),
+      page.locator(`.cursor-pointer`).first(),
+    ];
+    for (const locator of fallbacks) {
+      try {
+        if ((await locator.count()) > 0 && await locator.isVisible()) return locator;
+      } catch (_) {}
+    }
+  }
 
   return null;
 }

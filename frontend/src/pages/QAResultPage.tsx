@@ -4,6 +4,8 @@ import axios from 'axios'
 import Card from '@/components/common/Card'
 import ImageLightbox from '@/components/common/ImageLightbox'
 import JiraConnectModal from '@/components/JiraConnectModal'
+import JiraReissueModal from '@/components/JiraReissueModal'
+import JiraResetModal from '@/components/JiraResetModal'
 import {
   qaApi,
   type FeatureCoverage,
@@ -47,6 +49,16 @@ function urlHost(u: string): string {
   } catch {
     return u
   }
+}
+
+function buildJiraIssueUrl(
+  baseUrl: string | null | undefined,
+  issueKey: string | null | undefined,
+): string | null {
+  const base = baseUrl?.trim().replace(/\/+$/, '')
+  const key = issueKey?.trim()
+  if (!base || !key) return null
+  return `${base}/browse/${encodeURIComponent(key)}`
 }
 
 type ScenarioStatusKind = 'pass' | 'warn' | 'fail'
@@ -373,6 +385,7 @@ export default function QAResultPage() {
 
   // ---- Derived values ----
   const summaryHost = detail ? urlHost(detail.targetUrl) : ''
+  const jiraBaseUrl = detail?.jiraBaseUrl ?? null
   const allScenarios = useMemo<ActiveScenario[]>(
     () =>
       pages.flatMap((page) =>
@@ -407,6 +420,14 @@ export default function QAResultPage() {
     | { kind: 'single'; scenarioId: number }
     | { kind: 'bulk' }
   const [issueTarget, setIssueTarget] = useState<IssueTarget | null>(null)
+  // 재발급 모달 — null 이면 닫힘. 이미 발급된 시나리오 + 이전 key 를 같이 들고 옴.
+  const [reissueTarget, setReissueTarget] = useState<
+    { scenarioId: number; previousKey: string } | null
+  >(null)
+  // 보고서 단위 초기화 모달 — open 만 관리.
+  const [resetModalOpen, setResetModalOpen] = useState(false)
+  const [jiraIssueUrls, setJiraIssueUrls] = useState<Record<number, string>>({})
+
   // 발급 가능한(미발급 + 발급 가능 상태) 시나리오 ID
   const issuableIds = useMemo(
     () =>
@@ -418,14 +439,32 @@ export default function QAResultPage() {
         .map(({ scenario }) => scenario.scenarioId),
     [allScenarios],
   )
+  // 이미 발급된 Jira 키 — 보고서 초기화 모달이 사용자에게 영향 범위를 보여주는 데 사용.
+  const issuedJiraKeys = useMemo(
+    () =>
+      allScenarios
+        .map(({ scenario }) => scenario.jiraIssueKey)
+        .filter((k): k is string => !!k),
+    [allScenarios],
+  )
 
-  // 발급 성공 → scenariosByPage 캐시에 jiraIssueKey 반영 (낙관적 갱신)
+  // 발급 성공 → scenariosByPage / 현재 선택 시나리오 캐시에 jiraIssueKey 반영.
   const applyJiraKeys = useCallback(
-    (entries: Array<{ scenarioId: number; key: string }>) => {
+    (entries: Array<{ scenarioId: number; key: string; url?: string | null }>) => {
       if (entries.length === 0) return
       const keyMap = new Map<number, string>(
         entries.map((e) => [e.scenarioId, e.key]),
       )
+      const urlEntries = entries.filter((e) => !!e.url)
+      if (urlEntries.length > 0) {
+        setJiraIssueUrls((prev) => {
+          const next = { ...prev }
+          for (const e of urlEntries) {
+            if (e.url) next[e.scenarioId] = e.url
+          }
+          return next
+        })
+      }
       setScenariosByPage((prev) => {
         const next: Record<number, QaScenario[]> = {}
         for (const [pageIdStr, list] of Object.entries(prev)) {
@@ -441,28 +480,109 @@ export default function QAResultPage() {
         }
         return next
       })
+      setActiveScenario((prev) => {
+        if (!prev) return prev
+        const nextKey = keyMap.get(prev.scenario.scenarioId)
+        if (!nextKey) return prev
+        return {
+          ...prev,
+          scenario: {
+            ...prev.scenario,
+            jiraIssueKey: nextKey,
+          },
+        }
+      })
     },
     [],
   )
 
   const handleSingleIssued = useCallback(
-    (data: { scenarioId: number; result: { key: string } }) => {
-      applyJiraKeys([{ scenarioId: data.scenarioId, key: data.result.key }])
+    (data: { scenarioId: number; result: { key: string; url?: string | null } }) => {
+      applyJiraKeys([
+        {
+          scenarioId: data.scenarioId,
+          key: data.result.key,
+          url: data.result.url ?? null,
+        },
+      ])
+    },
+    [applyJiraKeys],
+  )
+
+  const handleBulkScenarioDone = useCallback(
+    (result: { scenario_id: number; status: string; key: string | null; url?: string | null }) => {
+      if (result.status !== 'SUCCESS' || !result.key) return
+      applyJiraKeys([
+        {
+          scenarioId: result.scenario_id,
+          key: result.key,
+          url: result.url ?? null,
+        },
+      ])
     },
     [applyJiraKeys],
   )
 
   const handleBulkDone = useCallback(
     (status: {
-      results: Array<{ scenario_id: number; status: string; key: string | null }>
+      results: Array<{
+        scenario_id: number
+        status: string
+        key: string | null
+        url?: string | null
+      }>
     }) => {
       const entries = status.results
         .filter((r) => r.status === 'SUCCESS' && !!r.key)
-        .map((r) => ({ scenarioId: r.scenario_id, key: r.key as string }))
+        .map((r) => ({
+          scenarioId: r.scenario_id,
+          key: r.key as string,
+          url: r.url ?? null,
+        }))
       applyJiraKeys(entries)
     },
     [applyJiraKeys],
   )
+
+  // 재발급 — 같은 scenarioId 에 새 key 를 덮어쓴다 (applyJiraKeys 가 그대로 처리).
+  const handleReissued = useCallback(
+    (data: { scenarioId: number; result: { key: string; url?: string | null } }) => {
+      applyJiraKeys([
+        {
+          scenarioId: data.scenarioId,
+          key: data.result.key,
+          url: data.result.url ?? null,
+        },
+      ])
+    },
+    [applyJiraKeys],
+  )
+
+  // 보고서 초기화 — 캐시의 모든 jiraIssueKey 를 null 로.
+  const handleResetDone = useCallback(() => {
+    setScenariosByPage((prev) => {
+      const next: Record<number, QaScenario[]> = {}
+      for (const [pageIdStr, list] of Object.entries(prev)) {
+        const pageId = Number(pageIdStr)
+        next[pageId] = list.map((sc) =>
+          sc.jiraIssueKey ? { ...sc, jiraIssueKey: null } : sc,
+        )
+      }
+      return next
+    })
+    setActiveScenario((prev) =>
+      prev
+        ? {
+            ...prev,
+            scenario: {
+              ...prev.scenario,
+              jiraIssueKey: null,
+            },
+          }
+        : prev,
+    )
+    setJiraIssueUrls({})
+  }, [])
 
   // 기능별 통과율 — playwright buildMetrics 와 동일한 태그 분류를 프론트에서도
   // 수행한다. 백엔드의 metrics.featureCoverage 가 채워져 있으면 그대로 쓰고,
@@ -517,7 +637,9 @@ export default function QAResultPage() {
             onSwitch={setView}
             isFailedReport={isFailedReport}
             issuableIds={issuableIds}
+            issuedJiraKeyCount={issuedJiraKeys.length}
             onIssueAll={() => setIssueTarget({ kind: 'bulk' })}
+            onResetJira={() => setResetModalOpen(true)}
           />
 
           <div className={`rep-view ${view === 'dashboard' ? 'active' : ''}`}>
@@ -536,6 +658,8 @@ export default function QAResultPage() {
           <div className={`rep-view ${view === 'scenarios' ? 'active' : ''}`}>
             <ScenarioView
               host={summaryHost}
+              jiraBaseUrl={jiraBaseUrl}
+              jiraIssueUrls={jiraIssueUrls}
               pages={pages}
               allScenarios={allScenarios}
               activeScenario={activeScenario}
@@ -550,6 +674,9 @@ export default function QAResultPage() {
               stepDetailError={stepDetailError}
               onRequestIssueScenario={(scenarioId) =>
                 setIssueTarget({ kind: 'single', scenarioId })
+              }
+              onRequestReissueScenario={(scenarioId, previousKey) =>
+                setReissueTarget({ scenarioId, previousKey })
               }
             />
           </div>
@@ -570,7 +697,26 @@ export default function QAResultPage() {
               reportId={reportId}
               scenarioIds={issuableIds}
               onClose={() => setIssueTarget(null)}
+              onBulkScenarioDone={handleBulkScenarioDone}
               onBulkDone={handleBulkDone}
+            />
+          )}
+          {reissueTarget && (
+            <JiraReissueModal
+              open
+              scenarioId={reissueTarget.scenarioId}
+              previousKey={reissueTarget.previousKey}
+              onClose={() => setReissueTarget(null)}
+              onReissued={handleReissued}
+            />
+          )}
+          {resetModalOpen && reportId && (
+            <JiraResetModal
+              open
+              reportId={reportId}
+              issuedKeys={issuedJiraKeys}
+              onClose={() => setResetModalOpen(false)}
+              onResetDone={handleResetDone}
             />
           )}
         </div>
@@ -587,7 +733,9 @@ interface TopBarProps {
   onSwitch: (v: RepView) => void
   isFailedReport: boolean
   issuableIds: number[]
+  issuedJiraKeyCount: number
   onIssueAll: () => void
+  onResetJira: () => void
 }
 
 function TopBar({
@@ -597,7 +745,9 @@ function TopBar({
   onSwitch,
   isFailedReport,
   issuableIds,
+  issuedJiraKeyCount,
   onIssueAll,
+  onResetJira,
 }: TopBarProps) {
   return (
     <div className="rep-top-bar">
@@ -642,6 +792,9 @@ function TopBar({
       {/* <PdfMenu /> */}
 
       <JiraIssueButton count={issuableIds.length} onClick={onIssueAll} />
+      {issuedJiraKeyCount > 0 && (
+        <JiraResetButton count={issuedJiraKeyCount} onClick={onResetJira} />
+      )}
     </div>
   )
 }
@@ -684,6 +837,53 @@ function JiraIssueButton({ count, onClick }: JiraIssueButtonProps) {
           <path d="M15.5 13.2H2.4c0 3.3 2.7 6 6 6h2.4v2.4c0 3.3 2.7 6 6 6V14.6c0-.8-.6-1.4-1.3-1.4z" />
         </svg>
         <span>JIRA 발급{count > 0 ? ` (${count})` : ''}</span>
+      </button>
+    </div>
+  )
+}
+
+interface JiraResetButtonProps {
+  count: number
+  onClick: () => void
+}
+
+function JiraResetButton({ count, onClick }: JiraResetButtonProps) {
+  return (
+    <div className="rep-pdf-wrap">
+      <button
+        type="button"
+        className="rep-pdf-icon-btn"
+        onClick={onClick}
+        aria-label={`JIRA 발급 초기화 (${count}건)`}
+        title={`발급된 JIRA 키 ${count}건 초기화`}
+        style={{
+          width: 'auto',
+          padding: '0 14px',
+          gap: 8,
+          fontFamily: 'var(--font-body)',
+          fontSize: 13,
+          fontWeight: 700,
+          letterSpacing: '0.01em',
+          background: 'rgba(255, 134, 153, 0.12)',
+          boxShadow:
+            'inset 0 0 0 1px rgba(255,134,153,0.45), inset 0 1px 0 rgba(255,255,255,0.24)',
+        }}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M3 6h18" />
+          <path d="M8 6V4h8v2" />
+          <path d="M19 6l-1 14H6L5 6" />
+          <path d="M10 11v5" />
+          <path d="M14 11v5" />
+        </svg>
+        <span>JIRA 초기화 ({count})</span>
       </button>
     </div>
   )
@@ -1003,6 +1203,8 @@ function DashboardView({
 // ============ Scenario view (3 panel) ============
 interface ScenarioViewProps {
   host: string
+  jiraBaseUrl: string | null
+  jiraIssueUrls: Record<number, string>
   pages: QaPage[]
   allScenarios: ActiveScenario[]
   activeScenario: ActiveScenario | null
@@ -1016,10 +1218,13 @@ interface ScenarioViewProps {
   stepDetailLoading: boolean
   stepDetailError: string | null
   onRequestIssueScenario: (scenarioId: number) => void
+  onRequestReissueScenario: (scenarioId: number, previousKey: string) => void
 }
 
 function ScenarioView({
   host,
+  jiraBaseUrl,
+  jiraIssueUrls,
   pages,
   allScenarios,
   activeScenario,
@@ -1033,6 +1238,7 @@ function ScenarioView({
   stepDetailLoading,
   stepDetailError,
   onRequestIssueScenario,
+  onRequestReissueScenario,
 }: ScenarioViewProps) {
   const activeSc = activeScenario?.scenario ?? null
   const activeSt = activeSteps && selectedStepIdx >= 0 ? activeSteps[selectedStepIdx] : null
@@ -1250,7 +1456,16 @@ function ScenarioView({
             featureName={featureName}
             scenario={activeSc}
             steps={activeSteps}
+            jiraIssueUrl={
+              jiraIssueUrls[activeSc.scenarioId] ??
+              buildJiraIssueUrl(jiraBaseUrl, activeSc.jiraIssueKey)
+            }
             onRequestIssue={() => onRequestIssueScenario(activeSc.scenarioId)}
+            onRequestReissue={() => {
+              if (activeSc.jiraIssueKey) {
+                onRequestReissueScenario(activeSc.scenarioId, activeSc.jiraIssueKey)
+              }
+            }}
           />
         )}
       </div>
@@ -1264,7 +1479,9 @@ interface ScenarioSummaryPanelProps {
   featureName: string
   scenario: QaScenario
   steps: QaStep[] | null
+  jiraIssueUrl: string | null
   onRequestIssue: () => void
+  onRequestReissue: () => void
 }
 
 function ScenarioSummaryPanel({
@@ -1272,7 +1489,9 @@ function ScenarioSummaryPanel({
   featureName,
   scenario,
   steps,
+  jiraIssueUrl,
   onRequestIssue,
+  onRequestReissue,
 }: ScenarioSummaryPanelProps) {
   const kind = scenarioStatus(scenario)
   const issuable = isIssuableScenario(scenario.scenarioStatus)
@@ -1293,23 +1512,78 @@ function ScenarioSummaryPanel({
             <span>시나리오 요약</span>
           </div>
           {scenario.jiraIssueKey ? (
-            <span
-              title="JIRA 발급 완료"
+            <div
               style={{
                 flexShrink: 0,
-                fontFamily: 'var(--font-mono)',
-                fontSize: 12,
-                fontWeight: 700,
-                letterSpacing: '0.04em',
-                padding: '6px 10px',
-                borderRadius: 8,
-                background: 'rgba(168, 255, 217, 0.12)',
-                color: '#86efac',
-                boxShadow: 'inset 0 0 0 1px rgba(168, 255, 217, 0.3)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
               }}
             >
-              JIRA {scenario.jiraIssueKey}
-            </span>
+              {jiraIssueUrl ? (
+                <a
+                  href={jiraIssueUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="JIRA 에서 보기"
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    letterSpacing: '0.04em',
+                    padding: '6px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(168, 255, 217, 0.12)',
+                    color: '#86efac',
+                    boxShadow: 'inset 0 0 0 1px rgba(168, 255, 217, 0.3)',
+                    textDecoration: 'none',
+                  }}
+                >
+                  {scenario.jiraIssueKey} ↗
+                </a>
+              ) : (
+                <span
+                  title="JIRA 발급 완료"
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    letterSpacing: '0.04em',
+                    padding: '6px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(168, 255, 217, 0.12)',
+                    color: '#86efac',
+                    boxShadow: 'inset 0 0 0 1px rgba(168, 255, 217, 0.3)',
+                  }}
+                >
+                  JIRA {scenario.jiraIssueKey}
+                </span>
+              )}
+              {issuable && (
+                <button
+                  type="button"
+                  onClick={onRequestReissue}
+                  title="같은 프로젝트 설정으로 새 JIRA 이슈를 생성"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontFamily: 'var(--font-body)',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    padding: '7px 10px',
+                    borderRadius: 8,
+                    border: 'none',
+                    cursor: 'pointer',
+                    background: 'rgba(140, 205, 255, 0.1)',
+                    color: '#fff',
+                    boxShadow: 'inset 0 0 0 1px rgba(180, 220, 255, 0.35)',
+                  }}
+                >
+                  재발급
+                </button>
+              )}
+            </div>
           ) : issuable ? (
             <button
               type="button"

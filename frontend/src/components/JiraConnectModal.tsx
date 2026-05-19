@@ -36,6 +36,7 @@ type BulkProps = BaseProps & {
   mode: 'bulk'
   reportId: string | number
   scenarioIds?: number[]
+  onBulkScenarioDone?: (result: JiraBulkScenarioResult) => void
   onBulkDone?: (status: JiraBulkJobStatus) => void
 }
 type Props = SingleProps | BulkProps
@@ -334,6 +335,15 @@ export default function JiraConnectModal(props: Props) {
       },
       onScenarioCompleted: (e) => {
         if (cancelledRef.current || doneHandledRef.current) return
+        if (propsRef.current.mode === 'bulk') {
+          propsRef.current.onBulkScenarioDone?.({
+            scenario_id: e.scenario_id,
+            status: e.status,
+            key: e.key,
+            url: e.url,
+            error: e.error,
+          })
+        }
         setBulkStatus((prev) => mergeScenarioEvent(prev, e, jobId))
       },
       onSummary: (e) => {

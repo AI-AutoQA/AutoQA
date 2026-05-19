@@ -15,7 +15,7 @@ function log(msg) { console.log(`[qa] ${msg}`); }
  * @param {object} params
  * @param {string} [params.outputDir]  – per-scenario output directory for screenshots
  */
-export async function runScenario({ suite, scenario, analysisReport, defaults, credentials, page, validationWarnings = [], outputDir, telemetry = null, onEvent = null, scenarioIndex = null }) {
+export async function runScenario({ suite, scenario, analysisReport, defaults, credentials, page, validationWarnings = [], outputDir, telemetry = null, onEvent = null, scenarioIndex = null, artifactUploader = null }) {
   const startedAt    = new Date().toISOString();
   const elementMap   = buildAnalysisElementMap(analysisReport);
   const state        = new RuntimeState({ data: scenario.data ?? {}, credentials: credentials ?? {} });
@@ -46,6 +46,7 @@ export async function runScenario({ suite, scenario, analysisReport, defaults, c
       telemetry,
       scenario,
       scenarioIndex,
+      artifactUploader,
       totalSteps,
       stepOffset: 0,
     });
@@ -54,6 +55,7 @@ export async function runScenario({ suite, scenario, analysisReport, defaults, c
       telemetry,
       scenario,
       scenarioIndex,
+      artifactUploader,
       totalSteps,
       stepOffset: preconditions.length,
     });
@@ -196,7 +198,18 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
       phase,
       stepIndex: absoluteStepIndex,
     });
+    let screenshotUrl = null;
     if (screenshotArtifact) {
+      const uploaded = await uploadRealtimeArtifact(realtime, {
+        filePath: screenshotArtifact.path,
+        type: screenshotArtifact.type,
+        label: screenshotArtifact.label,
+        isFailureArtifact: isFailureLikeStatus(result.status),
+      }, result);
+      if (uploaded?.s3Url) screenshotArtifact.s3Url = uploaded.s3Url;
+      if (uploaded?.contentType) screenshotArtifact.contentType = uploaded.contentType;
+      screenshotUrl = uploaded?.presignedUrl ?? null;
+
       result.artifacts = result.artifacts ?? [];
       result.artifacts.push(screenshotArtifact);
       log(`┃     📷 스크린샷 저장 → ${screenshotArtifact.fileName}`);
@@ -210,6 +223,7 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
       result,
       retryCount: stepRetryCount,
       absoluteStepIndex,
+      screenshotUrl,
     });
 
     if (result.status === 'failed' && (result.required ?? true) && defaults.stopOnFailure) {
@@ -221,7 +235,7 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
   return results;
 }
 
-async function emitStepRealtime(realtime, { eventType, phase, step, result = null, retryCount = 0, maxRetries = null, absoluteStepIndex }) {
+async function emitStepRealtime(realtime, { eventType, phase, step, result = null, retryCount = 0, maxRetries = null, absoluteStepIndex, screenshotUrl = null }) {
   if (typeof realtime.onEvent !== 'function') return;
   const totalSteps = realtime.totalSteps ?? null;
   const current = eventType === 'EXECUTION_STEP_STARTED'
@@ -232,6 +246,7 @@ async function emitStepRealtime(realtime, { eventType, phase, step, result = nul
     stepIndex: absoluteStepIndex,
     retryCount: retryCount ?? result?.retryCount ?? 0,
     maxRetries,
+    screenshotUrl,
   });
   const log = buildStepLog(eventType, realtime.scenario, stepSummary);
 
@@ -256,7 +271,7 @@ async function emitStepRealtime(realtime, { eventType, phase, step, result = nul
   }).catch(() => {});
 }
 
-function summarizeStepForRealtime(step, result, { phase, stepIndex, retryCount, maxRetries }) {
+function summarizeStepForRealtime(step, result, { phase, stepIndex, retryCount, maxRetries, screenshotUrl }) {
   const status = result?.status ?? 'running';
   const failure = buildFailureForRealtime(step, result);
   const effectiveRetryCount = result?.retryCount ?? retryCount ?? 0;
@@ -269,8 +284,26 @@ function summarizeStepForRealtime(step, result, { phase, stepIndex, retryCount, 
     durationMs: result?.durationMs ?? null,
     retryCount: effectiveRetryCount > 0 ? effectiveRetryCount : null,
     maxRetries,
+    screenshotUrl,
     failure,
   });
+}
+
+async function uploadRealtimeArtifact(realtime, artifact, result) {
+  if (typeof realtime.artifactUploader !== 'function') return null;
+
+  try {
+    return await realtime.artifactUploader({
+      scenarioId: realtime.scenario?.scenarioId ?? null,
+      ...artifact,
+    });
+  } catch (err) {
+    const message = String(err?.message ?? err ?? 'unknown artifact upload error');
+    result.logs = Array.isArray(result.logs) ? result.logs : [];
+    result.logs.push(`artifact upload failed: ${message}`);
+    console.warn(`[qa] artifact upload failed (${artifact?.label ?? artifact?.filePath ?? 'artifact'}): ${message}`);
+    return null;
+  }
 }
 
 function buildFailureForRealtime(step, result) {

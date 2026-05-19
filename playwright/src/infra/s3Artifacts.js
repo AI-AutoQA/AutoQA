@@ -68,6 +68,68 @@ export async function uploadFileArtifact({ jobId, stage, fileName, filePath, key
   return buildS3Url(bucket, objectKey);
 }
 
+export async function uploadQaExecutionArtifactImmediate({
+  jobId,
+  scenarioId,
+  filePath,
+  type,
+  label,
+  isFailureArtifact = false,
+  expiresIn = 3600,
+}) {
+  if (!filePath) return null;
+
+  const localPath = resolveLocalArtifactPath(filePath);
+  try {
+    await stat(localPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      console.warn(`[S3] QA execution artifact not found, skipping: ${toPosixPath(filePath)}`);
+      return null;
+    }
+    throw error;
+  }
+
+  const bucket = resolveBucket();
+  const prefix = buildArtifactPrefix(jobId, 'execute');
+  const artifactType = type || inferArtifactType(localPath);
+  const contentType = contentTypeForFile(localPath);
+  const fileName = path.posix.basename(toPosixPath(localPath));
+  const objectKey = [
+    prefix,
+    'scenarios',
+    safeKeySegment(scenarioId ?? 'scenario'),
+    artifactDirectory(artifactType),
+    safeKeySegment(fileName),
+  ].join('/');
+
+  const s3Url = await uploadFileArtifact({
+    jobId,
+    stage: 'execute',
+    fileName,
+    filePath: localPath,
+    key: objectKey,
+    contentType,
+  });
+  const presignedUrl = await getSignedUrl(
+    s3Client,
+    new GetObjectCommand({ Bucket: bucket, Key: objectKey }),
+    { expiresIn },
+  );
+
+  return {
+    type: artifactType,
+    scenarioId: scenarioId ?? null,
+    fileName,
+    label: label ?? null,
+    localPath: toPosixPath(filePath),
+    s3Url,
+    presignedUrl,
+    contentType,
+    isFailureArtifact,
+  };
+}
+
 export async function fetchJsonArtifact(s3Url) {
   const { bucket, key } = parseS3Url(s3Url);
   const response = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
@@ -178,11 +240,11 @@ export async function uploadQaExecutionArtifacts({ jobId, suiteReport }) {
     const scenarioId = scenarioReport?.scenarioId ?? 'scenario';
     const scenarioArtifacts = [];
 
-    const uploadScenarioFile = async ({ filePath, type, label, isFailureArtifact = false }) => {
-      if (!filePath) return null;
+    const uploadScenarioFile = async ({ filePath, type, label, existingS3Url = null, fileName: providedFileName = null, isFailureArtifact = false }) => {
+      if (!filePath && !existingS3Url) return null;
 
-      const localPath = resolveLocalArtifactPath(filePath);
-      const cacheKey = path.resolve(localPath);
+      const localPath = filePath ? resolveLocalArtifactPath(filePath) : null;
+      const cacheKey = localPath ? path.resolve(localPath) : existingS3Url;
       if (uploadedByPath.has(cacheKey)) {
         const cached = uploadedByPath.get(cacheKey);
         scenarioArtifacts.push(cached);
@@ -190,19 +252,21 @@ export async function uploadQaExecutionArtifacts({ jobId, suiteReport }) {
         return cached;
       }
 
-      try {
-        await stat(localPath);
-      } catch (error) {
-        if (error.code === 'ENOENT') {
-          console.warn(`[S3] QA execution artifact not found, skipping: ${toPosixPath(filePath)}`);
-          return null;
+      if (!existingS3Url) {
+        try {
+          await stat(localPath);
+        } catch (error) {
+          if (error.code === 'ENOENT') {
+            console.warn(`[S3] QA execution artifact not found, skipping: ${toPosixPath(filePath)}`);
+            return null;
+          }
+          throw error;
         }
-        throw error;
       }
 
-      const artifactType = type || inferArtifactType(localPath);
-      const contentType = contentTypeForFile(localPath);
-      const fileName = path.posix.basename(toPosixPath(localPath));
+      const artifactType = type || (localPath ? inferArtifactType(localPath) : inferArtifactType(providedFileName ?? ''));
+      const contentType = localPath ? contentTypeForFile(localPath) : contentTypeForFile(providedFileName ?? '');
+      const fileName = providedFileName || (localPath ? path.posix.basename(toPosixPath(localPath)) : 'artifact');
       const objectKey = [
         prefix,
         'scenarios',
@@ -211,21 +275,21 @@ export async function uploadQaExecutionArtifacts({ jobId, suiteReport }) {
         safeKeySegment(fileName),
       ].join('/');
 
-      const s3Url = await uploadFileArtifact({
+      const s3Url = existingS3Url ?? (await uploadFileArtifact({
         jobId,
         stage: 'execute',
         fileName,
         filePath: localPath,
         key: objectKey,
         contentType,
-      });
+      }));
 
       const artifact = {
         type: artifactType,
         scenarioId,
         fileName,
         label: label ?? null,
-        localPath: toPosixPath(filePath),
+        localPath: filePath ? toPosixPath(filePath) : null,
         s3Url,
         contentType,
         isFailureArtifact,
@@ -248,6 +312,8 @@ export async function uploadQaExecutionArtifacts({ jobId, suiteReport }) {
         filePath: scenarioReport.videoPath,
         type: 'video',
         label: 'scenario recording',
+        existingS3Url: scenarioReport.videoS3Url ?? scenarioReport.videoArtifact?.s3Url ?? null,
+        fileName: scenarioReport.videoArtifact?.fileName ?? null,
         isFailureArtifact: scenarioReport.status === 'failed',
       });
       if (videoArtifact) {
@@ -267,6 +333,8 @@ export async function uploadQaExecutionArtifacts({ jobId, suiteReport }) {
           filePath: artifact?.path,
           type: artifact?.type,
           label: artifact?.label,
+          existingS3Url: artifact?.s3Url ?? null,
+          fileName: artifact?.fileName ?? null,
           isFailureArtifact: isFailureScreenshotArtifact(artifact, stepResult),
         });
         nextStep.artifacts.push(uploaded ? { ...artifact, s3Url: uploaded.s3Url } : artifact);

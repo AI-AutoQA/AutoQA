@@ -32,7 +32,7 @@ function makeLogger() {
   return { log, lines };
 }
 
-export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, storageStatePath = null, headless, stopOnFailure, maxParallelScenarios, record = true, runType, selection, onEvent = null } = {}) {
+export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, storageStatePath = null, headless, stopOnFailure, maxParallelScenarios, record = true, runType, selection, onEvent = null, artifactUploader = null } = {}) {
   const { log, lines: executionLog } = makeLogger();
   const emit = async (event) => {
     if (typeof onEvent !== 'function') return;
@@ -171,6 +171,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     });
 
     let report;
+    let videoUrl = null;
     try {
       const ctx = await createScenarioContext(browser, contextDefaults, {
         videoDir,
@@ -189,6 +190,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
           telemetry:          ctx.telemetry,
           onEvent:            emit,
           scenarioIndex:      indexInBatch + 1,
+          artifactUploader,
         });
         report = result.report;
       } finally {
@@ -197,6 +199,26 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
           log(`┃  🎬 영상 저장 완료 → ${videoPath}`);
           report = report ?? {};
           report.videoPath = videoPath.replace(/\\/g, '/');
+          const uploaded = await uploadScenarioVideoArtifact({
+            artifactUploader,
+            scenarioId: scenario.scenarioId,
+            videoPath: report.videoPath,
+            isFailureArtifact: report.status === 'failed',
+          });
+          if (uploaded?.s3Url) {
+            report.videoS3Url = uploaded.s3Url;
+            report.videoArtifact = {
+              type: uploaded.type,
+              scenarioId: uploaded.scenarioId,
+              fileName: uploaded.fileName,
+              label: uploaded.label,
+              localPath: uploaded.localPath,
+              s3Url: uploaded.s3Url,
+              contentType: uploaded.contentType,
+              isFailureArtifact: uploaded.isFailureArtifact,
+            };
+          }
+          videoUrl = uploaded?.presignedUrl ?? null;
         }
         if (traceOutputPath) {
           try {
@@ -242,6 +264,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
         authMode: scenarioAuthMode,
         status: report.status ?? null,
         durationMs: report.durationMs ?? null,
+        ...(videoUrl ? { videoUrl } : {}),
       },
     });
 
@@ -303,6 +326,24 @@ function normalizeRealtimeStatus(status) {
       return 'BLOCKED';
     default:
       return 'FAILED';
+  }
+}
+
+async function uploadScenarioVideoArtifact({ artifactUploader, scenarioId, videoPath, isFailureArtifact }) {
+  if (typeof artifactUploader !== 'function') return null;
+
+  try {
+    return await artifactUploader({
+      scenarioId,
+      filePath: videoPath,
+      type: 'video',
+      label: 'scenario recording',
+      isFailureArtifact,
+    });
+  } catch (err) {
+    const message = String(err?.message ?? err ?? 'unknown artifact upload error');
+    console.warn(`[qa] video upload failed (${scenarioId ?? 'scenario'}): ${message}`);
+    return null;
   }
 }
 

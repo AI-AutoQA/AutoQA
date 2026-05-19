@@ -167,12 +167,12 @@ SERVER_ENV = {
     'MAX_PAGES':                      '200',
 
     # BFS 한 frontier 레벨에서 동시에 분석할 최대 페이지 수 (코드 기본값: 3)
-    # Chromium 인스턴스당 ~400 MB 소모 → 4 vCPU 기준 5개가 적절
-    'MAX_PARALLEL_PAGES':             '5',
+    # Chromium 인스턴스당 ~400 MB 이상 소모 → CPU-only 서버에서는 2개로 제한
+    'MAX_PARALLEL_PAGES':             '2',
 
     # phase3 링크 유효성 검사(preflight)의 최대 동시 HTTP 요청 수 (코드 기본값: 8)
-    # 렌더링 없는 I/O-bound 작업이므로 CPU 코어 대비 여유 있게 상향
-    'MAX_PARALLEL_PREFLIGHT_CHECKS':  '16',
+    # 렌더링 없는 I/O-bound 작업이지만 QA 실행과 겹치므로 8개로 제한
+    'MAX_PARALLEL_PREFLIGHT_CHECKS':  '8',
 
     # ── crawl.js: API 입력 validation 상한 오버라이드 ────────────────────────
     # 클라이언트가 요청 본문에 전달할 수 있는 crawlOptions 최댓값.
@@ -182,10 +182,13 @@ SERVER_ENV = {
     'CRAWL_MAX_PAGES_LIMIT':          '500',
 
     # maxParallelPages 허용 상한 (코드 기본 상한: 8)
-    'CRAWL_MAX_PARALLEL_PAGES_LIMIT': '16',
+    'CRAWL_MAX_PARALLEL_PAGES_LIMIT': '6',
 
     # maxParallelPreflightChecks 허용 상한 (코드 기본 상한: 16)
-    'CRAWL_MAX_PREFLIGHT_LIMIT':      '32',
+    'CRAWL_MAX_PREFLIGHT_LIMIT':      '16',
+
+    'CRAWL_REQUEST_DELAY_MS':         '1000',
+    'BLOCK_ANALYSIS_RESOURCES':       'false',
 
     # robots.txt Disallow 규칙 무시 — 내부/소유 대상 사이트 크롤 시 불필요한 차단 방지
     # (코드 기본값: true → 서버에서는 false로 오버라이드)
@@ -196,16 +199,18 @@ SERVER_ENV = {
     # suite.defaults 또는 API 요청의 maxParallelScenarios 가 명시되면 그것이 우선입니다.
 
     # runType 미지정 시 기본 최대 병렬 시나리오 수 (코드 기본값: 1)
-    'QA_MAX_PARALLEL_SCENARIOS':      '4',
+    'QA_MAX_PARALLEL_SCENARIOS':      '2',
 
     # smoke — 핵심 흐름만 빠르게, 첫 실패 시 중단 (코드 기본값: 4)
-    'QA_PARALLEL_SMOKE':              '6',
+    'QA_PARALLEL_SMOKE':              '3',
 
     # regression — 변경 영향 범위 검증, 실패해도 계속 (코드 기본값: 2)
-    'QA_PARALLEL_REGRESSION':         '4',
+    'QA_PARALLEL_REGRESSION':         '2',
 
     # full — 전체 스위트 실행, 2회 재시도 포함 (코드 기본값: 2)
-    'QA_PARALLEL_FULL':               '2',
+    'QA_PARALLEL_FULL':               '1',
+    'QA_SCREENSHOT_RETRY_COUNT':      '2',
+    'QA_SCREENSHOT_RETRY_DELAY_MS':   '250',
     # e2e는 단일 흐름을 순서대로 실행해야 하므로 항상 1 (환경변수 미지원)
 }
 

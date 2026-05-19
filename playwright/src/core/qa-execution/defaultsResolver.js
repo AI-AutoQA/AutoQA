@@ -32,8 +32,10 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
     viewport:      scenarioOverrides.viewport      ?? suite?.environment?.viewport ?? suiteDefaults.viewport ?? { width: 1280, height: 800 },
     locale:        scenarioOverrides.locale        ?? suite?.environment?.locale   ?? suiteDefaults.locale   ?? 'ko-KR',
     timezone:      scenarioOverrides.timezone      ?? suite?.environment?.timezoneId ?? suiteDefaults.timezone ?? 'Asia/Seoul',
-    captureOnFailure:   scenarioOverrides.captureOnFailure  ?? true,
-    captureOnSuccess:   scenarioOverrides.captureOnSuccess  ?? true,
+    captureOnFailure:   scenarioOverrides.captureOnFailure  ?? policy.captureOnFailure  ?? suiteDefaults.captureOnFailure  ?? true,
+    captureOnSuccess:   scenarioOverrides.captureOnSuccess  ?? policy.captureOnSuccess  ?? suiteDefaults.captureOnSuccess  ?? true,
+    screenshotRetryCount:   scenarioOverrides.screenshotRetryCount   ?? policy.screenshotRetryCount   ?? suiteDefaults.screenshotRetryCount   ?? parseInt(process.env.QA_SCREENSHOT_RETRY_COUNT || '2', 10),
+    screenshotRetryDelayMs: scenarioOverrides.screenshotRetryDelayMs ?? policy.screenshotRetryDelayMs ?? suiteDefaults.screenshotRetryDelayMs ?? parseInt(process.env.QA_SCREENSHOT_RETRY_DELAY_MS || '250', 10),
     saveVideoOnFailure: scenarioOverrides.saveVideoOnFailure ?? suiteDefaults.reporting?.saveVideoOnFailure ?? false,
     saveTrace:          scenarioOverrides.saveTrace          ?? suiteDefaults.reporting?.saveTrace          ?? false,
     safety: {

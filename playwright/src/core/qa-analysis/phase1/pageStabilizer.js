@@ -468,6 +468,8 @@ async function _detectBlockersAndButtons(page, params) {
       if (style.visibility  === 'hidden')  continue;
       if (style.visibility  === 'collapse') continue;
       if (parseFloat(style.opacity) < 0.05) continue;
+      if (style.pointerEvents === 'none') continue;
+      if ((el.getAttribute('aria-hidden') || '').toLowerCase() === 'true') continue;
 
       // Skip elements we already hid in a previous stabilization run
       if (el.getAttribute('data-stabilizer-hidden')) continue;
@@ -480,6 +482,7 @@ async function _detectBlockersAndButtons(page, params) {
       const coverW = rect.width  / vw;
       const coverH = rect.height / vh;
       const zIndex = parseInt(style.zIndex) || 0;
+      if (zIndex < 0) continue;
 
       // ── Composite scoring ──────────────────────────────────────────────
       const reasons = [];
@@ -692,6 +695,8 @@ async function _checkPageReady(page, { coverageThreshold, minZIndex }) {
       if (style.display    === 'none')    continue;
       if (style.visibility === 'hidden')  continue;
       if (parseFloat(style.opacity) < 0.05) continue;
+      if (style.pointerEvents === 'none') continue;
+      if ((el.getAttribute('aria-hidden') || '').toLowerCase() === 'true') continue;
       // Skip elements already neutralized by Stage 4
       if (el.getAttribute('data-stabilizer-hidden')) continue;
 
@@ -699,6 +704,7 @@ async function _checkPageReady(page, { coverageThreshold, minZIndex }) {
       const coverW = rect.width  / vw;
       const coverH = rect.height / vh;
       const zIndex = parseInt(style.zIndex) || 0;
+      if (zIndex < 0) continue;
 
       if (coverW > threshold && coverH > threshold && zIndex >= minZIndex) {
         const tag  = el.tagName.toLowerCase();

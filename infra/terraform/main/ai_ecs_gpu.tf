@@ -378,6 +378,8 @@ resource "aws_ecs_task_definition" "ai_gpu_worker" {
       { name = "BATCH_MAX_NEW_TOKENS", value = "2000" },
       { name = "BATCH_MAX_INPUT_CHARS", value = "5000" },
       { name = "PAGE_TARGET_SCENARIOS", value = "8" },
+      { name = "TARGET_SCENARIO_COUNT", value = "8" },
+      { name = "SCENARIO_OUTPUT_LIMIT", value = "8" },
       { name = "MAX_TOTAL_SCENARIOS", value = "200" },
       { name = "AUTO_BATCH_SCALING", value = "0" },
       { name = "AUTO_BATCH_HARD_CAP", value = "500" },

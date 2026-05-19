@@ -33,6 +33,27 @@ export interface QaPageGraphEdge {
   to: number | string
 }
 
+// playwright buildMetrics 출력 형태와 동일.
+// 실행 계층 태그(@smoke / @regression / @baseline 등) 는 tierCoverage 로,
+// 그 외 기능 태그(@cart / @search 등) 는 featureCoverage 로 분리되어 옴.
+// 태그가 없는 시나리오는 'untagged' 로 묶임.
+export interface FeatureCoverage {
+  tag: string
+  label?: string
+  total: number
+  passed: number
+  passRate: number | null
+}
+
+export interface QaMetrics {
+  passRate?: number | null
+  flakyRate?: number | null
+  healthScore?: number | null
+  featureCoverage?: FeatureCoverage[]
+  tierCoverage?: FeatureCoverage[]
+  errorDistribution?: { code: string; count: number }[]
+}
+
 export interface QaReportDetail {
   // 백엔드는 "rpt-001" 같은 문자열 ID 도 사용한다. number/string 둘 다 허용.
   reportId: number | string
@@ -49,6 +70,7 @@ export interface QaReportDetail {
     overallStatus?: string
     highlights?: string[]
   } | null
+  metrics: QaMetrics | null
   pageGraph: {
     nodes: QaPageGraphNode[]
     edges: QaPageGraphEdge[]
@@ -90,6 +112,9 @@ export interface QaScenario {
   failedStepCount: number
   // playwright의 ERROR_CODES 키를 그대로 사용 — { timeout: 1, target_not_found: 2, ... }
   errorClassification: Record<string, number> | null
+  // AI 가 시나리오마다 1~3개 부여하는 태그. 예: ['@smoke', '@cart'].
+  // 실행 계층(@smoke 등) 과 기능(@cart 등) 이 섞여 있고, 빈 배열일 수도 있음.
+  tags: string[]
   // 이미 Jira 발급된 시나리오면 issue key (예: 'AUTO-142'). 미발급은 null.
   jiraIssueKey: string | null
 }
@@ -329,6 +354,9 @@ interface RawReportDetail {
   resultJson?: unknown
   result_json?: unknown
   report_json?: unknown
+  metrics?: unknown
+  metrics_json?: unknown
+  metricsJson?: unknown
   pageGraph?: unknown
   page_graph?: unknown
   graph?: unknown
@@ -352,6 +380,7 @@ function normalizeReportDetail(raw: RawReportDetail | null | undefined): QaRepor
     totalDuration: r.totalDuration ?? r.total_duration ?? r.duration ?? 0,
     testBrowser: r.testBrowser ?? r.test_browser ?? '',
     resultJson: parseJsonField(r.resultJson ?? r.result_json ?? r.report_json),
+    metrics: parseJsonField<QaMetrics>(r.metrics ?? r.metricsJson ?? r.metrics_json),
     pageGraph: parseJsonField(r.pageGraph ?? r.page_graph ?? r.graph),
     createdAt: r.createdAt ?? r.created_at ?? '',
   }
@@ -446,6 +475,10 @@ interface RawScenario {
   error_classification?: unknown
   errorClassificationJson?: unknown
   error_classification_json?: unknown
+  // tags 도 동일 — JsonNode(tags) 와 JSON 문자열(tags_json) 두 키로 내림
+  tags?: unknown
+  tagsJson?: unknown
+  tags_json?: unknown
   jiraIssueKey?: string | null
   jira_issue_key?: string | null
 }
@@ -473,6 +506,23 @@ function normalizeErrorClassification(raw: RawScenario): Record<string, number> 
   return null
 }
 
+function normalizeTags(raw: RawScenario): string[] {
+  // 백엔드가 객체(tags) 와 JSON 문자열(tags_json) 둘 다 내림. 문자열 배열만 통과시킴.
+  const candidates = [raw.tags, raw.tagsJson, raw.tags_json]
+  for (const c of candidates) {
+    if (Array.isArray(c)) {
+      const arr = c.filter((t): t is string => typeof t === 'string' && t.length > 0)
+      if (arr.length > 0) return arr
+      if (c.length === 0) return []
+    }
+    const parsed = parseJsonField<unknown>(c)
+    if (Array.isArray(parsed)) {
+      return parsed.filter((t): t is string => typeof t === 'string' && t.length > 0)
+    }
+  }
+  return []
+}
+
 function normalizeScenario(raw: RawScenario): QaScenario {
   return {
     scenarioId: Number(raw.scenarioId ?? raw.scenario_id ?? 0),
@@ -487,6 +537,7 @@ function normalizeScenario(raw: RawScenario): QaScenario {
     failedStepCount:
       raw.failedStepCount ?? raw.failed_step_count ?? raw.failCount ?? raw.fail_count ?? 0,
     errorClassification: normalizeErrorClassification(raw),
+    tags: normalizeTags(raw),
     jiraIssueKey: raw.jiraIssueKey ?? raw.jira_issue_key ?? null,
   }
 }

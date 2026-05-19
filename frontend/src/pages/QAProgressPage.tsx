@@ -15,6 +15,7 @@ import {
   type StepView,
   type StepViewType,
 } from '@/api/qaApi'
+import { showDesktopNotification } from '@/lib/desktopNotification'
 import Button from '@/components/common/Button'
 import Card from '@/components/common/Card'
 
@@ -643,8 +644,6 @@ export default function QAProgressPage() {
   useEffect(() => {
     if (!completed) return
     if (notifiedRef.current) return
-    if (typeof window === 'undefined' || !('Notification' in window)) return
-    if (Notification.permission !== 'granted') return
     notifiedRef.current = true
     const title = executeError ? 'QA 실행 실패' : 'QA 실행 완료'
     const body = executeError
@@ -652,20 +651,14 @@ export default function QAProgressPage() {
       : executeSummary
         ? `성공 ${executeSummary.passed} · 경고 ${executeSummary.partial} · 실패 ${executeSummary.failed} (총 ${executeSummary.totalScenarios})`
         : '결과 페이지에서 확인하세요.'
-    try {
-      const notification = new Notification(title, {
-        body,
-        icon: '/AutoQA_logo.png',
-        tag: `qa-complete-${reportId}`,
-      })
-      notification.onclick = () => {
-        window.focus()
-        notification.close()
+    void showDesktopNotification({
+      title,
+      body,
+      tag: `qa-complete-${reportId}`,
+      onClick: () => {
         if (!executeError) navigate(`/qa/result/${reportId ?? jobId ?? ''}`)
-      }
-    } catch {
-      // ignore
-    }
+      },
+    })
   }, [completed, executeError, executeSummary, reportId, jobId, navigate])
 
   // ============ Derived data ============

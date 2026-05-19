@@ -1195,15 +1195,13 @@ export default function QAProgressPage() {
               <>
                 <div className="qalive-scenario-head">
                   <span className={`qa-page-status ${selectedScenario.status}`} />
-                  <div>
-                    <div className="qalive-scenario-title">
-                      {selectedScenario.title}
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    {/* GMS 자연어 요약을 우선 표시 — 리포트 페이지 시나리오 상세
+                        헤더가 scenarioName(=한국어 설명) 을 쓰는 것과 톤 통일.
+                        summary 가 없으면(가공 전) AI 가 박은 raw title 폴백. */}
+                    <div className="qalive-scenario-title" title={selectedScenario.summary ?? selectedScenario.title}>
+                      {selectedScenario.summary || selectedScenario.title}
                     </div>
-                    {selectedScenario.summary && (
-                      <div className="qalive-scenario-summary">
-                        {selectedScenario.summary}
-                      </div>
-                    )}
                     <div className="qalive-scenario-meta">{cpMeta}</div>
                   </div>
                 </div>

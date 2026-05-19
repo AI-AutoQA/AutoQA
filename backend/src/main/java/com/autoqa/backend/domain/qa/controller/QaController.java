@@ -284,6 +284,31 @@ public class QaController {
         return ResponseEntity.ok(ApiResponse.ok(issue));
     }
 
+    @Operation(summary = "Jira 이슈 재발급 (시나리오 단위)",
+            description = "이미 발급된 시나리오에 같은 project 설정으로 새 Jira 이슈 생성. " +
+                    "주 케이스: Jira UI 에서 이슈가 실수로 삭제된 경우. body 비워서 호출. " +
+                    "qa_report 의 base_url/project_key/issue_type 그대로 사용 (변경 X). " +
+                    "최대 3회까지 허용 (jira_reissue_count). 이전 Jira 이슈는 Jira 측에 그대로 남음.")
+    @PostMapping("/scenarios/{scenarioId}/jira-issue/reissue")
+    public ResponseEntity<ApiResponse<QaScenarioJiraService.ReissuedIssue>> reissueJiraIssue(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @Parameter(description = "시나리오 ID") @PathVariable Long scenarioId) {
+        return ResponseEntity.ok(ApiResponse.ok(
+                jiraService.reissueForScenario(scenarioId, userDetails.getUserId())));
+    }
+
+    @Operation(summary = "보고서 Jira 발급 초기화",
+            description = "보고서의 모든 시나리오 jira_issue_key 와 qa_report.jira_* 를 NULL 로 리셋 " +
+                    "→ 사용자가 새 project_key 등으로 다시 발급 가능. 주 케이스: 보고서 전체가 잘못된 project 에 발급된 경우. " +
+                    "최대 2회까지 허용 (jira_reset_count). Jira 에 만들어진 이슈들은 영향 X (사용자가 직접 close).")
+    @DeleteMapping("/reports/{reportId}/jira-issues")
+    public ResponseEntity<ApiResponse<QaScenarioJiraService.ResetResult>> resetReportJira(
+            @AuthenticationPrincipal CustomUserDetails userDetails,
+            @Parameter(description = "보고서 ID (UUID)") @PathVariable String reportId) {
+        return ResponseEntity.ok(ApiResponse.ok(
+                jiraService.resetReportJira(reportId, userDetails.getUserId())));
+    }
+
     @Operation(summary = "시나리오 수정")
     @PutMapping("/scenarios/{scenarioId}")
     public ResponseEntity<ApiResponse<ScenarioResponse>> updateScenario(

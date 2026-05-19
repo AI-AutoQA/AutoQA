@@ -90,6 +90,14 @@ public class QaReport {
     @Column(name = "jira_issue_type", length = 50)
     private String jiraIssueType;
 
+    /**
+     * 보고서 Jira 발급 초기화 횟수. reset endpoint 호출 시 +1. 최대 2회까지 허용.
+     * 즉 보고서당 발급 총 시도 가능 횟수 = 1(첫 발급) + 2(reset 후 재발급) = 3회.
+     */
+    @Column(name = "jira_reset_count", columnDefinition = "INT NOT NULL DEFAULT 0")
+    @Builder.Default
+    private Integer jiraResetCount = 0;
+
     public void setJiraBaseUrl(String jiraBaseUrl) {
         this.jiraBaseUrl = jiraBaseUrl;
     }
@@ -100,6 +108,16 @@ public class QaReport {
 
     public void setJiraIssueType(String jiraIssueType) {
         this.jiraIssueType = jiraIssueType;
+    }
+
+    public void incrementJiraResetCount() {
+        this.jiraResetCount = (this.jiraResetCount == null ? 0 : this.jiraResetCount) + 1;
+    }
+
+    public void clearJiraSettings() {
+        this.jiraBaseUrl = null;
+        this.jiraProjectKey = null;
+        this.jiraIssueType = null;
     }
 
     @CreationTimestamp

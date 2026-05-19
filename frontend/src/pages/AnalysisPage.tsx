@@ -581,6 +581,36 @@ export default function AnalysisPage() {
   // 상태를 폴링할 필요가 없는 종결 상태.
   const pipelineTerminalRef = useRef(false)
 
+  const markScenarioReady = () => {
+    const now = Date.now()
+    setSteps((prev) =>
+      prev.map((s) => ({
+        ...s,
+        status: 'done',
+        startedAtMs: s.startedAtMs ?? now,
+        endedAtMs: s.endedAtMs ?? now,
+      })),
+    )
+    maxStageIdxRef.current = INITIAL_STEPS.length - 1
+    setPercent(100)
+    setEta('완료')
+    setScenarioReady(true)
+    scenarioReadyRef.current = true
+    progressRestoredRef.current = true
+    pipelineTerminalRef.current = true
+  }
+
+  const markPipelineFailed = (reason: string | null, showModal = true) => {
+    setEta(reason || '실패')
+    progressRestoredRef.current = true
+    pipelineTerminalRef.current = true
+    if (showModal && !failureNotifiedRef.current) {
+      failureNotifiedRef.current = true
+      setFailureReason(reason)
+      setFailureModalOpen(true)
+    }
+  }
+
   // Restore prior progress state from sessionStorage on mount / reportId change.
   // 새로고침 시 백엔드 Redis 스냅샷이 일시적으로 옛 detail_stage 를 돌려줘서
   // UI 가 단계 역행하는 문제를 막기 위해, 도달한 최고 단계 인덱스도 함께 복원한다.
@@ -589,6 +619,7 @@ export default function AnalysisPage() {
     // 새 reportId 진입 시 ratchet 을 일단 초기화 — 캐시가 있으면 아래에서 즉시 시드.
     maxStageIdxRef.current = 0
     pipelineTerminalRef.current = false
+    progressRestoredRef.current = false
     try {
       const raw = sessionStorage.getItem(`autoqa.analysis.${reportId}`)
       if (!raw) return
@@ -627,6 +658,8 @@ export default function AnalysisPage() {
       // replay하지 않으니, 캐시에서 완료 플래그를 보면 step/percent/eta를
       // 완료 상태로 강제 설정한다.
       if (data.scenarioReady === true) {
+        readyNotifiedRef.current = true
+        scenarioReadyRef.current = true
         setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
         setPercent(100)
         setEta('완료')
@@ -703,12 +736,8 @@ export default function AnalysisPage() {
         // 사용자가 보고 있던 화면이 새로고침마다 강제로 /qa/scenario 로 점프해
         // 깜빡임이 생긴다. 여기서는 SCENARIO_GENERATE_DONE 핸들러와 동일한
         // 상태 복원만 수행하고, /qa/scenario 이동은 사용자가 버튼으로 직접.
-        setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
-        maxStageIdxRef.current = INITIAL_STEPS.length - 1
-        setPercent(100)
-        setEta('완료')
-        setScenarioReady(true)
-        pipelineTerminalRef.current = true
+        readyNotifiedRef.current = true
+        markScenarioReady()
         return
       }
       // 여기 도달했다면 분석/시나리오 생성 중이거나 FAILED/CANCELLED.
@@ -734,14 +763,10 @@ export default function AnalysisPage() {
       if (status === 'FAILED' || status === 'CANCELLED') {
         const reason =
           data.failure_reason || (status === 'CANCELLED' ? '취소됨' : '실패')
-        setEta(reason)
-        progressRestoredRef.current = true
-        pipelineTerminalRef.current = true
-        if (status === 'FAILED' && !failureNotifiedRef.current) {
-          failureNotifiedRef.current = true
-          setFailureReason(data.failure_reason ?? null)
-          setFailureModalOpen(true)
-        }
+        markPipelineFailed(
+          status === 'FAILED' ? data.failure_reason ?? reason : reason,
+          status === 'FAILED',
+        )
         return
       }
 
@@ -827,7 +852,7 @@ export default function AnalysisPage() {
     if (!reportId) return
     graphLoadedRef.current = false
     pageAnalysisDoneRef.current = false
-    readyNotifiedRef.current = false
+    readyNotifiedRef.current = progressRestoredRef.current || scenarioReadyRef.current
     incrementalActiveRef.current = false
     lastDetailStageRef.current = null
     // 새로고침 시 restore 이펙트가 sessionStorage 에서 ratchet 을 시드해 둔다.
@@ -938,6 +963,54 @@ export default function AnalysisPage() {
       return true
     }
 
+    const getEventStatus = (event: QaWsEvent) => {
+      const data =
+        event.data && typeof event.data === 'object'
+          ? (event.data as Record<string, unknown>)
+          : null
+      const raw =
+        data?.status ??
+        data?.pipelineStatus ??
+        data?.pipeline_status ??
+        (event as unknown as Record<string, unknown>).status
+      return typeof raw === 'string' ? raw.toUpperCase() : ''
+    }
+
+    const isReadyEvent = (event: QaWsEvent) => {
+      const eventType = event.eventType.toUpperCase()
+      const status = getEventStatus(event)
+      return (
+        eventType === 'SCENARIO_GENERATE_DONE' ||
+        eventType === 'READY_TO_EXECUTE' ||
+        status === 'READY_TO_EXECUTE'
+      )
+    }
+
+    const isScenarioFailureEvent = (event: QaWsEvent) => {
+      const eventType = event.eventType.toUpperCase()
+      const status = getEventStatus(event)
+      return (
+        eventType === 'SCENARIO_GENERATE_FAILED' ||
+        eventType === 'FAILED' ||
+        (status === 'FAILED' && eventType !== 'PAGE_ANALYSIS_FAILED')
+      )
+    }
+
+    const getEventMessage = (event: QaWsEvent) => {
+      const data =
+        event.data && typeof event.data === 'object'
+          ? (event.data as Record<string, unknown>)
+          : null
+      const raw =
+        data?.errorMessage ??
+        data?.error_message ??
+        data?.failureReason ??
+        data?.failure_reason ??
+        data?.detailMessage ??
+        event.message
+      return typeof raw === 'string' && raw.trim() ? raw : null
+    }
+
     // 13단계 디테일 진행률 + 콜드스타트 메시지 처리 (모든 토픽 공통)
     const handleDetailStage = (event: QaWsEvent) => {
       const detail = event.data as PipelineDetailStageData | null
@@ -955,12 +1028,7 @@ export default function AnalysisPage() {
         return
       }
       if (pipelineStatus === 'READY_TO_EXECUTE') {
-        setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
-        maxStageIdxRef.current = INITIAL_STEPS.length - 1
-        setPercent(100)
-        setEta('완료')
-        setScenarioReady(true)
-        pipelineTerminalRef.current = true
+        markScenarioReady()
         return
       }
       if (pipelineStatus === 'FAILED' || pipelineStatus === 'CANCELLED') {
@@ -968,13 +1036,7 @@ export default function AnalysisPage() {
           detail.detailMessage ||
           event.message ||
           (pipelineStatus === 'CANCELLED' ? '취소됨' : '실패')
-        setEta(reason)
-        pipelineTerminalRef.current = true
-        if (pipelineStatus === 'FAILED' && !failureNotifiedRef.current) {
-          failureNotifiedRef.current = true
-          setFailureReason(reason)
-          setFailureModalOpen(true)
-        }
+        markPipelineFailed(reason, pipelineStatus === 'FAILED')
         return
       }
 
@@ -1036,6 +1098,17 @@ export default function AnalysisPage() {
 
     const handlePageDiscover = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
+      if (isReadyEvent(event)) {
+        markScenarioReady()
+        pushLog('ok', `✓ 시나리오 생성 완료 · ${event.message ?? ''}`)
+        return
+      }
+      if (isScenarioFailureEvent(event)) {
+        const reason = getEventMessage(event)
+        markPipelineFailed(reason)
+        pushLog('warn', `⚠ 시나리오 생성 실패 · ${reason ?? ''}`)
+        return
+      }
       if (maybeHandleDetail(event)) return
       switch (event.eventType) {
         case 'PAGE_ANALYSIS_STARTED':
@@ -1085,6 +1158,17 @@ export default function AnalysisPage() {
 
     const handleScenarioGenerate = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
+      if (isReadyEvent(event)) {
+        markScenarioReady()
+        pushLog('ok', `✓ 시나리오 생성 완료 · ${event.message ?? ''}`)
+        return
+      }
+      if (isScenarioFailureEvent(event)) {
+        const reason = getEventMessage(event)
+        markPipelineFailed(reason)
+        pushLog('warn', `⚠ 시나리오 생성 실패 · ${reason ?? ''}`)
+        return
+      }
       if (maybeHandleDetail(event)) return
       switch (event.eventType) {
         case 'SCENARIO_GENERATE_STARTED':
@@ -1092,19 +1176,6 @@ export default function AnalysisPage() {
           syncFromRedis()
           setPercent(70)
           pushLog('info', `▸ 시나리오 생성 시작 · ${event.message ?? ''}`)
-          break
-        case 'SCENARIO_GENERATE_DONE':
-          // 모든 step 을 명시적으로 done 으로. ratchet (maxStageIdx) 도 마지막
-          // 인덱스로 끌어올려서 이후 stale 한 detail_stage 가 와도 역행 안 함.
-          setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
-          maxStageIdxRef.current = INITIAL_STEPS.length - 1
-          setPercent(100)
-          setEta('완료')
-          setScenarioReady(true)
-          // Redis 동기화도 한 번 — status 가 READY_TO_EXECUTE 로 전이된 시점
-          // 캐치해서 willMarkReady 분기를 다시 한 번 태운다.
-          syncFromRedis()
-          pushLog('ok', `✓ 시나리오 생성 완료 · ${event.message ?? ''}`)
           break
         case 'SCENARIO_GENERATE_FAILED':
           setEta('실패')
@@ -1120,17 +1191,61 @@ export default function AnalysisPage() {
 
     const handleExecute = (event: QaWsEvent) => {
       pushLog('normal', `EVENT ${event.eventType}`)
+      if (isReadyEvent(event)) {
+        markScenarioReady()
+        pushLog('ok', `✓ 시나리오 생성 완료 · ${event.message ?? ''}`)
+        return
+      }
+      if (isScenarioFailureEvent(event)) {
+        const reason = getEventMessage(event)
+        markPipelineFailed(reason)
+        pushLog('warn', `⚠ 시나리오 생성 실패 · ${reason ?? ''}`)
+        return
+      }
       if (maybeHandleDetail(event)) {
         return
       }
     }
 
     const handleLog = (entry: QaLogEntry) => {
+      const eventType = entry.eventType?.toUpperCase()
+      const stage = entry.stage?.toUpperCase()
+      if (
+        eventType === 'SCENARIO_GENERATE_DONE' ||
+        eventType === 'READY_TO_EXECUTE' ||
+        stage === 'READY_TO_EXECUTE'
+      ) {
+        markScenarioReady()
+        pushLog('ok', `✓ 시나리오 생성 완료 · ${entry.message ?? ''}`)
+        return
+      }
+      if (eventType === 'SCENARIO_GENERATE_FAILED' || eventType === 'FAILED') {
+        markPipelineFailed(entry.message || null)
+        pushLog('warn', `⚠ 시나리오 생성 실패 · ${entry.message ?? ''}`)
+        return
+      }
       pushLog('normal', `[${entry.source}] ${entry.message}`)
     }
 
     // Playwright realtime events (eventVersion 2.4) — incremental graph updates
     const handlePlaywrightEvent = (event: PlaywrightRealtimeEvent) => {
+      const eventType = event.eventType?.toUpperCase()
+      const status = event.status?.toUpperCase()
+      if (
+        eventType === 'SCENARIO_GENERATE_DONE' ||
+        eventType === 'READY_TO_EXECUTE' ||
+        status === 'READY_TO_EXECUTE'
+      ) {
+        markScenarioReady()
+        pushLog('ok', `✓ 시나리오 생성 완료 · ${event.message ?? ''}`)
+        return
+      }
+      if (eventType === 'SCENARIO_GENERATE_FAILED' || eventType === 'FAILED') {
+        markPipelineFailed(event.message ?? null)
+        pushLog('warn', `⚠ 시나리오 생성 실패 · ${event.message ?? ''}`)
+        return
+      }
+
       if (event.message) pushLog('info', `▸ ${event.message}`)
 
       if (event.eventType === 'ANALYSIS_PAGE_COMPLETED' && event.analysis?.page) {

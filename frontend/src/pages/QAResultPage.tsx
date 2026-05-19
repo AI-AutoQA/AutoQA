@@ -1009,6 +1009,10 @@ function passRateClass(rate: number): '' | 'warn' | 'danger' {
   return 'danger'
 }
 
+function featurePassed(row: FeatureRow): number {
+  return Math.max(0, row.total - row.failed)
+}
+
 function DashboardView({
   scenarioCount,
   successCount,
@@ -1117,7 +1121,11 @@ function DashboardView({
               </div>
             ) : (
               featureRows.map((f) => (
-                <div key={f.key} className="rep-feature-row">
+                <div
+                  key={f.key}
+                  className="rep-feature-row"
+                  title={`${f.name} · 통과 ${featurePassed(f)}/${f.total} · 실패 ${f.failed}건`}
+                >
                   <div className="rep-feature-name" title={f.name}>
                     {f.name}
                   </div>
@@ -1127,7 +1135,12 @@ function DashboardView({
                       style={{ width: `${f.passRate}%` }}
                     />
                   </div>
-                  <div className="rep-feature-value">{f.failed}건</div>
+                  <div className={`rep-feature-rate ${passRateClass(f.passRate)}`}>
+                    {f.passRate}%
+                  </div>
+                  <div className="rep-feature-value">
+                    {featurePassed(f)}/{f.total}
+                  </div>
                 </div>
               ))
             )}
@@ -1135,7 +1148,11 @@ function DashboardView({
               <div className="rep-tier-section">
                 <div className="rep-tier-header">실행 계층</div>
                 {tierRows.map((f) => (
-                  <div key={f.key} className="rep-feature-row">
+                  <div
+                    key={f.key}
+                    className="rep-feature-row"
+                    title={`${f.name} · 통과 ${featurePassed(f)}/${f.total} · 실패 ${f.failed}건`}
+                  >
                     <div className="rep-feature-name" title={f.name}>
                       {f.name}
                     </div>
@@ -1145,7 +1162,12 @@ function DashboardView({
                         style={{ width: `${f.passRate}%` }}
                       />
                     </div>
-                    <div className="rep-feature-value">{f.failed}건</div>
+                    <div className={`rep-feature-rate ${passRateClass(f.passRate)}`}>
+                      {f.passRate}%
+                    </div>
+                    <div className="rep-feature-value">
+                      {featurePassed(f)}/{f.total}
+                    </div>
                   </div>
                 ))}
               </div>

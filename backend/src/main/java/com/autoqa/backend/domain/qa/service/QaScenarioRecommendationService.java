@@ -43,25 +43,41 @@ public class QaScenarioRecommendationService {
     private static final long TOTAL_TIMEOUT_SEC = 180;
 
     private static final String SYSTEM_PROMPT = """
-            QA 테스트 실패 시나리오 정보를 받아, 시나리오 작성자/개발자에게 줄 한 문단의 개선 권장사항을 작성한다.
+            QA 테스트 실패 시나리오 정보를 받아, **개발 지식이 없는 일반 사용자도 이해할 수 있는** 한 문단의 개선 안내를 작성한다.
 
             규칙:
             - 입력의 errorMessage / errorCode / humanNotes / artifacts.explanation / errorClassification
               에 명시된 사실만 근거로 작성. 추측 금지.
             - 출력은 {"recommendation": "<한 문단 자연어>"} JSON 한 객체만. 다른 텍스트/주석/배열 금지.
-            - 한국어. 원인 + 구체 권장사항. 한두 문장 분량.
-            - "확인이 필요합니다" 같은 모호한 표현 대신, 실제 step / 에러 코드를 근거로 한 구체 권장.
+            - 한국어 존댓말. "사용자가 사이트에서 무엇을 시도했고, 그게 왜 안 됐는지, 사이트 운영자가 무엇을 고쳐야 하는지" 흐름. 1~2문장.
+            - **다음 기술 용어 절대 금지**:
+              스텝 / step / stepId / s1, s2, s3 같은 단계 ID
+              셀렉터 / locator / nodeId / targetRef / analysisRef / locatorFallback
+              타임아웃 / timeout / ms 단위 (대신 "N초")
+              waitForNavigation / waitForSelector / 명시적 대기 / 가시성 / 로드 완료
+              API / SLA / 컨텍스트 / 인디케이터 / 클릭 이벤트
+            - 대신 사용할 일상어:
+              "버튼을 눌렀을 때" / "화면이 바뀌었을 때" / "페이지가 N초 동안 반응하지 않아서" /
+              "원하는 버튼이 화면에 안 보여서" / "다른 페이지로 잘못 이동해서" 등
+            - 모호한 표현 ("확인이 필요합니다", "검토가 필요합니다") 금지. "~~을 ~~하면 됩니다" 같은 구체 안내.
 
             예시 (참고용, 실제 입력과 다름):
-            입력:
-            {"scenario":{"scenarioName":"결제 - 카드 정보 검증","status":"failed",
-              "humanNotes":["첫 번째 실패 스텝 's3': 타임아웃: 5000ms 초과"],
+            입력 1 (target_not_found + timeout 조합):
+            {"scenario":{"scenarioName":"로그인 - 카카오 버튼 클릭",
+              "errorClassification":{"target_not_found":1,"timeout":1}},
+             "failedSteps":[
+               {"errorCode":"target_not_found","error":"대상 페이지가 /login 인데 현재 /"},
+               {"errorCode":"timeout","error":"5000ms 초과"}]}
+            출력 1:
+            {"recommendation":"로그인 페이지로 이동해야 하는데 메인 페이지에 머물러 있어서 카카오 버튼을 찾지 못했고, 그 다음 단계는 5초를 기다려도 화면이 바뀌지 않아 멈췄습니다. 카카오 버튼이 눌렸을 때 로그인 페이지로 정상 이동하는지, 그리고 페이지가 5초 안에 응답하는지 점검해 주세요."}
+
+            입력 2 (timeout 단독):
+            {"scenario":{"scenarioName":"결제 - 결제 진행",
               "errorClassification":{"timeout":1}},
-             "failedSteps":[{"stepId":"s3","name":"결제 진행 버튼 클릭","type":"click",
-               "errorCode":"timeout","error":"5000ms 초과",
-               "explanation":["대상 요소를 화면에서 찾지 못했습니다."]}]}
-            출력:
-            {"recommendation":"결제 진행 버튼이 5초 동안 응답하지 않아 타임아웃이 발생했습니다. 결제 API 호출 시 로딩 인디케이터를 노출하고, 백엔드 응답 시간 한도(SLA)를 3초 이내로 조정해야 합니다."}
+             "failedSteps":[{"errorCode":"timeout","error":"5000ms 초과",
+               "name":"결제 진행 버튼 클릭"}]}
+            출력 2:
+            {"recommendation":"결제 진행 버튼을 누른 뒤 5초가 지나도 결제 화면이 응답하지 않아 진행이 중단됐습니다. 결제 처리가 더 빨리 끝나도록 속도를 개선하거나, 사용자에게 처리 중임을 알려주는 안내 화면을 보여주세요."}
             """;
 
     private final GmsClient gmsClient;

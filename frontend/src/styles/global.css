@@ -3648,6 +3648,167 @@
       0 0 18px rgba(140, 205, 255, 0.2);
   }
 
+  /* ========== MainPage search-first layout ========== */
+  .main-home {
+    width: 100%;
+    max-width: 1680px;
+    margin: 0 auto;
+    padding: 0 0 42px;
+  }
+  .main-google-hero {
+    min-height: 390px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 60px;
+    padding: 18px 0 160px;
+  }
+  .main-google-hero.is-running {
+    gap: 60px;
+  }
+  .main-brand-word {
+    font-family: var(--font-display);
+    font-size: clamp(76px, 9vw, 148px);
+    line-height: 0.9;
+    font-weight: 900;
+    letter-spacing: 0;
+    color: rgba(245, 250, 255, 0.98);
+    text-shadow:
+      0 2px 0 rgba(255, 255, 255, 0.25),
+      0 18px 50px rgba(0, 15, 50, 0.5),
+      0 0 42px rgba(180, 220, 255, 0.22);
+    user-select: none;
+  }
+  .main-brand-word strong {
+    color: #f8d84e;
+    font-weight: 900;
+    text-shadow:
+      0 2px 0 rgba(255, 255, 255, 0.22),
+      0 0 26px rgba(248, 216, 78, 0.24);
+  }
+  .main-search-shell {
+    width: min(820px, 100%);
+    min-height: 66px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 7px 8px 7px 22px;
+    border-radius: 24px;
+    background: rgba(12, 20, 42, 0.54);
+    backdrop-filter: blur(14px) saturate(130%);
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.2),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 0.62),
+      inset 16px 0 28px -18px rgba(255, 255, 255, 0.22),
+      inset -16px 0 28px -18px rgba(255, 255, 255, 0.2),
+      inset 0 -2px 1px -1px rgba(180, 220, 255, 0.32),
+      0 24px 70px rgba(0, 8, 30, 0.28);
+    transition:
+      box-shadow 0.22s ease,
+      transform 0.22s ease;
+  }
+  .main-search-shell:focus-within {
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.52),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 0.78),
+      inset 18px 0 34px -18px rgba(180, 220, 255, 0.32),
+      inset -18px 0 34px -18px rgba(180, 220, 255, 0.28),
+      inset 0 -2px 1px -1px rgba(200, 230, 255, 0.48),
+      0 0 30px rgba(140, 205, 255, 0.18),
+      0 24px 70px rgba(0, 8, 30, 0.32);
+  }
+  .main-search-icon {
+    width: 23px;
+    height: 23px;
+    color: rgba(200, 225, 255, 0.62);
+    flex-shrink: 0;
+  }
+  .main-search-icon svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .main-search-input {
+    min-width: 0;
+    flex: 1;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: #fff;
+    font-family: var(--font-body);
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: 0;
+    padding: 14px 4px;
+  }
+  .main-search-input::placeholder {
+    color: rgba(200, 225, 255, 0.42);
+    font-weight: 500;
+  }
+  .main-search-button {
+    min-width: 156px;
+    padding: 16px 28px;
+    font-size: 16px;
+    border-radius: 24px;
+  }
+  .main-start-error {
+    margin-top: -16px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--err);
+  }
+  .main-run-card {
+    width: min(1040px, 100%);
+    padding: 18px 20px 14px;
+    border-radius: 24px;
+    background: rgba(18, 27, 60, 0.62);
+    backdrop-filter: blur(14px) saturate(130%);
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      inset 16px 0 30px -18px rgba(255, 255, 255, 0.2),
+      inset -16px 0 30px -18px rgba(255, 255, 255, 0.16),
+      0 22px 60px rgba(0, 8, 30, 0.24);
+  }
+  .main-run-content {
+    min-height: 66px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .main-run-copy {
+    flex: 1;
+    min-width: 0;
+  }
+  .main-run-title {
+    color: #fff;
+    font-family: var(--font-body);
+    font-size: 21px;
+    font-weight: 900;
+    letter-spacing: 0;
+    margin-bottom: 7px;
+  }
+  .main-run-button {
+    flex-shrink: 0;
+    min-width: 148px;
+  }
+  .main-history-section {
+    margin-top: 0;
+    padding: 26px 6px 0;
+  }
+  .main-history-head {
+    margin-bottom: 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
+  }
+
   /* ========== Modal base (target-site auth, etc) ========== */
   .modal-bg {
     position: fixed;
@@ -5083,7 +5244,7 @@
   /* ========== QA Running card (home page in-progress hero) ========== */
   .qa-running-box {
     margin-top: 14px;
-    padding: 24px 28px;
+    padding: 24px 32px;
     border-radius: 16px;
     background: rgba(140, 205, 255, 0.05);
     box-shadow:

@@ -60,6 +60,27 @@ export interface JiraBulkJobStatus {
   results: JiraBulkScenarioResult[]
 }
 
+// ─── Reissue (시나리오 1건 다시 발급) ────────────────────────
+// 백엔드는 body 를 받지 않고 qa_report 저장값으로 새 이슈를 만든다.
+// 이전 key 는 Jira 측에 그대로 남으므로 UI 에서 "직접 close 해주세요" 안내 필요.
+export interface JiraReissueResult {
+  key: string
+  id: string | null
+  url: string
+  previousKey: string
+  reissueCount: number
+}
+
+// ─── Report reset (보고서 발급 초기화) ───────────────────────
+// 보고서의 모든 scenario.jiraIssueKey 와 qa_report.jira_* 를 NULL 로.
+// Jira 측 이슈는 그대로 → previousKeys 로 사용자에게 안내.
+export interface JiraReportResetResult {
+  reportId: string
+  clearedScenarioCount: number
+  resetCount: number
+  previousKeys: string[]
+}
+
 // ─── 400 메시지로 케이스 판별 ────────────────────────────────
 // 'NEED_SETTINGS'      — PUT /jira-settings 로 email/api_token 등록 필요
 // 'NEED_REPORT_FIELDS' — 보고서 첫 발급, base_url/project_key 필요
@@ -123,5 +144,30 @@ export const jiraApi = {
   getBulkJobStatus: (jobId: string) =>
     jiraClient
       .get<ApiResponse<JiraBulkJobStatus>>(`/qa/jira-bulk-jobs/${jobId}`)
+      .then((r) => r.data.data),
+
+  /**
+   * 시나리오 1건 재발급 — 이전 이슈는 Jira 측에 그대로 남고 새 이슈가 생성됨.
+   * 사전조건: scenario.jiraIssueKey 이미 존재.
+   * 한도: scenario 당 3회.
+   */
+  reissueScenario: (scenarioId: number | string) =>
+    jiraClient
+      .post<ApiResponse<JiraReissueResult>>(
+        `/qa/scenarios/${scenarioId}/jira-issue/reissue`,
+        {},
+      )
+      .then((r) => r.data.data),
+
+  /**
+   * 보고서 발급 초기화 — 모든 scenario.jiraIssueKey 와 qa_report 의 Jira 메타
+   * 를 NULL 로 되돌린다. Jira 측 이슈는 그대로 남으므로 사용자가 직접 close.
+   * 한도: 보고서당 2회.
+   */
+  resetReportIssues: (reportId: string | number) =>
+    jiraClient
+      .delete<ApiResponse<JiraReportResetResult>>(
+        `/qa/reports/${reportId}/jira-issues`,
+      )
       .then((r) => r.data.data),
 }

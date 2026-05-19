@@ -75,6 +75,9 @@ export interface QaReportDetail {
     nodes: QaPageGraphNode[]
     edges: QaPageGraphEdge[]
   } | null
+  jiraBaseUrl: string | null
+  jiraProjectKey: string | null
+  jiraIssueType: string | null
   createdAt: string
 }
 
@@ -360,6 +363,12 @@ interface RawReportDetail {
   pageGraph?: unknown
   page_graph?: unknown
   graph?: unknown
+  jiraBaseUrl?: string | null
+  jira_base_url?: string | null
+  jiraProjectKey?: string | null
+  jira_project_key?: string | null
+  jiraIssueType?: string | null
+  jira_issue_type?: string | null
   createdAt?: string
   created_at?: string
 }
@@ -382,6 +391,9 @@ function normalizeReportDetail(raw: RawReportDetail | null | undefined): QaRepor
     resultJson: parseJsonField(r.resultJson ?? r.result_json ?? r.report_json),
     metrics: parseJsonField<QaMetrics>(r.metrics ?? r.metricsJson ?? r.metrics_json),
     pageGraph: parseJsonField(r.pageGraph ?? r.page_graph ?? r.graph),
+    jiraBaseUrl: r.jiraBaseUrl ?? r.jira_base_url ?? null,
+    jiraProjectKey: r.jiraProjectKey ?? r.jira_project_key ?? null,
+    jiraIssueType: r.jiraIssueType ?? r.jira_issue_type ?? null,
     createdAt: r.createdAt ?? r.created_at ?? '',
   }
 }

@@ -11,6 +11,7 @@ import {
 } from '@/api/qaWs'
 import {
   qaApi,
+  type PipelineStateResponse,
   type ScenarioItem,
   type StepView,
   type StepViewType,
@@ -24,6 +25,12 @@ type ScenarioStatus = 'pending' | 'running' | 'pass' | 'warn' | 'err'
 interface ScenarioState {
   scenarioId: string
   title: string
+  // GMS 가 생성한 자연어 시나리오 요약 — 시나리오 헤더 부제로 표시.
+  // null/빈 경우는 백엔드가 아직 안 만들어준 케이스(예: descriptionsReady=false).
+  summary: string | null
+  // 각 step 의 자연어 설명. stepDescriptions[i] 가 있으면 룰 기반 stepDescription
+  // 대신 이걸 노출 — 사용자에게 더 친절한 문장.
+  stepDescriptions: string[] | null
   url: string
   steps: StepView[]
   status: ScenarioStatus
@@ -141,6 +148,8 @@ function createScenarioState(s: ScenarioItem): ScenarioState {
   return {
     scenarioId: s.scenarioId,
     title: s.title,
+    summary: s.summary ?? null,
+    stepDescriptions: Array.isArray(s.stepDescriptions) ? s.stepDescriptions : null,
     url: scenarioUrl(s),
     steps: s.steps,
     status: 'pending',
@@ -563,33 +572,60 @@ export default function QAProgressPage() {
   }
 
   // ============ 새로고침 대응 — Redis 스냅샷으로 현재 단계 복구 (스펙 §14) ============
+  // 동시에 주기 폴링 안전망. WS 가 QA_EXECUTE_DONE/FAILED 를 누락하는 경우
+  // (네트워크 이슈 / publisher 일시 지연 등) 에도 완료 상태를 잡아낼 수 있도록.
+  // completed 가 true 가 되거나 cancel 되면 즉시 중지.
   useEffect(() => {
     if (!reportId) return
     let cancelled = false
-    qaApi
-      .getPipelineState(reportId)
-      .then((data) => {
-        if (cancelled) return
-        const createdMs = Date.parse(data.created_at)
-        if (Number.isFinite(createdMs)) startedAtRef.current = createdMs
-        if (data.status === 'COMPLETED') {
-          // 이미 끝난 작업에 다시 들어왔으면 곧장 결과 페이지로.
-          setExecuteError(null)
-          setCompleted(true)
-          setScenarios((prev) =>
-            prev.map((s) => (s.status === 'running' ? { ...s, status: 'pass' } : s)),
-          )
-          scheduleBackfill()
-        } else if (data.status === 'FAILED' || data.status === 'CANCELLED') {
-          setExecuteError(data.failure_reason ?? 'QA 실행이 중단되었습니다.')
-          setCompleted(true)
-        }
-      })
-      .catch(() => {
-        // 스냅샷 없으면 WS 이벤트만으로 진행
-      })
+    let stopped = false
+
+    const apply = (data: PipelineStateResponse) => {
+      const createdMs = Date.parse(data.created_at)
+      if (Number.isFinite(createdMs)) startedAtRef.current = createdMs
+      if (data.status === 'COMPLETED') {
+        setExecuteError(null)
+        setCompleted(true)
+        setScenarios((prev) =>
+          prev.map((s) => (s.status === 'running' ? { ...s, status: 'pass' } : s)),
+        )
+        scheduleBackfill()
+        stopped = true
+      } else if (data.status === 'FAILED' || data.status === 'CANCELLED') {
+        setExecuteError(data.failure_reason ?? 'QA 실행이 중단되었습니다.')
+        setCompleted(true)
+        stopped = true
+      }
+    }
+
+    const fetchOnce = () => {
+      qaApi
+        .getPipelineState(reportId)
+        .then((data) => {
+          if (cancelled || !data) return
+          apply(data)
+        })
+        .catch(() => {
+          // 스냅샷 없으면 WS 이벤트만으로 진행
+        })
+    }
+
+    fetchOnce()
+    const pollId = window.setInterval(() => {
+      if (stopped) return
+      fetchOnce()
+    }, 6000)
+
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible' || stopped) return
+      fetchOnce()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
     return () => {
       cancelled = true
+      window.clearInterval(pollId)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [reportId, navigate])
 
@@ -962,10 +998,15 @@ export default function QAProgressPage() {
     : currentStep
       ? `현재 단계 · ${pad2((currentScenario?.currentStepIdx ?? 0) + 1)} / ${pad2(currentScenario?.steps.length ?? 0)}`
       : `대기 중 · 0 / ${overallIdx.total}`
+  // 현재 step 의 자연어 설명도 GMS stepDescriptions 우선, 없으면 룰 폴백.
+  const currentStepAiDesc =
+    currentScenario && currentScenario.currentStepIdx != null
+      ? currentScenario.stepDescriptions?.[currentScenario.currentStepIdx] ?? null
+      : null
   const currentName = completed
     ? '시나리오 실행 완료'
     : currentStep
-      ? stepDescription(currentStep)
+      ? currentStepAiDesc || stepDescription(currentStep)
       : '실행을 준비하고 있어요'
 
   const selectedStepIndex = selectedScenario
@@ -1158,6 +1199,11 @@ export default function QAProgressPage() {
                     <div className="qalive-scenario-title">
                       {selectedScenario.title}
                     </div>
+                    {selectedScenario.summary && (
+                      <div className="qalive-scenario-summary">
+                        {selectedScenario.summary}
+                      </div>
+                    )}
                     <div className="qalive-scenario-meta">{cpMeta}</div>
                   </div>
                 </div>
@@ -1165,6 +1211,9 @@ export default function QAProgressPage() {
                   {selectedScenario.steps.map((step, index) => {
                     const runtimeStatus = stepRuntimeStatus(selectedScenario, index)
                     const active = index === selectedStepIndex
+                    // GMS 자연어 설명이 있으면 우선. 없으면 step.type 기반 룰 폴백.
+                    const aiDesc =
+                      selectedScenario.stepDescriptions?.[index] ?? null
                     return (
                       <div
                         key={`${selectedScenario.scenarioId}-${index}`}
@@ -1184,7 +1233,7 @@ export default function QAProgressPage() {
                           </span>
                         </div>
                         <div className="qalive-step-name">
-                          {stepDescription(step)}
+                          {aiDesc || stepDescription(step)}
                         </div>
                         <div className="qalive-step-meta">{stepMeta(step)}</div>
                       </div>

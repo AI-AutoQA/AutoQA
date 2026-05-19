@@ -852,7 +852,11 @@ export default function AnalysisPage() {
     if (!reportId) return
     graphLoadedRef.current = false
     pageAnalysisDoneRef.current = false
-    readyNotifiedRef.current = progressRestoredRef.current || scenarioReadyRef.current
+    // 이미 ready 상태로 들어온 경우(=캐시에 scenarioReady=true) 만 알림 억제.
+    // progressRestoredRef 는 "캐시가 어떤 형태로든 존재" 까지 포함하기 때문에
+    // mid-analysis 캐시에서 들어오면 readyNotifiedRef 가 잘못 true 가 돼버려,
+    // 그 뒤에 진짜 완료 이벤트가 와도 알림이 뜨지 않는 버그를 유발.
+    readyNotifiedRef.current = scenarioReadyRef.current
     incrementalActiveRef.current = false
     lastDetailStageRef.current = null
     // 새로고침 시 restore 이펙트가 sessionStorage 에서 ratchet 을 시드해 둔다.
@@ -1382,8 +1386,27 @@ export default function AnalysisPage() {
       if (!graphLoadedRef.current) void loadAnalysisGraph('poll')
     }, 5000)
 
+    // pipeline-state 주기 폴링 — WS 가 연결은 유지된 채 이벤트만 누락되는 경우
+    // (네트워크 이슈 / 백엔드 publisher 일시 지연 등) 의 폴백.
+    // 종결 상태(READY/COMPLETED/FAILED/CANCELLED) 도달하면 자동 중지.
+    const statePollId = window.setInterval(() => {
+      if (pipelineTerminalRef.current) return
+      pipelineRefetchRef.current?.()
+    }, 6000)
+
+    // 탭이 백그라운드에서 돌아왔을 때도 곧장 동기화 — setInterval 이 throttle
+    // 되는 일부 브라우저 대응.
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return
+      if (pipelineTerminalRef.current) return
+      pipelineRefetchRef.current?.()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
     return () => {
       window.clearInterval(pollId)
+      window.clearInterval(statePollId)
+      document.removeEventListener('visibilitychange', onVisibility)
       if (refetchDebounceRef.current != null) {
         window.clearTimeout(refetchDebounceRef.current)
         refetchDebounceRef.current = null

@@ -3,6 +3,7 @@ package com.autoqa.backend.domain.qa.service;
 import com.autoqa.backend.domain.qa.entity.QaReport;
 import com.autoqa.backend.domain.qa.entity.QaScenario;
 import com.autoqa.backend.domain.qa.entity.QaStep;
+import com.autoqa.backend.domain.qa.repository.QaReportRepository;
 import com.autoqa.backend.domain.qa.repository.QaScenarioRepository;
 import com.autoqa.backend.domain.qa.repository.QaStepRepository;
 import com.autoqa.backend.domain.user.entity.User;
@@ -23,6 +24,7 @@ import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -55,6 +57,7 @@ public class QaScenarioJiraService {
 
     private final QaScenarioRepository scenarioRepository;
     private final QaStepRepository stepRepository;
+    private final QaReportRepository reportRepository;
     private final JiraClient jiraClient;
     private final UserJiraSettingsService userJiraSettingsService;
     private final S3UrlPresigner s3UrlPresigner;
@@ -159,6 +162,140 @@ public class QaScenarioJiraService {
                 scenarioId, created.key(), report.getId());
         return created;
     }
+
+    /** 시나리오당 reissue 최대 횟수. */
+    public static final int MAX_REISSUE_COUNT = 3;
+    /** 보고서당 reset 최대 횟수. */
+    public static final int MAX_RESET_COUNT = 2;
+
+    /**
+     * 시나리오 단위 Jira 이슈 재발급. 같은 qa_report 설정 그대로 새 키 발급.
+     * <p>
+     * 정책:
+     *   - qa_report.jira_* 변경 X (같은 project 에 새 이슈)
+     *   - 같은 보고서의 다른 시나리오 영향 X
+     *   - 이전 Jira 이슈는 Jira 측에 남음 (사용자가 직접 close)
+     *   - max {@value #MAX_REISSUE_COUNT} 회까지 허용
+     * <p>
+     * 케이스: Jira UI 에서 이슈 삭제됨 / 발급된 키가 무효화된 경우.
+     */
+    @Transactional
+    public ReissuedIssue reissueForScenario(Long scenarioId, Long ownerUserId) {
+        QaScenario scenario = scenarioRepository.findById(scenarioId)
+                .orElseThrow(() -> new EntityNotFoundException("QaScenario not found: " + scenarioId));
+
+        QaReport report = scenario.getPage().getReport();
+
+        // ownership
+        Long resourceUserId = report.getUserId();
+        if (ownerUserId == null || resourceUserId == null || !resourceUserId.equals(ownerUserId)) {
+            throw new AccessDeniedException("not the owner of QaScenario " + scenarioId);
+        }
+
+        // user Jira 연동 확인
+        User user = userJiraSettingsService.getUser(ownerUserId);
+        if (!userJiraSettingsService.isRegistered(user)) {
+            throw new IllegalArgumentException(
+                    "Jira 연동 필요. PUT /api/users/me/jira-settings 로 email/api_token 먼저 등록하세요.");
+        }
+
+        // 사전 조건 검증
+        String previousKey = scenario.getJiraIssueKey();
+        if (previousKey == null || previousKey.isBlank()) {
+            throw new IllegalArgumentException(
+                    "재발급은 이미 발급된 시나리오에서만 가능합니다. 단건 발급 endpoint 를 먼저 사용하세요.");
+        }
+        if (isBlank(report.getJiraBaseUrl()) || isBlank(report.getJiraProjectKey())
+                || isBlank(report.getJiraIssueType())) {
+            throw new IllegalStateException(
+                    "보고서 Jira 설정이 누락됨. 재발급 불가.");
+        }
+        int currentCount = scenario.getJiraReissueCount() == null ? 0 : scenario.getJiraReissueCount();
+        if (currentCount >= MAX_REISSUE_COUNT) {
+            throw new IllegalStateException(
+                    "재발급 횟수 한도 도달 (max " + MAX_REISSUE_COUNT + "회). 보고서 발급 초기화 후 다시 시도하세요.");
+        }
+
+        // Jira API 호출 — 같은 project 설정으로 새 이슈 생성
+        String apiToken = userJiraSettingsService.getApiToken(user);
+        JiraClient.JiraAuth auth = new JiraClient.JiraAuth(
+                report.getJiraBaseUrl(), user.getJiraEmail(), apiToken);
+        String resolvedIssueType = jiraClient.resolveIssueTypeId(
+                auth, report.getJiraProjectKey(), report.getJiraIssueType());
+
+        List<QaStep> steps = stepRepository.findByScenarioIdOrderByStepOrder(scenarioId);
+        String summary = buildSummary(scenario);
+        String description = buildDescription(scenario, steps);
+        JiraClient.CreatedIssue created = jiraClient.createIssue(
+                auth, report.getJiraProjectKey(), resolvedIssueType, summary, description);
+
+        // 새 키로 덮어쓰기 + 카운트 ++
+        scenario.setJiraIssueKey(created.key());
+        scenario.incrementJiraReissueCount();
+
+        // attachment 재업로드 (Jira 측 이슈가 삭제됐을 수 있으니)
+        uploadFailedStepScreenshots(auth, created.key(), steps);
+
+        log.info("Jira issue reissued: scenarioId={}, previous={}, new={}, reissueCount={}",
+                scenarioId, previousKey, created.key(), scenario.getJiraReissueCount());
+
+        return new ReissuedIssue(created.key(), created.id(), created.url(),
+                previousKey, scenario.getJiraReissueCount());
+    }
+
+    /**
+     * 보고서 단위 Jira 발급 정보 초기화. 그 보고서의 모든 시나리오 jira_issue_key NULL +
+     * jira_reissue_count 0 + qa_report.jira_* NULL. Jira 측 이슈는 영향 X (사용자가 직접 close).
+     * <p>
+     * max {@value #MAX_RESET_COUNT} 회까지 허용. 즉 보고서당 발급 총 시도 = 1 + N(reset) = 최대 3회.
+     * <p>
+     * 케이스: 보고서 전체가 잘못된 project_key 로 발급된 경우 한 번에 처리.
+     */
+    @Transactional
+    public ResetResult resetReportJira(String reportId, Long ownerUserId) {
+        QaReport report = reportRepository.findById(reportId)
+                .orElseThrow(() -> new EntityNotFoundException("QaReport not found: " + reportId));
+
+        // ownership
+        if (ownerUserId == null || report.getUserId() == null || !report.getUserId().equals(ownerUserId)) {
+            throw new AccessDeniedException("not the owner of QaReport " + reportId);
+        }
+
+        int currentCount = report.getJiraResetCount() == null ? 0 : report.getJiraResetCount();
+        if (currentCount >= MAX_RESET_COUNT) {
+            throw new IllegalStateException(
+                    "초기화 횟수 한도 도달 (max " + MAX_RESET_COUNT + "회).");
+        }
+
+        List<QaScenario> scenarios = scenarioRepository
+                .findByPage_Report_IdOrderByPage_IdAscScenarioIndexAsc(reportId);
+
+        int cleared = 0;
+        List<String> clearedKeys = new ArrayList<>();
+        for (QaScenario s : scenarios) {
+            if (s.getJiraIssueKey() != null && !s.getJiraIssueKey().isBlank()) {
+                clearedKeys.add(s.getJiraIssueKey());
+                cleared++;
+            }
+            s.resetJiraIssueState();
+        }
+
+        report.clearJiraSettings();
+        report.incrementJiraResetCount();
+
+        log.info("Jira reset for report: reportId={}, scenariosCleared={}, resetCount={}, previousKeys={}",
+                reportId, cleared, report.getJiraResetCount(), clearedKeys);
+
+        return new ResetResult(reportId, cleared, report.getJiraResetCount(), clearedKeys);
+    }
+
+    /** 재발급 결과 DTO — 이전 키 + 새 키 + reissue count. */
+    public record ReissuedIssue(String key, String id, String url,
+                                String previousKey, int reissueCount) {}
+
+    /** 초기화 결과 DTO — 비워진 시나리오 수 + reset count + 이전 키들 (Jira 에서 직접 close 안내용). */
+    public record ResetResult(String reportId, int clearedScenarioCount,
+                              int resetCount, List<String> previousKeys) {}
 
     private String buildSummary(QaScenario s) {
         String name = s.getScenarioName() == null ? "(unnamed scenario)" : s.getScenarioName();

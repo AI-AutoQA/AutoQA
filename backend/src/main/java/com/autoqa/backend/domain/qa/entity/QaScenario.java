@@ -98,12 +98,29 @@ public class QaScenario {
     @Column(name = "jira_issue_key", length = 50)
     private String jiraIssueKey;
 
+    /**
+     * Jira 재발급 횟수. reissue endpoint 호출 시 +1. 최대 3회까지 허용.
+     * 보고서 reset 시 0 으로 리셋됨.
+     */
+    @Column(name = "jira_reissue_count", columnDefinition = "INT NOT NULL DEFAULT 0")
+    @Builder.Default
+    private Integer jiraReissueCount = 0;
+
     public void setRecommendation(String recommendation) {
         this.recommendation = recommendation;
     }
 
     public void setJiraIssueKey(String jiraIssueKey) {
         this.jiraIssueKey = jiraIssueKey;
+    }
+
+    public void incrementJiraReissueCount() {
+        this.jiraReissueCount = (this.jiraReissueCount == null ? 0 : this.jiraReissueCount) + 1;
+    }
+
+    public void resetJiraIssueState() {
+        this.jiraIssueKey = null;
+        this.jiraReissueCount = 0;
     }
 
     @CreationTimestamp

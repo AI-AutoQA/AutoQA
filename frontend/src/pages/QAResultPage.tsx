@@ -6,6 +6,7 @@ import ImageLightbox from '@/components/common/ImageLightbox'
 import JiraConnectModal from '@/components/JiraConnectModal'
 import {
   qaApi,
+  type FeatureCoverage,
   type QaPage,
   type QaReportDetail,
   type QaScenario,
@@ -127,6 +128,99 @@ function aggregateErrorCategories(scenarios: ActiveScenario[]): ErrorCategory[] 
       }
     })
     .sort((a, b) => b.count - a.count)
+}
+
+// docs/playwright/qa-suite-report-schema.md + buildMetrics.js 의 태그 분류 규칙.
+// 백엔드 metrics 가 비어있을 때 프론트에서 시나리오 tags 로 직접 집계.
+// 스키마 예시(`["search", "critical"]`)와 AI 프롬프트(`["@smoke", "@h1"]`) 가
+// 다른 prefix 형태를 보이므로 양쪽 모두 허용 — 비교 전에 @ 를 벗긴다.
+const TIER_TAGS = new Set(['smoke', 'regression', 'baseline', 'critical'])
+const TIER_LABELS: Record<string, string> = {
+  smoke: '스모크 테스트',
+  regression: '회귀 테스트',
+  baseline: '기준선 검증',
+  critical: '크리티컬 패스',
+}
+
+function stripAt(tag: string): string {
+  return tag.startsWith('@') ? tag.slice(1) : tag
+}
+
+function isTierTag(tag: string): boolean {
+  return TIER_TAGS.has(stripAt(tag))
+}
+
+function isDomainTag(tag: string): boolean {
+  const t = stripAt(tag)
+  if (/^(food_|delivery_|platform_|service_)/.test(t)) return true
+  // 언더스코어 없는 짧은 단어(yogiyo, baemin 등) 는 서비스명으로 간주.
+  return /^[a-z]{3,12}$/.test(t) && !t.includes('_')
+}
+
+// 스키마상 시나리오 status: passed | partial | failed | skipped | blocked.
+// 통과 판정은 buildMetrics.js 와 동일하게 passed + partial 만.
+// (백엔드 QaResultPersistenceService 가 status 를 toUpperCase 로 저장하므로 대문자.)
+// 'DONE' 은 legacy/mock 데이터 호환.
+function isScenarioPassed(status: string): boolean {
+  const s = status.toUpperCase()
+  return s === 'PASSED' || s === 'PARTIAL' || s === 'DONE'
+}
+
+function aggregateCoverageFromScenarios(scenarios: ActiveScenario[]): {
+  featureRows: FeatureRow[]
+  tierRows: FeatureRow[]
+} {
+  const featureMap = new Map<string, { total: number; passed: number }>()
+  const tierMap = new Map<string, { total: number; passed: number }>()
+
+  for (const { scenario } of scenarios) {
+    const passed = isScenarioPassed(scenario.scenarioStatus)
+    const rawTags = scenario.tags ?? []
+    const tierTags = rawTags.filter(isTierTag)
+    const featureTags = rawTags.filter(
+      (t) => !isTierTag(t) && !isDomainTag(t),
+    )
+    // 기능 태그가 하나도 없으면 'untagged' 버킷으로 — 그래야 통과율 분모에 포함됨.
+    const effectiveFeatureTags = featureTags.length > 0 ? featureTags : ['untagged']
+
+    for (const tag of effectiveFeatureTags) {
+      const key = stripAt(tag)
+      const entry = featureMap.get(key) ?? { total: 0, passed: 0 }
+      entry.total++
+      if (passed) entry.passed++
+      featureMap.set(key, entry)
+    }
+    for (const tag of tierTags) {
+      const key = stripAt(tag)
+      const entry = tierMap.get(key) ?? { total: 0, passed: 0 }
+      entry.total++
+      if (passed) entry.passed++
+      tierMap.set(key, entry)
+    }
+  }
+
+  const toRow = (
+    key: string,
+    label: string,
+    counts: { total: number; passed: number },
+  ): FeatureRow => ({
+    key,
+    name: label,
+    total: counts.total,
+    failed: Math.max(0, counts.total - counts.passed),
+    passRate:
+      counts.total > 0 ? Math.round((counts.passed / counts.total) * 100) : 0,
+  })
+
+  const featureRows = [...featureMap.entries()]
+    .map(([key, counts]) => toRow(key, key.replace(/_/g, ' '), counts))
+    .sort((a, b) => b.failed - a.failed)
+
+  const tierRows = [...tierMap.entries()]
+    .map(([key, counts]) => toRow(key, TIER_LABELS[key] ?? key, counts))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ko'))
+
+  return { featureRows, tierRows }
 }
 
 // ============ Component ============
@@ -370,21 +464,32 @@ export default function QAResultPage() {
     [applyJiraKeys],
   )
 
-  const featureFailures = useMemo(() => {
-    return pages
-      .map((page) => {
-        const count = allScenarios.filter(
-          ({ pageId, scenario }) =>
-            pageId === page.pageId && scenario.scenarioStatus === 'FAILED',
-        ).length
-        return {
-          pageId: page.pageId,
-          name: urlPath(page.pageUrl) || page.pageUrl,
-          count,
-        }
+  // 기능별 통과율 — playwright buildMetrics 와 동일한 태그 분류를 프론트에서도
+  // 수행한다. 백엔드의 metrics.featureCoverage 가 채워져 있으면 그대로 쓰고,
+  // 비어있으면 (구 리포트 / buildMetrics 미실행 케이스) 시나리오 tags 로 직접
+  // 집계. 페이지 URL path 로 폴백하지 않는다 — 사용자에게 "기능" 으로 보여야
+  // 의미 있고, path 는 기능이 아님.
+  const { featureRows, tierRows } = useMemo<{
+    featureRows: FeatureRow[]
+    tierRows: FeatureRow[]
+  }>(() => {
+    const apiFeature = detail?.metrics?.featureCoverage
+    const apiTier = detail?.metrics?.tierCoverage
+    if ((apiFeature && apiFeature.length > 0) || (apiTier && apiTier.length > 0)) {
+      const toRow = (c: FeatureCoverage): FeatureRow => ({
+        key: c.tag,
+        name: c.label || c.tag.replace(/^@/, '').replace(/_/g, ' '),
+        total: c.total,
+        failed: Math.max(0, c.total - c.passed),
+        passRate: c.passRate ?? 0,
       })
-      .sort((a, b) => b.count - a.count)
-  }, [pages, allScenarios])
+      return {
+        featureRows: (apiFeature ?? []).map(toRow).sort((a, b) => b.failed - a.failed),
+        tierRows: (apiTier ?? []).map(toRow),
+      }
+    }
+    return aggregateCoverageFromScenarios(allScenarios)
+  }, [detail, allScenarios])
 
   const isFailedReport =
     failedCount > 0 || detail?.resultJson?.overallStatus === 'FAILED'
@@ -422,7 +527,8 @@ export default function QAResultPage() {
               failedCount={failedCount}
               warnCount={warnCount}
               totalDurationSec={totalDurationSec}
-              featureFailures={featureFailures}
+              featureRows={featureRows}
+              tierRows={tierRows}
               errorCategories={errorCategories}
             />
           </div>
@@ -649,10 +755,12 @@ function PdfMenu() {
 */
 
 // ============ Dashboard view ============
-interface FeatureFailure {
-  pageId: number
+interface FeatureRow {
+  key: string
   name: string
-  count: number
+  total: number
+  failed: number
+  passRate: number
 }
 
 interface DashboardViewProps {
@@ -661,8 +769,15 @@ interface DashboardViewProps {
   failedCount: number
   warnCount: number
   totalDurationSec: number
-  featureFailures: FeatureFailure[]
+  featureRows: FeatureRow[]
+  tierRows: FeatureRow[]
   errorCategories: ErrorCategory[]
+}
+
+function passRateClass(rate: number): '' | 'warn' | 'danger' {
+  if (rate >= 70) return ''
+  if (rate >= 50) return 'warn'
+  return 'danger'
 }
 
 function DashboardView({
@@ -671,18 +786,14 @@ function DashboardView({
   failedCount,
   warnCount,
   totalDurationSec,
-  featureFailures,
+  featureRows,
+  tierRows,
   errorCategories,
 }: DashboardViewProps) {
   const passRate =
     scenarioCount > 0
       ? Math.round(((successCount + warnCount) / scenarioCount) * 100)
       : 0
-
-  const maxFailureCount = featureFailures.reduce(
-    (m, f) => Math.max(m, f.count),
-    0,
-  )
 
   const errorTotal = errorCategories.reduce((s, c) => s + c.count, 0)
   const donutR = 70
@@ -751,16 +862,19 @@ function DashboardView({
         </div>
       </div>
 
-      {/* Right column: failures per feature (spans both rows) */}
+      {/* Right column: feature pass rate (tag-based) + tier coverage (spans both rows) */}
       <div className="glass rep-chart-card rep-feature-chart">
           <div className="rep-chart-header">
             <div className="rep-chart-title">
-              기능별 <em>실패 개수</em>
+              기능별 <em>통과율</em>
             </div>
-            <div className="rep-chart-meta">{featureFailures.length}개 기능</div>
+            <div className="rep-chart-meta">{featureRows.length}개 기능</div>
+          </div>
+          <div className="rep-feature-subtitle">
+            실행 계층(@smoke 등) 및 서비스 도메인 태그 제외 — 실제 기능 영역만 표시
           </div>
           <div className="rep-feature-list">
-            {featureFailures.length === 0 ? (
+            {featureRows.length === 0 ? (
               <div
                 style={{
                   fontFamily: 'var(--font-mono)',
@@ -770,28 +884,42 @@ function DashboardView({
                   textAlign: 'center',
                 }}
               >
-                페이지 데이터가 없습니다.
+                기능 태그 없음
               </div>
             ) : (
-              featureFailures.map((f) => {
-                const cls = f.count === 0 ? '' : 'danger'
-                const widthPct =
-                  maxFailureCount > 0 ? (f.count / maxFailureCount) * 100 : 0
-                return (
-                  <div key={f.pageId} className="rep-feature-row">
+              featureRows.map((f) => (
+                <div key={f.key} className="rep-feature-row">
+                  <div className="rep-feature-name" title={f.name}>
+                    {f.name}
+                  </div>
+                  <div className="rep-feature-bar">
+                    <div
+                      className={`rep-feature-fill ${passRateClass(f.passRate)}`}
+                      style={{ width: `${f.passRate}%` }}
+                    />
+                  </div>
+                  <div className="rep-feature-value">{f.failed}건</div>
+                </div>
+              ))
+            )}
+            {tierRows.length > 0 && (
+              <div className="rep-tier-section">
+                <div className="rep-tier-header">실행 계층</div>
+                {tierRows.map((f) => (
+                  <div key={f.key} className="rep-feature-row">
                     <div className="rep-feature-name" title={f.name}>
                       {f.name}
                     </div>
                     <div className="rep-feature-bar">
                       <div
-                        className={`rep-feature-fill ${cls}`}
-                        style={{ width: `${widthPct}%` }}
+                        className={`rep-feature-fill ${passRateClass(f.passRate)}`}
+                        style={{ width: `${f.passRate}%` }}
                       />
                     </div>
-                    <div className="rep-feature-value">{f.count}건</div>
+                    <div className="rep-feature-value">{f.failed}건</div>
                   </div>
-                )
-              })
+                ))}
+              </div>
             )}
           </div>
         </div>

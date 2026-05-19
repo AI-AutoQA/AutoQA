@@ -140,7 +140,7 @@ function executeProgressToOverall(pwPercent: number): number {
 
 export default function MainPage() {
   const navigate = useNavigate()
-  const [url, setUrl] = useState('https://www.naver.com')
+  const [url, setUrl] = useState('')
   const [search, setSearch] = useState('')
   const [monthFilter, setMonthFilter] = useState<string>('') // 'YYYY-MM' or ''
   const [pickerYear, setPickerYear] = useState(() => new Date().getFullYear())
@@ -323,6 +323,19 @@ export default function MainPage() {
       maxStagePercentRef.current = clamped
       setStagePercent(clamped)
     }
+    // stageMessage 도 max 진행률과 함께 라쳇한다. retry 로 백엔드 status 가
+    // 이전 단계(SCENARIO_GENERATING) 로 되돌아오는 경우, percent 는 bumpPercent
+    // 가 막아도 message 만 따로 후퇴해서 진행 바와 라벨이 어긋나는 문제 방지.
+    // (예: percent=55% 인데 라벨은 "시나리오 생성 중")
+    const advanceStage = (next: number, message: string) => {
+      const clamped = Math.max(0, Math.min(100, next))
+      if (clamped < maxStagePercentRef.current) return
+      if (clamped > maxStagePercentRef.current) {
+        maxStagePercentRef.current = clamped
+        setStagePercent(clamped)
+      }
+      setStageMessage(message)
+    }
     // 종결 상태(완료/실패/취소)에서 percent 를 강제 설정. 단조 가드 우회.
     const forcePercent = (next: number) => {
       const clamped = Math.max(0, Math.min(100, next))
@@ -355,8 +368,7 @@ export default function MainPage() {
         }
         const spec = resolvePhase(data.status, data.detail_stage)
         if (spec) {
-          bumpPercent(spec.percent)
-          setStageMessage(data.detail_message || spec.message)
+          advanceStage(spec.percent, data.detail_message || spec.message)
         } else if (data.detail_message) {
           setStageMessage(data.detail_message)
         }
@@ -414,8 +426,7 @@ export default function MainPage() {
       if (detail && typeof detail.detailStage === 'string') {
         const spec = DETAIL_STAGE_PHASE[detail.detailStage]
         if (spec) {
-          bumpPercent(spec.percent)
-          setStageMessage(detail.detailMessage || spec.message)
+          advanceStage(spec.percent, detail.detailMessage || spec.message)
           return
         }
         if (typeof detail.detailMessage === 'string' && detail.detailMessage) {

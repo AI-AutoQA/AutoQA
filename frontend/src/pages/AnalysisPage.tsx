@@ -475,6 +475,7 @@ function buildAnalysisGraphFromEventData(
       totalDuration: 0,
       testBrowser: '',
       resultJson: null,
+      metrics: null,
       pageGraph: {
         nodes,
         edges,
@@ -687,10 +688,16 @@ export default function AnalysisPage() {
         return
       }
       if (status === 'READY_TO_EXECUTE') {
-        navigate('/qa/scenario', {
-          replace: true,
-          state: { reportId, url: state.url },
-        })
+        // READY_TO_EXECUTE 는 분석이 끝나고 "시나리오 보기" 버튼이 떠 있는
+        // 정상 상태 — AnalysisPage 자체가 유효한 화면이다. 자동 이동시키면
+        // 사용자가 보고 있던 화면이 새로고침마다 강제로 /qa/scenario 로 점프해
+        // 깜빡임이 생긴다. 여기서는 SCENARIO_GENERATE_DONE 핸들러와 동일한
+        // 상태 복원만 수행하고, /qa/scenario 이동은 사용자가 버튼으로 직접.
+        setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
+        maxStageIdxRef.current = INITIAL_STEPS.length - 1
+        setPercent(100)
+        setEta('완료')
+        setScenarioReady(true)
         return
       }
       // 여기 도달했다면 분석/시나리오 생성 중이거나 FAILED/CANCELLED.

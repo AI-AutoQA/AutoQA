@@ -205,7 +205,11 @@ export default function MainPage() {
     if (!activeReportId) return null
     return entries.find((e) => e.id === activeReportId) ?? null
   }, [entries, activeReportId])
-  const isRunning = !!activeReportId && (!activeEntry || activeEntry.total === 0)
+  // "진행 중" 의 단일 기준 = REPORT_ID_KEY 가 sessionStorage 에 살아있는지.
+  // 백엔드가 COMPLETED 로 끝났더라도 사용자가 명시적으로 "완료 →" 버튼을 누르거나
+  // /qa/result 에 진입할 때까지 진행 중 카드 유지. 그 시점에 REPORT_ID_KEY 가
+  // 클리어되므로 다음 mount 부터 자동으로 사라짐.
+  const isRunning = !!activeReportId
 
   useEffect(() => {
     if (!isRunning) return
@@ -270,7 +274,9 @@ export default function MainPage() {
       notification.onclick = () => {
         window.focus()
         notification.close()
-        navigate(`/qa/result/${activeReportId}`)
+        // 사용자가 "완료 →" 로 명시 마무리하게 — /qa/progress 로 보내서 거기서
+        // 결과 확인 + 마감 버튼 누르도록.
+        navigate(`/qa/progress/${activeReportId}`)
       }
     } catch {
       // ignore
@@ -542,12 +548,15 @@ export default function MainPage() {
     const q = search.trim().toLowerCase()
     return entries
       .filter((e) => {
+        // 진행 중인 보고서(아직 사용자가 "완료 →" 안 누른) 는 history 에서 제외 —
+        // 위쪽 진행 카드와 중복 노출 방지.
+        if (activeReportId && e.id === activeReportId) return false
         const matchSearch = !q || e.url.toLowerCase().includes(q)
         const matchMonth = !monthFilter || e.isoMonth === monthFilter
         return matchSearch && matchMonth
       })
       .sort((a, b) => b.createdAtMs - a.createdAtMs)
-  }, [entries, search, monthFilter])
+  }, [entries, search, monthFilter, activeReportId])
 
   const counterText =
     search.trim() || monthFilter
@@ -702,7 +711,10 @@ export default function MainPage() {
                       return
                     }
                     if (ps.status === 'COMPLETED') {
-                      navigate(`/qa/result/${activeReportId}`)
+                      // 백엔드가 끝났어도 사용자가 "완료 →" 안 눌렀으면 /qa/progress 로
+                      // 보내서 직접 마무리하게 한다. /qa/result 로 바로 가버리면
+                      // "QA 진행 중" 카드가 사용자 인지 없이 사라져버림.
+                      navigate(`/qa/progress/${activeReportId}`)
                       return
                     }
                     if (ps.status === 'READY_TO_EXECUTE') {

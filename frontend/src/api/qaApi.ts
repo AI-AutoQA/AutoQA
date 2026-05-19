@@ -302,12 +302,12 @@ const qaClient = axios.create({
 })
 
 qaClient.interceptors.request.use((config) => {
-  console.log('[qaApi req]', config.method?.toUpperCase(), (config.baseURL ?? '') + (config.url ?? ''), config.params ?? '')
+  // console.log('[qaApi req]', config.method?.toUpperCase(), (config.baseURL ?? '') + (config.url ?? ''), config.params ?? '')
   return config
 })
 qaClient.interceptors.response.use(
   (res) => {
-    console.log('[qaApi res]', res.status, res.config.method?.toUpperCase(), (res.config.baseURL ?? '') + (res.config.url ?? ''), res.data)
+    // console.log('[qaApi res]', res.status, res.config.method?.toUpperCase(), (res.config.baseURL ?? '') + (res.config.url ?? ''), res.data)
     return res
   },
   (err) => {

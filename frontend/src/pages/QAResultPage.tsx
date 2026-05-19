@@ -15,6 +15,7 @@ import {
   type QaStep,
   type QaStepDetail,
 } from '@/api/qaApi'
+import { REPORT_ID_KEY } from '@/api/qaWs'
 
 // ============ Helpers ============
 function pad2(n: number): string {
@@ -258,6 +259,19 @@ export default function QAResultPage() {
   const [stepDetailError, setStepDetailError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState<string | null>(null)
+
+  // 결과 페이지 진입 자체를 "QA 마무리 인지" 로 간주. MainPage 의
+  // REPORT_ID_KEY 기반 "진행 중" 상태가 자동 해제되도록 키를 클리어.
+  // (정상 동선의 "완료 →" 버튼은 QAProgressPage.goResult 에서 이미 클리어하지만,
+  //  알림 클릭 / 직접 URL 진입 / 히스토리에서 결과 클릭 등 우회 경로 대비 안전망.)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      sessionStorage.removeItem(REPORT_ID_KEY)
+    } catch {
+      // ignore
+    }
+  }, [])
 
   // ---- Initial fetch ----
   useEffect(() => {

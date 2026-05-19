@@ -103,7 +103,12 @@ def _fail_payload(
 # ── 영구 실패 vs 일시 실패 분류 ──────────────────────────────────────────
 # 영구 실패 → 작업 큐 DeleteMessage (재시도 의미 없음)
 # 일시 실패 → DeleteMessage 호출 X (SQS visibility timeout 후 자동 재시도)
-PERMANENT_ERROR_CODES = {"INVALID_INPUT", "S3_FETCH_FAILED"}
+PERMANENT_ERROR_CODES = {
+    "INVALID_INPUT",
+    "S3_FETCH_FAILED",
+    "MODEL_OUTPUT_TRUNCATED",
+    "MODEL_OUTPUT_NO_VALID_SCENARIOS",
+}
 
 
 # ── 단일 메시지 처리 ─────────────────────────────────────────────────────
@@ -178,7 +183,6 @@ def process_message(msg: dict[str, Any]) -> None:
         or data.get("analysisS3Url")
         or ""
     )
-
     logger.info(
         "SQS body parsed — job_id=%r summary=%r bref=%r analysis=%r body_keys=%s data_keys=%s",
         job_id,
@@ -280,6 +284,10 @@ def process_message(msg: dict[str, Any]) -> None:
         # 일시 실패 (모델 미적재/타임아웃/OOM 추정) → 재시도 가능
         msg_str = str(e)
         code = "MODEL_LOAD_FAILED" if "not loaded" in msg_str else "MODEL_TIMEOUT"
+        if "MODEL_OUTPUT_TRUNCATED" in msg_str:
+            code = "MODEL_OUTPUT_TRUNCATED"
+        if "MODEL_OUTPUT_NO_VALID_SCENARIOS" in msg_str:
+            code = "MODEL_OUTPUT_NO_VALID_SCENARIOS"
         if "out of memory" in msg_str.lower() or "oom" in msg_str.lower():
             code = "OOM"
         logger.exception("추론 실패: %s", code)
@@ -288,6 +296,9 @@ def process_message(msg: dict[str, Any]) -> None:
                 SQS_RESULT_QUEUE_URL,
                 _fail_payload(job_id, code, msg_str, e),
             )
+        if code in PERMANENT_ERROR_CODES:
+            # Logical output failures are reported once; retrying the same payload repeats them.
+            sqs_service.delete_message(SQS_WORK_QUEUE_URL, receipt)
         # 일시 실패 → DeleteMessage 호출 X → SQS 자동 재시도
         return
     except Exception as e:

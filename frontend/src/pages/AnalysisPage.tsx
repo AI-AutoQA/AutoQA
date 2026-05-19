@@ -576,6 +576,9 @@ export default function AnalysisPage() {
   // 실패 모달은 reportId 별로 최초 1회만 — 동일 reportId 에서 FAILED snapshot 과
   // SCENARIO_GENERATE_FAILED WS 가 둘 다 와도 중복 오픈 안 되게.
   const failureNotifiedRef = useRef(false)
+  // READY_TO_EXECUTE / FAILED / CANCELLED 처럼 AnalysisPage 에서 더 이상 진행
+  // 상태를 폴링할 필요가 없는 종결 상태.
+  const pipelineTerminalRef = useRef(false)
 
   // Restore prior progress state from sessionStorage on mount / reportId change.
   // 새로고침 시 백엔드 Redis 스냅샷이 일시적으로 옛 detail_stage 를 돌려줘서
@@ -584,6 +587,7 @@ export default function AnalysisPage() {
     if (!reportId || typeof window === 'undefined') return
     // 새 reportId 진입 시 ratchet 을 일단 초기화 — 캐시가 있으면 아래에서 즉시 시드.
     maxStageIdxRef.current = 0
+    pipelineTerminalRef.current = false
     try {
       const raw = sessionStorage.getItem(`autoqa.analysis.${reportId}`)
       if (!raw) return
@@ -683,10 +687,12 @@ export default function AnalysisPage() {
       // (정상 동선에서는 MainPage 의 "진행 상황 보기" 가 미리 분기하지만,
       //  URL 직접 입력 / 새로고침 등 우회 진입의 안전망)
       if (status === 'EXECUTING') {
+        pipelineTerminalRef.current = true
         navigate(`/qa/progress/${reportId}`, { replace: true })
         return
       }
       if (status === 'COMPLETED') {
+        pipelineTerminalRef.current = true
         navigate(`/qa/result/${reportId}`, { replace: true })
         return
       }
@@ -701,6 +707,7 @@ export default function AnalysisPage() {
         setPercent(100)
         setEta('완료')
         setScenarioReady(true)
+        pipelineTerminalRef.current = true
         return
       }
       // 여기 도달했다면 분석/시나리오 생성 중이거나 FAILED/CANCELLED.
@@ -728,6 +735,7 @@ export default function AnalysisPage() {
           data.failure_reason || (status === 'CANCELLED' ? '취소됨' : '실패')
         setEta(reason)
         progressRestoredRef.current = true
+        pipelineTerminalRef.current = true
         if (status === 'FAILED' && !failureNotifiedRef.current) {
           failureNotifiedRef.current = true
           setFailureReason(data.failure_reason ?? null)
@@ -798,6 +806,18 @@ export default function AnalysisPage() {
     }
   }, [reportId])
 
+  // WS 마지막 이벤트가 유실되면 Redis 는 READY_TO_EXECUTE/FAILED 로 바뀌었는데
+  // 화면은 "검증 및 준비"에 머문다. AnalysisPage 가 열려 있는 동안에는
+  // pipeline-state 를 가볍게 폴링해 terminal 상태로 반드시 수렴시킨다.
+  useEffect(() => {
+    if (!reportId) return
+    const id = window.setInterval(() => {
+      if (scenarioReadyRef.current || pipelineTerminalRef.current) return
+      pipelineRefetchRef.current?.()
+    }, 2500)
+    return () => window.clearInterval(id)
+  }, [reportId])
+
   // Fire desktop notification whenever scenarioReady transitions to true
   useEffect(() => {
     if (!scenarioReady) return
@@ -833,6 +853,7 @@ export default function AnalysisPage() {
     // 여기서 무조건 0 으로 되돌리면 그 시드가 깨지면서 단계가 역행하므로,
     // restore 가 시드한 값(=>0) 은 그대로 둔다. 시드가 없으면 자동으로 0.
     failureNotifiedRef.current = false
+    pipelineTerminalRef.current = false
 
     // Restore the previously rendered graph from session cache.
     // 같은 탭 새로고침은 sessionStorage로, 새 탭/다른 브라우저에서의 진입은
@@ -939,7 +960,44 @@ export default function AnalysisPage() {
     // 13단계 디테일 진행률 + 콜드스타트 메시지 처리 (모든 토픽 공통)
     const handleDetailStage = (event: QaWsEvent) => {
       const detail = event.data as PipelineDetailStageData | null
-      if (!detail || typeof detail.detailMessage !== 'string') return
+      if (!detail) return
+
+      const pipelineStatus = (detail.status ?? '').toUpperCase()
+      if (pipelineStatus === 'EXECUTING') {
+        pipelineTerminalRef.current = true
+        navigate(`/qa/progress/${reportId}`, { replace: true })
+        return
+      }
+      if (pipelineStatus === 'COMPLETED') {
+        pipelineTerminalRef.current = true
+        navigate(`/qa/result/${reportId}`, { replace: true })
+        return
+      }
+      if (pipelineStatus === 'READY_TO_EXECUTE') {
+        setSteps((prev) => prev.map((s) => ({ ...s, status: 'done' })))
+        maxStageIdxRef.current = INITIAL_STEPS.length - 1
+        setPercent(100)
+        setEta('완료')
+        setScenarioReady(true)
+        pipelineTerminalRef.current = true
+        return
+      }
+      if (pipelineStatus === 'FAILED' || pipelineStatus === 'CANCELLED') {
+        const reason =
+          detail.detailMessage ||
+          event.message ||
+          (pipelineStatus === 'CANCELLED' ? '취소됨' : '실패')
+        setEta(reason)
+        pipelineTerminalRef.current = true
+        if (pipelineStatus === 'FAILED' && !failureNotifiedRef.current) {
+          failureNotifiedRef.current = true
+          setFailureReason(reason)
+          setFailureModalOpen(true)
+        }
+        return
+      }
+
+      if (typeof detail.detailMessage !== 'string') return
 
       // 동일 스테이지의 반복(메시지 갱신/하트비트) 이벤트는 경과 타이머를
       // 리셋하지 않도록 한다. 스테이지가 실제로 바뀔 때만 detailStartMs를 갱신.

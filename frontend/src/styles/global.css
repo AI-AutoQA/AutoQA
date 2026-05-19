@@ -1805,10 +1805,10 @@
 
   /* ===========================
      QA LIVE PAGE — execution monitor
-     Layout: top status bar + 3-column body (pages / current / log feed)
+     Layout: top status bar + 3-column body (pages / steps / video)
      =========================== */
   .qalive-wrap {
-    max-width: var(--content-max-width);
+    max-width: 1620px;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -1822,7 +1822,7 @@
     padding: 22px 28px;
     border-radius: 20px;
     display: grid;
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: minmax(190px, auto) 1fr minmax(180px, 240px);
     gap: 24px;
     align-items: center;
     flex-shrink: 0;
@@ -1879,15 +1879,18 @@
     margin-right: 6px;
   }
 
-  /* 2-column body — 우측 로그 패널 제거로 센터를 넓게. */
+  /* 3-column body — page list / scenario steps / execution video */
   .qalive-grid {
     display: grid;
-    grid-template-columns: 280px minmax(0, 1fr);
+    grid-template-columns:
+      minmax(250px, 0.62fr)
+      minmax(250px, 0.62fr)
+      minmax(0, 2.06fr);
     gap: 16px;
     flex: 1;
     min-height: 0;
   }
-  @media (max-width: 780px) {
+  @media (max-width: 1180px) {
     .qalive-grid {
       grid-template-columns: 1fr;
     }
@@ -2070,7 +2073,7 @@
 
   /* === CENTER: Current work panel === */
   .qalive-current-panel {
-    padding: 26px 28px;
+    padding: 22px 24px;
     border-radius: 20px;
     display: flex;
     flex-direction: column;
@@ -2080,6 +2083,136 @@
   .qalive-current-panel .section-head {
     flex-shrink: 0;
     margin-bottom: 14px;
+  }
+  .qalive-run-panel {
+    padding: 22px 24px;
+    border-radius: 20px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .qalive-run-panel .section-head {
+    flex-shrink: 0;
+    margin-bottom: 14px;
+  }
+  .qalive-empty {
+    flex: 1;
+    display: flex;
+    min-height: 220px;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    text-align: center;
+    gap: 8px;
+    color: rgba(200, 220, 245, 0.58);
+  }
+  .qalive-empty-title {
+    font-family: var(--font-display);
+    font-size: 18px;
+    font-weight: 800;
+    color: rgba(235, 245, 255, 0.9);
+  }
+  .qalive-empty-sub {
+    font-size: 13px;
+    line-height: 1.5;
+    font-weight: 500;
+  }
+  .qalive-scenario-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 13px 14px;
+    border-radius: 10px;
+    background: rgba(140, 205, 255, 0.06);
+    box-shadow: inset 0 0 0 1px rgba(180, 220, 255, 0.16);
+    margin-bottom: 12px;
+    flex-shrink: 0;
+  }
+  .qalive-scenario-title {
+    font-size: 14px;
+    line-height: 1.35;
+    font-weight: 800;
+    color: #fff;
+  }
+  .qalive-scenario-meta {
+    margin-top: 4px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: rgba(200, 220, 245, 0.52);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+  .qalive-step-detail-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 6px;
+    margin-right: -6px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .qalive-step-detail-list::-webkit-scrollbar {
+    width: 6px;
+  }
+  .qalive-step-detail-list::-webkit-scrollbar-thumb {
+    background: rgba(180, 220, 255, 0.2);
+    border-radius: 3px;
+  }
+  .qalive-step-detail {
+    padding: 12px 13px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.028);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+    border-left: 3px solid rgba(255, 255, 255, 0.08);
+    transition: background 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+  }
+  .qalive-step-detail.active {
+    background: rgba(140, 205, 255, 0.12);
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.28),
+      0 0 18px rgba(140, 205, 255, 0.14);
+  }
+  .qalive-step-detail.pass { border-left-color: rgba(134, 239, 172, 0.62); }
+  .qalive-step-detail.warn { border-left-color: rgba(252, 211, 77, 0.7); }
+  .qalive-step-detail.err { border-left-color: rgba(253, 164, 175, 0.75); }
+  .qalive-step-detail.running { border-left-color: rgba(153, 221, 255, 0.8); }
+  .qalive-step-detail-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 7px;
+  }
+  .qalive-step-index {
+    width: 22px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 800;
+    color: rgba(200, 220, 245, 0.55);
+  }
+  .qalive-step-type {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    font-weight: 800;
+    color: #a8d8ff;
+  }
+  .qalive-step-name {
+    font-size: 13px;
+    line-height: 1.35;
+    font-weight: 700;
+    color: rgba(240, 247, 255, 0.92);
+    margin-bottom: 5px;
+  }
+  .qalive-step-meta {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1.45;
+    color: rgba(200, 220, 245, 0.48);
+    word-break: break-all;
   }
   .qalive-cp-action {
     display: inline-block;
@@ -2171,6 +2304,9 @@
     padding: 32px 16px 16px;
     display: flex;
     flex-direction: column;
+  }
+  .qalive-cp-frame-inner.video {
+    padding: 0;
   }
   .qalive-cp-skeleton {
     display: flex;
@@ -5716,13 +5852,28 @@
   /* --- Scenario view (3 panel) --- */
   .rep-scenario-layout {
     display: grid;
-    grid-template-columns: 320px 320px 1fr;
-    gap: 18px;
+    grid-template-columns:
+      minmax(250px, 0.62fr)
+      minmax(250px, 0.62fr)
+      minmax(0, 2.06fr);
+    gap: 16px;
     flex: 1;
     min-height: 0;
   }
   @media (max-width: 1280px) {
-    .rep-scenario-layout { grid-template-columns: 280px 280px 1fr; }
+    .rep-scenario-layout {
+      grid-template-columns:
+        minmax(230px, 0.64fr)
+        minmax(230px, 0.64fr)
+        minmax(0, 1.9fr);
+      gap: 14px;
+    }
+  }
+  @media (max-width: 1100px) {
+    .rep-scenario-layout {
+      grid-template-columns: 1fr;
+      height: auto;
+    }
   }
   .rep-panel {
     border-radius: 18px;

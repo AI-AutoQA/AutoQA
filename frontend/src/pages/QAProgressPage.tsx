@@ -44,6 +44,19 @@ interface LogEntry {
   cls: '' | 'ok' | 'warn' | 'info'
 }
 
+interface PersistedProgressState {
+  scenarios?: ScenarioState[]
+  logs?: LogEntry[]
+  executeError?: string | null
+  executeSummary?: QaExecuteDoneData | null
+  completed?: boolean
+  elapsed?: number
+  expandedUrls?: string[]
+  selectedScenarioId?: string | null
+  currentScenarioId?: string | null
+  startedAtMs?: number
+}
+
 interface ProgressLocationState {
   reportId?: string
   url?: string
@@ -114,13 +127,6 @@ function stepMeta(step: StepView): string {
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
 
-function formatElapsed(seconds: number) {
-  if (!Number.isFinite(seconds) || seconds < 0) return '00:00:00'
-  return `${pad2(Math.floor(seconds / 3600))}:${pad2(Math.floor(seconds / 60) % 60)}:${pad2(
-    seconds % 60,
-  )}`
-}
-
 function elapsedShort(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000))
   return `${pad2(Math.floor(s / 60))}:${pad2(s % 60).slice(0, 2)}.00`
@@ -129,6 +135,58 @@ function elapsedShort(ms: number) {
 function scenarioUrl(s: { steps: StepView[] }): string {
   const firstGoto = s.steps.find((step) => step.type === 'goto' && !!step.url)
   return firstGoto?.url ?? '—'
+}
+
+function createScenarioState(s: ScenarioItem): ScenarioState {
+  return {
+    scenarioId: s.scenarioId,
+    title: s.title,
+    url: scenarioUrl(s),
+    steps: s.steps,
+    status: 'pending',
+    completedSteps: 0,
+    currentStepIdx: null,
+    durationMs: null,
+    videoUrl: null,
+  }
+}
+
+function mergeScenarioState(
+  incoming: ScenarioState[],
+  saved: ScenarioState[],
+): ScenarioState[] {
+  if (!saved.length) return incoming
+  const savedById = new Map(saved.map((s) => [s.scenarioId, s]))
+  const merged = incoming.map((s) => {
+    const prev = savedById.get(s.scenarioId)
+    if (!prev) return s
+    return {
+      ...s,
+      status: prev.status,
+      completedSteps: Math.min(prev.completedSteps, s.steps.length),
+      currentStepIdx: prev.currentStepIdx,
+      durationMs: prev.durationMs,
+      videoUrl: prev.videoUrl,
+    }
+  })
+  const incomingIds = new Set(incoming.map((s) => s.scenarioId))
+  saved.forEach((s) => {
+    if (!incomingIds.has(s.scenarioId)) merged.push(s)
+  })
+  return merged
+}
+
+function stepRuntimeStatus(s: ScenarioState, index: number): ScenarioStatus {
+  if (s.currentStepIdx === index && s.status === 'running') return 'running'
+  if (index < s.completedSteps) {
+    if (s.status === 'err' && index === Math.max(0, s.completedSteps - 1)) return 'err'
+    if (s.status === 'warn' && index === Math.max(0, s.completedSteps - 1)) return 'warn'
+    return 'pass'
+  }
+  if (s.status === 'err' && s.currentStepIdx == null && index === s.completedSteps) {
+    return 'err'
+  }
+  return 'pending'
 }
 
 // PlaywrightStatus → ScenarioStatus 매핑
@@ -152,8 +210,13 @@ function findVideoUrlDeep(
   if (depth > 6) return null
   if (obj == null) return null
   if (typeof obj === 'string') {
+    const joinedPath = path.join('.').toLowerCase()
+    const isPlayableUrl = /^(https?:\/\/|blob:|data:video\/)/i.test(obj)
+    const keySuggestsVideo =
+      /(video|recording|screenrecord|screen_record|recorded)/i.test(joinedPath)
     const looksLikeVideo =
-      /\.(mp4|webm|mov|m4v)(\?|$)/i.test(obj) ||
+      (isPlayableUrl && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(obj)) ||
+      (isPlayableUrl && keySuggestsVideo) ||
       // S3 presigned 영상은 보통 키 이름이나 path에 video 가 들어감
       /(^https?:\/\/).*(video|recording|s3.*amazonaws|playwright).*\.(mp4|webm|mov)/i.test(
         obj,
@@ -180,30 +243,44 @@ function findVideoUrlDeep(
 function extractVideoUrl(
   event: PlaywrightRealtimeEvent,
 ): { url: string; source: string } | null {
+  const artifacts = event.artifacts as
+    | {
+        video?: unknown
+        videoArtifact?: { presignedUrl?: unknown; url?: unknown }
+        scenarioVideoArtifact?: { presignedUrl?: unknown; url?: unknown }
+      }
+    | undefined
+  const scenario = event.scenario as
+    | {
+        videoUrl?: unknown
+        scenarioVideoUrl?: unknown
+        videoArtifact?: { presignedUrl?: unknown; url?: unknown }
+      }
+    | undefined
   // 알려진 후보 키들
   const candidates: Array<[string, unknown]> = [
     ['artifacts.videoUrl', event.artifacts?.videoUrl],
-    ['artifacts.video', event.artifacts?.video],
+    ['artifacts.video.presignedUrl', artifacts?.videoArtifact?.presignedUrl],
+    ['artifacts.video.url', artifacts?.videoArtifact?.url],
+    [
+      'artifacts.scenarioVideoArtifact.presignedUrl',
+      artifacts?.scenarioVideoArtifact?.presignedUrl,
+    ],
     ['artifacts.scenarioVideoUrl', event.artifacts?.scenarioVideoUrl],
     ['artifacts.presignedVideoUrl', event.artifacts?.presignedVideoUrl],
     ['artifacts.videoPresignedUrl', event.artifacts?.videoPresignedUrl],
     ['artifacts.recordingUrl', event.artifacts?.recordingUrl],
-    [
-      'scenario.videoUrl',
-      (event.scenario as unknown as { videoUrl?: unknown } | undefined)
-        ?.videoUrl,
-    ],
-    [
-      'scenario.scenarioVideoUrl',
-      (
-        event.scenario as unknown as
-          | { scenarioVideoUrl?: unknown }
-          | undefined
-      )?.scenarioVideoUrl,
-    ],
+    ['artifacts.video', artifacts?.video],
+    ['scenario.videoUrl', scenario?.videoUrl],
+    ['scenario.videoArtifact.presignedUrl', scenario?.videoArtifact?.presignedUrl],
+    ['scenario.videoArtifact.url', scenario?.videoArtifact?.url],
+    ['scenario.scenarioVideoUrl', scenario?.scenarioVideoUrl],
   ]
   for (const [key, v] of candidates) {
-    if (typeof v === 'string' && v.length > 0) {
+    if (
+      typeof v === 'string' &&
+      /^(https?:\/\/|blob:|data:video\/)/i.test(v)
+    ) {
       return { url: v, source: key }
     }
   }
@@ -232,13 +309,18 @@ export default function QAProgressPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const startedAtRef = useRef<number>(Date.now())
+  const elapsedRef = useRef(0)
   const userSelectedRef = useRef(false)
   const notifiedRef = useRef(false)
+  const skipProgressPersistRef = useRef(true)
   // 최신 scenarios 를 setState updater 밖에서 읽기 위한 미러
   const scenariosRef = useRef<ScenarioState[]>([])
   useEffect(() => {
     scenariosRef.current = scenarios
   }, [scenarios])
+  useEffect(() => {
+    elapsedRef.current = elapsed
+  }, [elapsed])
   // 동일 reportId 에서 video 백필을 1회만 수행하도록 가드 (재시도 시 release).
   const videoBackfillInFlightRef = useRef(false)
   // backfill 재시도 setTimeout 들 — unmount / reportId 변경 시 일괄 clear.
@@ -250,6 +332,76 @@ export default function QAProgressPage() {
     }
   }, [reportId])
 
+  useEffect(() => {
+    if (!reportId || typeof window === 'undefined') return
+    skipProgressPersistRef.current = true
+    try {
+      const raw = sessionStorage.getItem(`autoqa.progress.${reportId}`)
+      if (!raw) return
+      const saved = JSON.parse(raw) as PersistedProgressState
+      if (typeof saved.startedAtMs === 'number') {
+        startedAtRef.current = saved.startedAtMs
+      }
+      if (Array.isArray(saved.scenarios) && saved.scenarios.length) {
+        setScenarios(saved.scenarios)
+        scenariosRef.current = saved.scenarios
+      }
+      if (Array.isArray(saved.logs)) setLogs(saved.logs.slice(-120))
+      if (typeof saved.completed === 'boolean') {
+        setCompleted(saved.completed)
+        if (saved.completed) notifiedRef.current = true
+      }
+      if (typeof saved.elapsed === 'number') setElapsed(saved.elapsed)
+      setExecuteError(saved.executeError ?? null)
+      setExecuteSummary(saved.executeSummary ?? null)
+      setSelectedScenarioId(saved.selectedScenarioId ?? null)
+      setCurrentScenarioId(saved.currentScenarioId ?? null)
+      if (Array.isArray(saved.expandedUrls)) {
+        setExpandedUrls(new Set(saved.expandedUrls))
+      }
+    } catch {
+      // ignore corrupt cache
+    }
+  }, [reportId])
+
+  useEffect(() => {
+    if (!reportId || typeof window === 'undefined') return
+    if (skipProgressPersistRef.current) {
+      skipProgressPersistRef.current = false
+      return
+    }
+    try {
+      sessionStorage.setItem(
+        `autoqa.progress.${reportId}`,
+        JSON.stringify({
+          scenarios,
+          logs: logs.slice(-120),
+          executeError,
+          executeSummary,
+          completed,
+          elapsed,
+          expandedUrls: Array.from(expandedUrls),
+          selectedScenarioId,
+          currentScenarioId,
+          startedAtMs: startedAtRef.current,
+        } satisfies PersistedProgressState),
+      )
+    } catch {
+      // ignore quota
+    }
+  }, [
+    reportId,
+    scenarios,
+    logs,
+    executeError,
+    executeSummary,
+    completed,
+    elapsed,
+    expandedUrls,
+    selectedScenarioId,
+    currentScenarioId,
+  ])
+
   // 시나리오 종료 시점마다 호출되어 DB persist 된 시나리오들의 video URL 을 끌어와
   // 화면 state 에 머지한다. 호출 빈도 제어는 scheduleBackfill 의 디바운스로 처리.
   //
@@ -258,27 +410,18 @@ export default function QAProgressPage() {
   //   2) backend `/scenarios/:id` 는 숫자 DB ID 만 받음 → 문자열 ID 호출은 500.
   //   3) `/reports/:id/pages` + `/pages/:id/scenarios` 흐름으로 DB 시나리오를
   //      읽어 scenarioName 매칭으로 frontend state 의 title 과 연결.
-  const backfillVideoUrls = async () => {
-    if (!reportId) return
-    if (videoBackfillInFlightRef.current) return
+  const backfillVideoUrls = async (): Promise<boolean> => {
+    if (!reportId) return false
+    if (videoBackfillInFlightRef.current) return false
     videoBackfillInFlightRef.current = true
     try {
-      // eslint-disable-next-line no-console
-      console.log('[QA VIDEO DEBUG] → REST 일괄 백필 시작', { reportId })
       const reportPages = await qaApi.getReportPages(reportId)
       const perPage = await Promise.all(
         reportPages.pages.map((p) =>
           qaApi
             .getPageScenarios(p.pageId)
             .then((r) => r.scenarios)
-            .catch((err: unknown) => {
-              // eslint-disable-next-line no-console
-              console.warn('[QA VIDEO DEBUG] page scenarios 실패', {
-                pageId: p.pageId,
-                err,
-              })
-              return []
-            }),
+            .catch(() => []),
         ),
       )
       const allDbScenarios = perPage.flat()
@@ -289,23 +432,21 @@ export default function QAProgressPage() {
           videoByName.set(s.scenarioName, s.scenarioVideoUrl)
         }
       })
-      // eslint-disable-next-line no-console
-      console.log('[QA VIDEO DEBUG] ← REST 일괄 백필 응답', {
-        dbScenarioCount: allDbScenarios.length,
-        withVideo: videoByName.size,
-        sampleNames: Array.from(videoByName.keys()).slice(0, 5),
-      })
-      if (videoByName.size === 0) return
+      if (videoByName.size === 0) return false
+      let merged = false
       setScenarios((prev) =>
         prev.map((s) => {
           if (s.videoUrl) return s
           const hit = videoByName.get(s.title)
-          return hit ? { ...s, videoUrl: hit } : s
+          if (!hit) return s
+          merged = true
+          return { ...s, videoUrl: hit }
         }),
       )
-    } catch (err: unknown) {
-      // eslint-disable-next-line no-console
-      console.warn('[QA VIDEO DEBUG] 일괄 백필 실패', { err })
+      return merged
+    } catch {
+      // best-effort video backfill
+      return false
     } finally {
       // 한 번 성공해도 다음 시나리오 종료 때 또 호출돼야 하니 항상 해제.
       videoBackfillInFlightRef.current = false
@@ -315,12 +456,21 @@ export default function QAProgressPage() {
   // 짧은 시간 안에 여러 시나리오가 동시에 끝나도 backfill 은 한 번만.
   // 백엔드 persist 가 비동기라 종료 이벤트와 DB 반영 사이 약간의 시차를 위해 800ms.
   const pendingBackfillTimerRef = useRef<number | null>(null)
-  const scheduleBackfill = () => {
+  const scheduleBackfill = (delay = 800, attempt = 0) => {
     if (pendingBackfillTimerRef.current != null) return
     const tid = window.setTimeout(() => {
       pendingBackfillTimerRef.current = null
-      void backfillVideoUrls()
-    }, 800)
+      void backfillVideoUrls().then((merged) => {
+        const hasFinishedMissingVideo = scenariosRef.current.some(
+          (s) =>
+            (s.status === 'pass' || s.status === 'warn' || s.status === 'err') &&
+            !s.videoUrl,
+        )
+        if (!merged && hasFinishedMissingVideo && attempt < 4) {
+          scheduleBackfill(Math.min(6000, Math.round(delay * 1.7)), attempt + 1)
+        }
+      })
+    }, delay)
     pendingBackfillTimerRef.current = tid
     backfillTimersRef.current.push(tid)
   }
@@ -362,22 +512,13 @@ export default function QAProgressPage() {
       .getScenariosPreview(reportId)
       .then((data) => {
         if (cancelled) return
-        const initial: ScenarioState[] = data.scenarios.map((s: ScenarioItem) => ({
-          scenarioId: s.scenarioId,
-          title: s.title,
-          url: scenarioUrl(s),
-          steps: s.steps,
-          status: 'pending',
-          completedSteps: 0,
-          currentStepIdx: null,
-          durationMs: null,
-          videoUrl: null,
-        }))
-        setScenarios(initial)
-        // 첫 페이지 URL은 펼친 상태로 시작
+        const initial = data.scenarios.map((s: ScenarioItem) => createScenarioState(s))
+        setScenarios((prev) => mergeScenarioState(initial, prev))
         const firstUrl = initial[0]?.url
-        if (firstUrl) setExpandedUrls(new Set([firstUrl]))
-        if (initial[0]) setSelectedScenarioId(initial[0].scenarioId)
+        if (firstUrl) {
+          setExpandedUrls((current) => (current.size ? current : new Set([firstUrl])))
+        }
+        setSelectedScenarioId((current) => current ?? initial[0]?.scenarioId ?? null)
       })
       .catch((e: unknown) => {
         if (cancelled) return
@@ -405,22 +546,18 @@ export default function QAProgressPage() {
     if (!reportId) return
 
     const pushLog = (text: string, cls: LogEntry['cls'] = '') => {
+      const nowElapsed = elapsedRef.current
       setLogs((prev) => [
         ...prev,
-        { time: `${pad2(Math.floor(elapsed / 60))}:${pad2(elapsed % 60)}`, text, cls },
+        {
+          time: `${pad2(Math.floor(nowElapsed / 60))}:${pad2(nowElapsed % 60)}`,
+          text,
+          cls,
+        },
       ])
     }
 
     const handleExecute = (event: QaWsEvent) => {
-      // eslint-disable-next-line no-console
-      console.log('[QA VIDEO DEBUG] execute channel event:', {
-        eventType: event.eventType,
-        data: event.data,
-        dataKeys:
-          event.data && typeof event.data === 'object'
-            ? Object.keys(event.data as object)
-            : [],
-      })
       switch (event.eventType) {
         case 'EXECUTE_STARTED':
           pushLog('▸ QA 실행 시작', 'info')
@@ -468,51 +605,20 @@ export default function QAProgressPage() {
       const sc = event.scenario
       const step = event.step
 
-      // === DEBUG: execute 단계의 모든 realtime 이벤트 전문을 콘솔에 찍는다 ===
-      // 영상 URL 이 어느 키로 오는지 확인하기 위함.
-      // eslint-disable-next-line no-console
-      console.log('[QA VIDEO DEBUG] playwright event (execute):', {
-        eventType: event.eventType,
-        status: event.status,
-        scenarioId: sc?.scenarioId,
-        scenarioStatus: sc?.status,
-        hasArtifacts: !!event.artifacts,
-        artifactsKeys: event.artifacts ? Object.keys(event.artifacts) : [],
-        artifacts: event.artifacts,
-        scenarioKeys: sc ? Object.keys(sc as object) : [],
-        scenarioFull: sc,
-        eventFullKeys: Object.keys(event as object),
-      })
-
       // 시나리오 상태 갱신
       if (sc?.scenarioId) {
         const sid = String(sc.scenarioId)
         const nextStatus = mapStatus(sc.status ?? event.status)
         const videoHit = extractVideoUrl(event)
-        if (videoHit) {
-          // eslint-disable-next-line no-console
-          console.log('[QA VIDEO DEBUG] ✓ video url found:', {
-            scenarioId: sid,
-            source: videoHit.source,
-            url: videoHit.url,
-          })
-        } else if (
-          nextStatus === 'pass' ||
-          nextStatus === 'warn' ||
-          nextStatus === 'err'
+        if (
+          !videoHit &&
+          (nextStatus === 'pass' ||
+            nextStatus === 'warn' ||
+            nextStatus === 'err')
         ) {
           // 시나리오가 끝나는 이벤트인데 video URL 이 없음 — 페이로드 덤프 후 backfill 트리거.
           // 백엔드의 QaScenarioResultConsumer 가 DB persist 를 비동기로 처리해
           // 종료 이벤트 시점엔 DB에 아직 없을 수 있으니 디바운스 대기 후 일괄 fetch.
-          // eslint-disable-next-line no-console
-          console.warn(
-            '[QA VIDEO DEBUG] ✗ scenario finished but no video url in event:',
-            {
-              scenarioId: sid,
-              status: nextStatus,
-              event,
-            },
-          )
           scheduleBackfill()
         }
         setScenarios((prev) => {
@@ -594,15 +700,14 @@ export default function QAProgressPage() {
     }
 
     const handleLog = (entry: QaLogEntry) => {
-      // 영상 URL 이 로그 채널로 올 가능성 — 일단 다 찍어서 확인
-      // eslint-disable-next-line no-console
-      console.log('[QA VIDEO DEBUG] log entry:', entry)
       const text = entry.message?.trim() ? entry.message : entry.raw
       if (!text) return
       setLogs((prev) => [
         ...prev,
         {
-          time: `${pad2(Math.floor(elapsed / 60))}:${pad2(elapsed % 60)}`,
+          time: `${pad2(Math.floor(elapsedRef.current / 60))}:${pad2(
+            elapsedRef.current % 60,
+          )}`,
           text: `[${entry.source}] ${text}`,
           cls: '',
         },
@@ -632,13 +737,13 @@ export default function QAProgressPage() {
   useEffect(() => {
     if (!completed) return
     if (typeof window === 'undefined') return
+    if (executeError) return
     sessionStorage.removeItem(REPORT_ID_KEY)
     if (reportId) {
       sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
-      sessionStorage.removeItem(`autoqa.progress.${reportId}`)
       sessionStorage.removeItem(`autoqa.graph.${reportId}`)
     }
-  }, [completed, reportId])
+  }, [completed, executeError, reportId])
 
   // ============ Desktop notification ============
   useEffect(() => {
@@ -748,29 +853,19 @@ export default function QAProgressPage() {
       ? stepDescription(currentStep)
       : '실행을 준비하고 있어요'
 
-  const cpStep = selectedScenario
-    ? selectedScenario.currentStepIdx != null
-      ? selectedScenario.steps[selectedScenario.currentStepIdx]
-      : selectedScenario.steps[0]
+  const selectedStepIndex = selectedScenario
+    ? selectedScenario.currentStepIdx ??
+      Math.min(selectedScenario.completedSteps, Math.max(0, selectedScenario.steps.length - 1))
     : null
-  const cpAction = cpStep ? stepTypeLabel(cpStep.type) : 'PENDING'
-  const cpDesc = cpStep
-    ? stepDescription(cpStep)
-    : selectedScenario
-      ? `${selectedScenario.title} · 아직 진행되지 않았어요`
-      : '시나리오를 선택하세요'
-  const cpMeta = cpStep ? stepMeta(cpStep) : selectedScenario?.url ?? '—'
+  const selectedStep =
+    selectedScenario && selectedStepIndex != null
+      ? selectedScenario.steps[selectedStepIndex] ?? null
+      : null
+  const cpMeta = selectedScenario?.url ?? '—'
 
   // 영상은 URL 이 잡혔으면 상태(pass/warn/err) 관계 없이 무조건 보여준다.
   const showVideo =
     selectedScenario != null && !!selectedScenario.videoUrl
-  // eslint-disable-next-line no-console
-  console.log('[QA VIDEO DEBUG] render check:', {
-    selectedScenarioId: selectedScenario?.scenarioId,
-    selectedStatus: selectedScenario?.status,
-    selectedVideoUrl: selectedScenario?.videoUrl,
-    showVideo,
-  })
 
   return (
     <div className="page-container max-w-[1920px] !pt-4 !pb-8">
@@ -782,9 +877,6 @@ export default function QAProgressPage() {
           <div className="qalive-status-progress">
             <div className="qalive-status-bar">
               <i style={{ width: `${progressPct}%` }} />
-            </div>
-            <div className="qalive-status-time">
-              <b>{formatElapsed(elapsed)}</b> ELAPSED
             </div>
           </div>
         </Card>
@@ -926,35 +1018,93 @@ export default function QAProgressPage() {
             </div>
           </Card>
 
-          {/* CENTER: Current work / video panel */}
+          {/* CENTER: Scenario step list */}
           <Card padding="none" className="qalive-current-panel">
             <div className="section-head">
-              <div className="section-title">
-                {showVideo ? '시나리오 영상' : '페이지 분석'}
+              <div className="section-title">시나리오 단계</div>
+              <div className="section-meta">
+                {selectedScenario
+                  ? `${selectedScenario.completedSteps}/${selectedScenario.steps.length}`
+                  : '대기'}
               </div>
+            </div>
+            {!selectedScenario ? (
+              <div className="qalive-empty">
+                <div className="qalive-empty-title">시나리오를 선택하세요</div>
+                <div className="qalive-empty-sub">
+                  왼쪽 목록에서 실행 중인 시나리오를 고르면 단계가 표시됩니다.
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="qalive-scenario-head">
+                  <span className={`qa-page-status ${selectedScenario.status}`} />
+                  <div>
+                    <div className="qalive-scenario-title">
+                      {selectedScenario.title}
+                    </div>
+                    <div className="qalive-scenario-meta">{cpMeta}</div>
+                  </div>
+                </div>
+                <div className="qalive-step-detail-list">
+                  {selectedScenario.steps.map((step, index) => {
+                    const runtimeStatus = stepRuntimeStatus(selectedScenario, index)
+                    const active = index === selectedStepIndex
+                    return (
+                      <div
+                        key={`${selectedScenario.scenarioId}-${index}`}
+                        className={[
+                          'qalive-step-detail',
+                          runtimeStatus,
+                          active ? 'active' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                      >
+                        <div className="qalive-step-detail-top">
+                          <span className={`qa-step-status ${runtimeStatus}`} />
+                          <span className="qalive-step-index">{pad2(index + 1)}</span>
+                          <span className="qalive-step-type">
+                            {stepTypeLabel(step.type)}
+                          </span>
+                        </div>
+                        <div className="qalive-step-name">
+                          {stepDescription(step)}
+                        </div>
+                        <div className="qalive-step-meta">{stepMeta(step)}</div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </>
+            )}
+          </Card>
+
+          {/* RIGHT: Video panel */}
+          <Card padding="none" className="qalive-run-panel">
+            <div className="section-head">
+              <div className="section-title">실행 영상</div>
               <div className="section-meta">
                 {showVideo
                   ? selectedScenario?.status === 'pass'
-                    ? '✓ 완료'
+                    ? '완료'
                     : selectedScenario?.status === 'warn'
-                      ? '⚠ 경고'
-                      : '✗ 실패'
-                  : '실시간'}
+                      ? '경고'
+                      : selectedScenario?.status === 'err'
+                        ? '실패'
+                        : '실행 중'
+                  : '대기'}
               </div>
             </div>
-            <div className="qalive-cp-action">{cpAction}</div>
-            <div className="qalive-cp-desc">{cpDesc}</div>
-            <div className="qalive-cp-meta">{cpMeta}</div>
-
             <div className="qalive-cp-frame">
-              <div className="qalive-cp-overlay-tl">뷰포트 1920×1080</div>
+              <div className="qalive-cp-overlay-tl">
+                {selectedScenario?.title ?? '시나리오 대기'}
+              </div>
               <div className="qalive-cp-overlay-br">
-                {selectedScenario
-                  ? `${selectedScenario.steps.length} steps`
-                  : '—'}
+                {selectedStep ? stepTypeLabel(selectedStep.type) : '—'}
               </div>
               {showVideo && selectedScenario?.videoUrl ? (
-                <div className="qalive-cp-frame-inner">
+                <div className="qalive-cp-frame-inner video">
                   <video
                     src={selectedScenario.videoUrl}
                     controls
@@ -965,7 +1115,7 @@ export default function QAProgressPage() {
                 </div>
               ) : (
                 <>
-                  {cpStep && (
+                  {selectedStep && (
                     <div
                       className="qalive-cp-pulse"
                       style={{ left: '55%', top: '42%' }}

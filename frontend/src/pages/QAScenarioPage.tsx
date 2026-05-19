@@ -221,6 +221,37 @@ export default function QAScenarioPage() {
     setExecuteError(null)
     try {
       await qaApi.execute({ report_id: reportId, test_browser: 'chromium' })
+      if (typeof window !== 'undefined') {
+        const startedAtMs = Date.now()
+        const progressScenarios = scenarios.map((s) => ({
+          scenarioId: s.scenarioId,
+          title: s.title,
+          url: scenarioPageUrl(s),
+          steps: s.steps,
+          status: 'pending',
+          completedSteps: 0,
+          currentStepIdx: null,
+          durationMs: null,
+          videoUrl: null,
+        }))
+        const firstUrl = progressScenarios[0]?.url
+        sessionStorage.setItem(REPORT_ID_KEY, reportId)
+        sessionStorage.setItem(
+          `autoqa.progress.${reportId}`,
+          JSON.stringify({
+            scenarios: progressScenarios,
+            logs: [],
+            executeError: null,
+            executeSummary: null,
+            completed: false,
+            elapsed: 0,
+            expandedUrls: firstUrl ? [firstUrl] : [],
+            selectedScenarioId: progressScenarios[0]?.scenarioId ?? null,
+            currentScenarioId: null,
+            startedAtMs,
+          }),
+        )
+      }
       navigate(`/qa/progress/${reportId}`, {
         state: { reportId, url: locState.url },
       })

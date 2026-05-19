@@ -178,6 +178,14 @@ export interface ExecutionScenarioData {
   scenarioIndex: number
   status?: string
   durationMs?: number
+  videoUrl?: string
+  videoS3Url?: string
+  videoPath?: string
+  videoArtifact?: {
+    s3Url?: string
+    presignedUrl?: string
+    url?: string
+  }
 }
 
 export interface PlaywrightRealtimeEvent {

@@ -5574,7 +5574,7 @@
   }
   .rep-feature-row {
     display: grid;
-    grid-template-columns: minmax(80px, 1fr) minmax(0, 1.4fr) 60px;
+    grid-template-columns: minmax(80px, 1fr) minmax(90px, 1.35fr) minmax(48px, auto) minmax(52px, auto);
     align-items: center;
     gap: 12px;
   }
@@ -5609,11 +5609,25 @@
     background: linear-gradient(90deg, #ff4d6d, #ff8699);
     box-shadow: 0 0 12px rgba(255, 77, 109, 0.4);
   }
+  .rep-feature-rate {
+    font-family: var(--font-mono);
+    font-size: clamp(13px, 2.8cqi, 16px);
+    font-weight: 800;
+    color: #86efac;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .rep-feature-rate.warn {
+    color: #fbbf24;
+  }
+  .rep-feature-rate.danger {
+    color: #ff8699;
+  }
   .rep-feature-value {
     font-family: var(--font-mono);
-    font-size: clamp(12px, 2.6cqi, 15px);
-    font-weight: 700;
-    color: #fff;
+    font-size: clamp(12px, 2.6cqi, 14px);
+    font-weight: 600;
+    color: rgba(200, 220, 245, 0.78);
     text-align: right;
     white-space: nowrap;
   }

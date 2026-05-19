@@ -109,6 +109,8 @@ export interface QaScenario {
   scenarioName: string
   scenarioVideoUrl: string | null
   scenarioSummary: string
+  // 실패/부분 실패 시나리오에 대해 백엔드 GMS가 생성한 한 문단 개선안.
+  recommendation: string | null
   scenarioStatus: QaScenarioStatus
   startedAt: string
   successStepCount: number
@@ -461,6 +463,7 @@ interface RawScenario {
   scenario_summary?: string
   // 백엔드 ScenarioResponse 는 'summary' 키
   summary?: string
+  recommendation?: string | null
   scenarioStatus?: string
   scenario_status?: string
   // 백엔드 ScenarioResponse 는 'status' 키
@@ -542,6 +545,7 @@ function normalizeScenario(raw: RawScenario): QaScenario {
     scenarioVideoUrl:
       raw.scenarioVideoUrl ?? raw.scenario_video_url ?? raw.videoUrl ?? raw.video_url ?? null,
     scenarioSummary: raw.scenarioSummary ?? raw.scenario_summary ?? raw.summary ?? '',
+    recommendation: raw.recommendation?.trim() || null,
     scenarioStatus: (raw.scenarioStatus ?? raw.scenario_status ?? raw.status ?? '') as QaScenarioStatus,
     startedAt: raw.startedAt ?? raw.started_at ?? raw.createdAt ?? raw.created_at ?? '',
     successStepCount:

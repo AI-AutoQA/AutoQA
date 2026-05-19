@@ -2131,15 +2131,15 @@
   }
   .qalive-scenario-title {
     font-size: 14px;
-    line-height: 1.35;
+    line-height: 1.4;
     font-weight: 800;
     color: #fff;
-  }
-  .qalive-scenario-summary {
-    margin-top: 6px;
-    font-size: 12px;
-    line-height: 1.5;
-    color: rgba(220, 235, 255, 0.78);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-overflow: ellipsis;
     word-break: keep-all;
   }
   .qalive-scenario-meta {

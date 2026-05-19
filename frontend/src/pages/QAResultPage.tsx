@@ -1495,6 +1495,7 @@ function ScenarioSummaryPanel({
 }: ScenarioSummaryPanelProps) {
   const kind = scenarioStatus(scenario)
   const issuable = isIssuableScenario(scenario.scenarioStatus)
+  const recommendation = scenario.recommendation?.trim()
   return (
     <>
       <div className="rep-detail-header">
@@ -1663,6 +1664,41 @@ function ScenarioSummaryPanel({
                 <span className="rep-recommend-label">분석 요약</span>
               </div>
               <div className="rep-recommend-text">{scenario.scenarioSummary}</div>
+            </div>
+          </div>
+        )}
+
+        {recommendation && (
+          <div className="rep-detail-section">
+            <div
+              className="rep-recommend"
+              style={{
+                background:
+                  'linear-gradient(135deg, rgba(168, 255, 217, 0.08), rgba(140, 205, 255, 0.05))',
+                boxShadow:
+                  'inset 0 0 0 1px rgba(168, 255, 217, 0.22), 0 0 24px rgba(168, 255, 217, 0.05)',
+              }}
+            >
+              <div className="rep-recommend-head">
+                <svg
+                  className="rep-recommend-icon"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ color: '#a8ffd9' }}
+                >
+                  <path d="M9 18h6" />
+                  <path d="M10 22h4" />
+                  <path d="M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z" />
+                </svg>
+                <span className="rep-recommend-label" style={{ color: '#a8ffd9' }}>
+                  AI 추천 개선안
+                </span>
+              </div>
+              <div className="rep-recommend-text">{recommendation}</div>
             </div>
           </div>
         )}

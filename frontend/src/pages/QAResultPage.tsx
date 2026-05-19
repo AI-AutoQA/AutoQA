@@ -260,18 +260,21 @@ export default function QAResultPage() {
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState<string | null>(null)
 
-  // 결과 페이지 진입 자체를 "QA 마무리 인지" 로 간주. MainPage 의
-  // REPORT_ID_KEY 기반 "진행 중" 상태가 자동 해제되도록 키를 클리어.
-  // (정상 동선의 "완료 →" 버튼은 QAProgressPage.goResult 에서 이미 클리어하지만,
-  //  알림 클릭 / 직접 URL 진입 / 히스토리에서 결과 클릭 등 우회 경로 대비 안전망.)
+  // 결과 페이지에 보고 있는 reportId 가 "현재 진행 중 (REPORT_ID_KEY)" 과 같으면
+  // 그 진행 상태를 인지한 것으로 간주하고 키를 클리어. 다른 (과거) 리포트를
+  // 히스토리에서 클릭해서 들어온 경우엔 현재 진행 중인 다른 QA 의 상태를
+  // 건드리면 안 됨.
   useEffect(() => {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || !reportId) return
     try {
-      sessionStorage.removeItem(REPORT_ID_KEY)
+      const active = sessionStorage.getItem(REPORT_ID_KEY)
+      if (active && active === reportId) {
+        sessionStorage.removeItem(REPORT_ID_KEY)
+      }
     } catch {
       // ignore
     }
-  }, [])
+  }, [reportId])
 
   // ---- Initial fetch ----
   useEffect(() => {

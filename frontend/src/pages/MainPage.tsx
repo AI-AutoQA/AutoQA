@@ -110,7 +110,7 @@ const DETAIL_STAGE_PHASE: Record<string, PhaseSpec> = {
 const STATUS_PHASE: Record<string, PhaseSpec> = {
   PAGE_ANALYZING: { percent: 5, message: '페이지 분석 중' },
   SCENARIO_GENERATING: { percent: 45, message: '시나리오 생성 중' },
-  READY_TO_EXECUTE: { percent: 60, message: '시나리오 검토 대기 중' },
+  READY_TO_EXECUTE: { percent: 60, message: '시나리오 확인' },
   EXECUTING: { percent: 70, message: 'QA 실행 중' },
   COMPLETED: { percent: 100, message: '실행 완료' },
   FAILED: { percent: 100, message: '실패' },
@@ -368,16 +368,21 @@ export default function MainPage() {
           )
           return
         }
+        if (data.status === 'READY_TO_EXECUTE') {
+          // 시나리오 확인 — 사용자 액션 필요. detailMessage("검증 및 준비")보다 우선 표시.
+          advanceStage(
+            STATUS_PHASE.READY_TO_EXECUTE.percent,
+            STATUS_PHASE.READY_TO_EXECUTE.message,
+          )
+          analysisDoneNotifiedRef.current = true
+          setAnalysisDone(true)
+          return
+        }
         const spec = resolvePhase(data.status, data.detail_stage)
         if (spec) {
           advanceStage(spec.percent, data.detail_message || spec.message)
         } else if (data.detail_message) {
           setStageMessage(data.detail_message)
-        }
-        if (data.status === 'READY_TO_EXECUTE') {
-          // 시나리오 검토 대기 — 사용자 액션 필요. analysisDone 켜고 60% 고정.
-          analysisDoneNotifiedRef.current = true
-          setAnalysisDone(true)
         }
       })
       .catch(() => {
@@ -427,6 +432,14 @@ export default function MainPage() {
       // 공통으로 흐른다. 프론트 매핑이 있으면 사용, 없으면 detail_message 만 갱신.
       const detail = event.data as PipelineDetailStageData | null
       if (detail && typeof detail.detailStage === 'string') {
+        if (detail.status === 'READY_TO_EXECUTE') {
+          setAnalysisDone(true)
+          advanceStage(
+            STATUS_PHASE.READY_TO_EXECUTE.percent,
+            STATUS_PHASE.READY_TO_EXECUTE.message,
+          )
+          return
+        }
         const spec = DETAIL_STAGE_PHASE[detail.detailStage]
         if (spec) {
           advanceStage(spec.percent, detail.detailMessage || spec.message)
@@ -685,9 +698,9 @@ export default function MainPage() {
                   </svg>
                   <span
                     className="qa-running-url-text"
-                    title={activeEntry?.url ?? fallbackUrl ?? ''}
+                    title="QA 진행 중"
                   >
-                    {activeEntry?.url ?? fallbackUrl ?? '대상 주소 확인 중...'}
+                    QA 진행 중
                   </span>
                 </div>
                 <div className="qa-running-progress">

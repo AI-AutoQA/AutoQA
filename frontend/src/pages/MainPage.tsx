@@ -181,10 +181,8 @@ export default function MainPage() {
     qaApi
       .getReports()
       .then((reports) => {
-        console.log('[MainPage] getReports result =', reports)
         if (cancelled) return
         const mapped = reports.map(reportToEntry)
-        console.log('[MainPage] mapped entries =', mapped)
         setEntries(mapped)
       })
       .catch((e: unknown) => {
@@ -956,7 +954,6 @@ export default function MainPage() {
                   padding="none"
                   className="cursor-pointer px-7 py-4 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-glass-hover"
                   onClick={() => {
-                    console.log('[MainPage] navigate to QA result, reportId =', e.id, 'entry =', e)
                     navigate(`/qa/result/${e.id}`)
                   }}
                 >

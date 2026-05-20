@@ -346,8 +346,11 @@ export function connectQaSocket(reportId: string, handlers: QaWsHandlers): Clien
       handlers.onError?.(e)
     },
     onWebSocketClose: (e) => {
-      // eslint-disable-next-line no-console
-      console.warn('[QA-WS] WebSocket closed', { code: e?.code, reason: e?.reason })
+      // code 1000 = 정상 종료 (페이지 이동/언마운트 시 deactivate). 노이즈만 되므로 무시.
+      if (e?.code && e.code !== 1000) {
+        // eslint-disable-next-line no-console
+        console.warn('[QA-WS] WebSocket closed', { code: e.code, reason: e?.reason })
+      }
     },
   })
 

@@ -1177,8 +1177,20 @@ export async function runAnalysis({
         result.status === 'navigated_to_login_same_host' ||
         result.status === 'navigated_to_login_auth_host'
       ) {
-        // Auth-gated page discovered via trigger — record metadata but do NOT
-        // feed into normal Phase 3 URL exploration.
+        // In-scope 로그인 페이지는 Phase 3 URL pool 에도 같이 넣어 BFS 분석이 가능하게 함.
+        // (auth-gated metadata 는 그대로 보존하여 그래프/리포트 용도로 사용)
+        // External auth provider 는 콘텐츠 그래프 외부라 phase3 에 안 넣음.
+        if (result.status === 'navigated_to_login_same_host' && result.navigatedToUrl) {
+          const normalized = normalizeUrl(result.navigatedToUrl, finalUrl);
+          if (normalized) {
+            triggerNavCandidates.push({
+              rawUrl:          result.navigatedToUrl,
+              normalizedUrl:   normalized,
+              originType:      'same-origin',
+              discoverySource: 'trigger-navigation',
+            });
+          }
+        }
         authGatedDiscoveries.push({
           triggerId:        result.triggerId,
           targetUrl:        result.navigatedToUrl,
@@ -1190,7 +1202,7 @@ export async function runAnalysis({
           authSignals:      result.authSignals,
           requiresAuth:     result.requiresAuth,
           note:             result.status === 'navigated_to_login_same_host'
-            ? 'In-scope login page — not enqueued as content page'
+            ? 'In-scope login page — enqueued as content page for BFS exploration'
             : 'External auth provider — not added to content graph',
         });
       }

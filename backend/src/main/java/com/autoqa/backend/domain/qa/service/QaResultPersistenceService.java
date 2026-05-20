@@ -1,13 +1,16 @@
 package com.autoqa.backend.domain.qa.service;
 
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.autoqa.backend.domain.qa.dto.message.ExecuteResultMessage;
+import com.autoqa.backend.domain.qa.dto.response.ScenarioDescription;
 import com.autoqa.backend.domain.qa.entity.QaPage;
 import com.autoqa.backend.domain.qa.entity.QaReport;
 import com.autoqa.backend.domain.qa.entity.QaScenario;
@@ -41,6 +44,7 @@ public class QaResultPersistenceService {
     private final QaScenarioRepository scenarioRepository;
     private final QaStepRepository stepRepository;
     private final StringRedisTemplate stringRedisTemplate;
+    private final GmsDescriptionService gmsDescriptionService;
 
     @Transactional
     public void persistTree(String reportId,
@@ -65,18 +69,27 @@ public class QaResultPersistenceService {
             return;
         }
 
+        // 결과 페이지에 raw "goto step" / "expect step" 대신 GMS 가공본 (한국어 자연어) 을 보여주기 위해
+        // describe 캐시를 미리 로드해서 stepName 자리에 매핑한다. 캐시 미스 (TTL 만료 등) 시 폴백.
+        Map<String, ScenarioDescription> descByScenarioId = loadDescriptions(reportId);
+
         int scenarioIdx = 0;
         for (Iterator<JsonNode> it = scenarioReports.elements(); it.hasNext(); scenarioIdx++) {
             JsonNode scenarioJson = it.next();
-            QaScenario scenario = buildScenario(page, scenarioJson, scenarioIdx);
+            ScenarioDescription description = descByScenarioId.get(scenarioJson.path("scenarioId").asText(null));
+            QaScenario scenario = buildScenario(page, scenarioJson, scenarioIdx, description);
             scenarioRepository.save(scenario);
 
             JsonNode stepResults = scenarioJson.path("stepResults");
             if (stepResults.isArray()) {
+                List<String> stepDescriptions = description != null && description.stepDescriptions() != null
+                        ? description.stepDescriptions()
+                        : List.of();
                 int stepOrder = 0;
                 for (JsonNode stepJson : stepResults) {
-                    QaStep step = buildStep(scenario, stepJson, stepOrder++);
+                    QaStep step = buildStep(scenario, stepJson, stepOrder, stepDescriptions);
                     stepRepository.save(step);
+                    stepOrder++;
                 }
             }
         }
@@ -84,8 +97,9 @@ public class QaResultPersistenceService {
         log.info("QA tree saved: reportId={}, scenarios={}", reportId, scenarioIdx);
 
         // DB 저장이 끝났으므로 시나리오/메타 캐시는 더 이상 필요 없음.
-        // description 캐시는 24h TTL 동안 유지 — 결과 페이지 새로고침/재진입 시 GMS 가공본을
-        // Redis 에서 그대로 복원해 보여주기 위함 (DB 에는 GMS 가공본을 따로 저장하지 않음).
+        // description 캐시는 24h TTL 동안 유지 — 시나리오 보기 페이지 (QaScenarioQueryService 가
+        // loadCached 호출) 에서 새로고침/재진입 시 GMS 가공본을 Redis 에서 그대로 복원해 보여주기 위함.
+        // qa_step.step_name 에 가공본이 반영된 건 [결과] 페이지용 — [시나리오 보기] 와는 별개 경로.
         Long deleted = stringRedisTemplate.delete(List.of(
                 "qa:scenarios:" + reportId + ":scenarios",
                 "qa:scenarios:" + reportId + ":meta"
@@ -133,6 +147,27 @@ public class QaResultPersistenceService {
                 .build();
     }
 
+    /**
+     * GMS describe 캐시 (qa:scenarios:{reportId}:descriptions) 를 로드해서
+     * externalScenarioId → stepDescriptions 리스트 맵으로 변환.
+     * 캐시 미스/실패해도 그냥 빈 맵 반환 — buildStep 에서 기존 raw name 폴백.
+     */
+    private Map<String, ScenarioDescription> loadDescriptions(String reportId) {
+        try {
+            List<ScenarioDescription> cached = gmsDescriptionService.loadCached(reportId);
+            Map<String, ScenarioDescription> out = new HashMap<>();
+            for (ScenarioDescription d : cached) {
+                if (d == null || d.scenarioId() == null || d.error() != null) continue;
+                out.put(d.scenarioId(), d);
+            }
+            return out;
+        } catch (Exception e) {
+            log.warn("Failed to load scenario descriptions cache, falling back to raw names: reportId={}, reason={}",
+                    reportId, e.getMessage());
+            return Map.of();
+        }
+    }
+
     private QaPage buildPage(QaReport report, QaPipelineState state, JsonNode suiteReport) {
         String pageUrl = report.getPageUrl();
         if (pageUrl == null || pageUrl.isBlank()) {
@@ -147,8 +182,13 @@ public class QaResultPersistenceService {
                 .build();
     }
 
-    private QaScenario buildScenario(QaPage page, JsonNode s, int scenarioIdx) {
-        String name = firstNonBlank(s.path("scenarioName").asText(null), s.path("scenarioId").asText(null), "scenario-" + scenarioIdx);
+    private QaScenario buildScenario(QaPage page, JsonNode s, int scenarioIdx, ScenarioDescription description) {
+        String gmsSummary = description != null ? trimToNull(description.summary()) : null;
+        String name = firstNonBlank(
+                toScenarioDisplayName(gmsSummary),
+                s.path("scenarioName").asText(null),
+                s.path("scenarioId").asText(null),
+                "scenario-" + scenarioIdx);
         // S3 업로드 후 worker 가 videoS3Url 을 추가 (s3Artifacts.js#uploadQaExecutionArtifacts).
         // videoPath 는 로컬 경로(C:/iforcu/...) 그대로 남으므로 폴백.
         String videoUrl = firstNonBlank(
@@ -157,7 +197,7 @@ public class QaResultPersistenceService {
                 s.path("videoUrl").asText(null),
                 s.path("videoPath").asText(null),
                 "");
-        String summary  = s.path("description").asText(null);
+        String summary  = firstNonBlank(gmsSummary, s.path("description").asText(null));
 
         JsonNode summaryNode = s.path("summary");
         int passed = summaryNode.path("passed").asInt(0);
@@ -187,8 +227,27 @@ public class QaResultPersistenceService {
                 .build();
     }
 
-    private QaStep buildStep(QaScenario scenario, JsonNode st, int stepOrder) {
-        String stepName   = firstNonBlank(st.path("name").asText(null), st.path("type").asText(null), "step-" + stepOrder);
+    private String toScenarioDisplayName(String summary) {
+        String value = trimToNull(summary);
+        if (value == null) {
+            return null;
+        }
+        value = value.replaceFirst("^\\s*이\\s*시나리오는\\s*", "").trim();
+        value = value.replaceFirst("\\s*(입니다|합니다)\\.?$", "").trim();
+        return trimToNull(value);
+    }
+
+    private QaStep buildStep(QaScenario scenario, JsonNode st, int stepOrder, List<String> stepDescriptions) {
+        // GMS describe 캐시가 있으면 사람이 읽기 쉬운 한국어 자연어로 stepName 을 덮어쓴다.
+        // 없으면 워커의 raw name (예: "goto step") → step type → 폴백 순.
+        String gmsDescription = (stepDescriptions != null
+                && stepOrder >= 0 && stepOrder < stepDescriptions.size())
+                ? stepDescriptions.get(stepOrder) : null;
+        String stepName   = firstNonBlank(
+                gmsDescription,
+                st.path("name").asText(null),
+                st.path("type").asText(null),
+                "step-" + stepOrder);
         String actionType = st.path("type").asText("");
         String target     = extractTarget(st);
         String expected   = extractExpected(st);
@@ -403,6 +462,12 @@ public class QaResultPersistenceService {
     private static String firstNonBlank(String... values) {
         for (String v : values) if (v != null && !v.isBlank()) return v;
         return null;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private static String truncate(String s, int max) {

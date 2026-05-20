@@ -58,6 +58,7 @@ public class GmsScenarioFixerService {
     private static final int CONCURRENCY = 10;
     private static final long PER_CALL_TIMEOUT_SEC = 60;
     private static final String SCENARIOS_KEY_FORMAT = "qa:scenarios:%s:scenarios";
+    private static final String META_KEY_FORMAT = "qa:scenarios:%s:meta";
 
     private static final Pattern SCENARIO_ID_PATTERN = Pattern.compile("\\[scenario ([^\\]]+)\\]");
 
@@ -166,10 +167,13 @@ public class GmsScenarioFixerService {
      *   1. validation errors 에서 scenarioId 단위로 그룹핑.
      *   2. analysisReport (validator 와 동일 source) 다운로드 → element 슬림화.
      *   3. 각 실패 시나리오에 대해 GMS 보정 호출 (병렬). 시나리오마다 관련 element 후보만 전달.
-     *   4. 보정 성공한 시나리오는 원본 배열에서 교체, 나머지는 그대로 유지.
-     *   5. Redis 덮어쓰기.
+     *   4. 정책: 에러 없던 시나리오는 유지, 보정 성공한 시나리오는 교체, 보정 실패한 시나리오는 drop.
+     *      (이전에는 unfixed 를 그대로 keep 해서 재검증이 반드시 fail 했지만, 일부 성공이면
+     *      나머지만 잃는 게 전체 실패보다 낫다는 결정.)
+     *   5. Redis 덮어쓰기. drop 후 시나리오가 0개면 IllegalStateException.
      *
-     * @throws IllegalStateException scenarioId 단위로 그룹핑 가능한 에러가 하나도 없을 때 (suite-level only).
+     * @throws IllegalStateException scenarioId 단위로 그룹핑 가능한 에러가 하나도 없을 때 (suite-level only)
+     *                               또는 drop 후 시나리오가 0개일 때.
      */
     public void fixInRedis(String reportId, List<String> validationErrors) {
         Map<String, List<String>> errorsByScenario = groupErrorsByScenario(validationErrors);
@@ -218,19 +222,126 @@ public class GmsScenarioFixerService {
             }
         }
 
-        if (fixed.isEmpty()) {
-            throw new IllegalStateException("GMS fix produced no usable result for any scenario");
+        // 정책: 에러 없으면 keep, 보정 성공이면 replace, 보정 실패면 drop
+        ArrayNode merged = objectMapper.createArrayNode();
+        int kept = 0, replaced = 0, dropped = 0;
+        for (JsonNode scenario : original) {
+            String id = scenario.path("scenarioId").asText(null);
+            if (id == null) {
+                merged.add(scenario);
+                kept++;
+                continue;
+            }
+            boolean hadError = errorsByScenario.containsKey(id);
+            if (!hadError) {
+                merged.add(scenario);
+                kept++;
+            } else if (fixed.containsKey(id)) {
+                merged.add(fixed.get(id));
+                replaced++;
+            } else {
+                dropped++;
+            }
         }
 
-        ArrayNode merged = mergeFixed(original, fixed);
+        if (merged.isEmpty()) {
+            throw new IllegalStateException(
+                    "All scenarios invalid and GMS fix produced no usable result — dropping all leaves empty suite");
+        }
+
         try {
             stringRedisTemplate.opsForValue().set(key, objectMapper.writeValueAsString(merged));
         } catch (Exception e) {
             throw new IllegalStateException("Failed to write fixed scenarios to Redis: " + e.getMessage(), e);
         }
 
-        log.info("GMS scenario fix applied: reportId={}, fixedCount={}, totalFailed={}, elementsCount={}",
-                reportId, fixed.size(), errorsByScenario.size(), allElements.size());
+        // drop 으로 시나리오 수가 줄었으면 meta.scenario_count 도 갱신해서 일관성 유지.
+        // 안 하면 /scenarios-preview 편집 응답이 stale count 노출.
+        if (dropped > 0) {
+            updateMetaScenarioCount(reportId, merged.size());
+        }
+
+        log.info("GMS scenario fix+drop applied: reportId={}, kept={}, replaced={}, dropped={}, remaining={}, totalFailed={}, elementsCount={}",
+                reportId, kept, replaced, dropped, merged.size(), errorsByScenario.size(), allElements.size());
+    }
+
+    /**
+     * 재검증 결과에 [scenario X] 에러가 여전히 남아있을 때, GMS 추가 호출 없이 그 시나리오들을 Redis 에서 drop.
+     * {@link #fixInRedis} 한 차례 후에도 잔여 에러가 있는 경우의 fallback.
+     *
+     * @return drop 된 시나리오 개수 (0 = scenario-level 에러 없음)
+     * @throws IllegalStateException drop 후 시나리오가 0개가 되거나, scenarios 키가 사라진 경우
+     */
+    public int dropFailingScenariosInRedis(String reportId, List<String> validationErrors) {
+        Map<String, List<String>> errorsByScenario = groupErrorsByScenario(validationErrors);
+        if (errorsByScenario.isEmpty()) return 0;
+
+        String key = String.format(SCENARIOS_KEY_FORMAT, reportId);
+        String scenariosJson = stringRedisTemplate.opsForValue().get(key);
+        if (scenariosJson == null || scenariosJson.isBlank()) {
+            throw new IllegalStateException("Scenarios not found in Redis: " + key);
+        }
+
+        JsonNode parsed;
+        try {
+            parsed = objectMapper.readTree(scenariosJson);
+        } catch (Exception e) {
+            throw new IllegalStateException("Scenarios JSON parse failed: " + e.getMessage(), e);
+        }
+        if (!(parsed instanceof ArrayNode original)) {
+            throw new IllegalStateException("Scenarios JSON is not an array: " + key);
+        }
+
+        ArrayNode kept = objectMapper.createArrayNode();
+        int dropped = 0;
+        for (JsonNode scenario : original) {
+            String id = scenario.path("scenarioId").asText(null);
+            if (id != null && errorsByScenario.containsKey(id)) {
+                dropped++;
+            } else {
+                kept.add(scenario);
+            }
+        }
+
+        if (dropped == 0) return 0;
+        if (kept.isEmpty()) {
+            throw new IllegalStateException(
+                    "All scenarios still have validation errors — dropping all leaves empty suite");
+        }
+
+        try {
+            stringRedisTemplate.opsForValue().set(key, objectMapper.writeValueAsString(kept));
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to write dropped scenarios to Redis: " + e.getMessage(), e);
+        }
+
+        updateMetaScenarioCount(reportId, kept.size());
+
+        log.info("Drop fallback applied: reportId={}, dropped={}, remaining={}", reportId, dropped, kept.size());
+        return dropped;
+    }
+
+    /**
+     * meta.scenario_count 갱신. drop 직후 호출. 실패해도 시나리오 쓰기는 이미 성공했으므로 throw 하지 않음.
+     */
+    private void updateMetaScenarioCount(String reportId, int newCount) {
+        String metaKey = String.format(META_KEY_FORMAT, reportId);
+        String metaJson = stringRedisTemplate.opsForValue().get(metaKey);
+        if (metaJson == null) {
+            log.warn("Meta key missing, skip scenario_count update: key={}", metaKey);
+            return;
+        }
+        try {
+            JsonNode parsed = objectMapper.readTree(metaJson);
+            if (parsed instanceof ObjectNode metaObj) {
+                metaObj.put("scenario_count", newCount);
+                stringRedisTemplate.opsForValue().set(metaKey, objectMapper.writeValueAsString(metaObj));
+            } else {
+                log.warn("Meta JSON is not an object, skip scenario_count update: key={}", metaKey);
+            }
+        } catch (Exception e) {
+            log.warn("Failed to update meta.scenario_count: key={}, reason={}", metaKey, e.getMessage());
+        }
     }
 
     // ── analysisReport → 슬림 element 리스트 ────────────────────────────────────
@@ -296,26 +407,50 @@ public class GmsScenarioFixerService {
     /**
      * 시나리오 fix 시 GMS 에 전달할 element 후보 선정.
      * <p>
-     * 1) 시나리오의 step 들에 등장하는 nodeId 의 element (있다면 — 잘못된 nodeId 는 매칭 실패).
-     * 2) 매칭된 element 의 actionType + 시나리오 step.type 에서 추정한 actionType 후보군.
-     *    → invalid nodeId (예: WRONG999) 만 있는 시나리오라도 step type 으로 fallback 후보 확보.
-     * 3) 각 actionType 별로 {@link #CANDIDATES_PER_ACTION} 개씩 추가.
-     * 4) 전체 {@link #MAX_ELEMENTS_PER_SCENARIO} 로 cap.
+     * 1) 시나리오의 nodeId prefix (콜론 앞 = pageArtifactSafeName) 로 페이지 식별 → 그 페이지 element 만 pool 로 사용.
+     *    nodeId 가 잘못돼도 prefix 는 보통 살아있어서 (예: "p003_..._signup:n-429") 페이지는 정확히 식별됨.
+     *    페이지 매칭이 0건이면 fallback 으로 allElements 사용.
+     * 2) usedNodeIds 매칭 → 그 element 의 actionType 수집.
+     * 3) step type → actionType 매핑 fallback (click/fill/press/check/select).
+     * 4) 각 actionType 별로 {@link #CANDIDATES_PER_ACTION} 개씩 추가.
+     * 5) top-up: waitFor/expect 처럼 actionType 매핑 없는 step 만 있는 시나리오에서도 page-scoped element
+     *    가 후보로 들어가도록 남은 자리를 같은 페이지의 다른 element 로 채움.
+     * 6) 전체 {@link #MAX_ELEMENTS_PER_SCENARIO} 로 cap.
      */
     private List<Map<String, Object>> pickRelevantElements(JsonNode scenario,
                                                            List<Map<String, Object>> allElements) {
         if (allElements.isEmpty()) return List.of();
 
-        Map<String, Map<String, Object>> byNodeId = new LinkedHashMap<>();
-        for (Map<String, Object> el : allElements) {
-            Object id = el.get("nodeId");
-            if (id != null) byNodeId.putIfAbsent(id.toString(), el);
-        }
-
         Set<String> usedNodeIds = new LinkedHashSet<>();
         Set<String> stepTypes = new LinkedHashSet<>();
         collectStepInfo(scenario.path("preconditions"), usedNodeIds, stepTypes);
         collectStepInfo(scenario.path("steps"), usedNodeIds, stepTypes);
+
+        // 1) page 필터링 — nodeId prefix 로 시나리오의 대상 페이지 추출
+        Set<String> pageKeys = new LinkedHashSet<>();
+        for (String id : usedNodeIds) {
+            String pk = pageKeyOf(id);
+            if (pk != null) pageKeys.add(pk);
+        }
+        List<Map<String, Object>> pool;
+        if (!pageKeys.isEmpty()) {
+            pool = new ArrayList<>();
+            for (Map<String, Object> el : allElements) {
+                Object idObj = el.get("nodeId");
+                if (idObj == null) continue;
+                String pk = pageKeyOf(idObj.toString());
+                if (pk != null && pageKeys.contains(pk)) pool.add(el);
+            }
+            if (pool.isEmpty()) pool = allElements; // page 매칭 0건 → fallback
+        } else {
+            pool = allElements;
+        }
+
+        Map<String, Map<String, Object>> byNodeId = new LinkedHashMap<>();
+        for (Map<String, Object> el : pool) {
+            Object id = el.get("nodeId");
+            if (id != null) byNodeId.putIfAbsent(id.toString(), el);
+        }
 
         Set<String> selectedIds = new LinkedHashSet<>();
         Set<String> actionsSeen = new LinkedHashSet<>();
@@ -336,7 +471,7 @@ public class GmsScenarioFixerService {
 
         for (String action : actionsSeen) {
             int added = 0;
-            for (Map<String, Object> el : allElements) {
+            for (Map<String, Object> el : pool) {
                 if (added >= CANDIDATES_PER_ACTION) break;
                 Object idObj = el.get("nodeId");
                 if (idObj == null) continue;
@@ -349,6 +484,16 @@ public class GmsScenarioFixerService {
             }
         }
 
+        // top-up — actionType 매핑이 없는 step type (waitFor/expect 등) 만 있는 시나리오에서도
+        // 같은 페이지 element 가 후보로 들어가도록 남은 자리를 pool 에서 채움.
+        for (Map<String, Object> el : pool) {
+            if (selectedIds.size() >= MAX_ELEMENTS_PER_SCENARIO) break;
+            Object idObj = el.get("nodeId");
+            if (idObj == null) continue;
+            String id = idObj.toString();
+            if (!selectedIds.contains(id)) selectedIds.add(id);
+        }
+
         List<Map<String, Object>> out = new ArrayList<>();
         for (String id : selectedIds) {
             if (out.size() >= MAX_ELEMENTS_PER_SCENARIO) break;
@@ -356,6 +501,13 @@ public class GmsScenarioFixerService {
             if (el != null) out.add(el);
         }
         return out;
+    }
+
+    /** nodeId 의 page prefix 추출. "p003_anon_..._signup:n-429" → "p003_anon_..._signup". */
+    private static String pageKeyOf(String nodeId) {
+        if (nodeId == null) return null;
+        int idx = nodeId.indexOf(':');
+        return idx > 0 ? nodeId.substring(0, idx) : null;
     }
 
     private void collectStepInfo(JsonNode arr, Set<String> nodeIds, Set<String> stepTypes) {
@@ -425,19 +577,6 @@ public class GmsScenarioFixerService {
             }
         }
         return map;
-    }
-
-    private ArrayNode mergeFixed(ArrayNode original, Map<String, JsonNode> fixed) {
-        ArrayNode merged = objectMapper.createArrayNode();
-        for (JsonNode scenario : original) {
-            String id = scenario.path("scenarioId").asText(null);
-            if (id != null && fixed.containsKey(id)) {
-                merged.add(fixed.get(id));
-            } else {
-                merged.add(scenario);
-            }
-        }
-        return merged;
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────

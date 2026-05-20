@@ -27,6 +27,9 @@ export async function launchBrowser(defaults) {
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+      '--disable-gpu-sandbox',
       // Allow muted/unmuted videos to autoplay without user gesture.
       // Required for sites (e.g. kakaocorp) whose intro/loading state
       // transitions on <video> 'ended' — in headless Chromium muted

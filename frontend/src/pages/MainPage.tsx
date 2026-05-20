@@ -354,6 +354,8 @@ export default function MainPage() {
         if (data.status === 'COMPLETED') {
           forcePercent(100)
           setStageMessage('실행 완료')
+          executeDoneNotifiedRef.current = true
+          analysisDoneNotifiedRef.current = true
           setExecuteDone(true)
           setAnalysisDone(true)
           return
@@ -374,6 +376,7 @@ export default function MainPage() {
         }
         if (data.status === 'READY_TO_EXECUTE') {
           // 시나리오 검토 대기 — 사용자 액션 필요. analysisDone 켜고 60% 고정.
+          analysisDoneNotifiedRef.current = true
           setAnalysisDone(true)
         }
       })

@@ -322,7 +322,7 @@
 
 - `report/buildRunReport.js` 가 시나리오 정보, 단계별 진행, 캡처값, validation warning, humanNotes, suite 통계까지 포함한다.
 - `report/buildHumanReadableNotes.js` 가 사람이 읽을 수 있는 노트를 생성.
-- `errorCodes.js` 가 실패 분류 코드를 정의.
+- `errorCodes.js` 가 실패 분류 코드를 정의
 - ⚠️ 부족한 항목:
   - URL before/after, locator resolution 결과는 step-level 로 일부 기록되지만 통일된 필드명으로 노출되지는 않음.
   - 실패 분류에 `auth_required`, `context_destroyed`, `render_unstable`, `blocked_by_modal`, `out_of_scope` 같은 시맨틱 코드가 모두 정의되어 있는지는 `errorCodes.js` 확장 점검 필요.

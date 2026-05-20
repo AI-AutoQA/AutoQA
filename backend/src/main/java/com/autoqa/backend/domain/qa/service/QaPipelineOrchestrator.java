@@ -229,18 +229,57 @@ public class QaPipelineOrchestrator {
                 return;
             }
 
+            // 재검증 실패 — drop fallback 으로 잔여 scenario-level 에러를 가진 시나리오를 떨어뜨리고 한 번 더 검증.
+            // 일부만 잃고 나머지는 살리는 게 전체 FAILED 보다 사용자 가치가 높다.
             if (!revalidation.isValid()) {
                 final List<String> revalidationErrors = revalidation.getErrors();
-                redisStateService.modify(reportId, s -> s.setLastValidationErrors(revalidationErrors));
-                log.warn("Validation FAILED even after GMS fix (attempt {}/{}): reportId={}, errors={}",
+                log.warn("Validation FAILED after GMS fix (attempt {}/{}), attempting drop fallback: reportId={}, errors={}",
                         nextAttempt, MAX_SCENARIO_ATTEMPTS, reportId, revalidationErrors);
-                markFailedAfterRetry(reportId,
-                        "Suite validation failed after GMS auto-fix: "
-                                + String.join("; ", revalidationErrors));
-                return;
+
+                int dropped;
+                try {
+                    dropped = gmsScenarioFixerService.dropFailingScenariosInRedis(reportId, revalidationErrors);
+                } catch (Exception e) {
+                    log.error("Drop fallback failed for reportId={}: {}", reportId, e.getMessage(), e);
+                    redisStateService.modify(reportId, s -> s.setLastValidationErrors(revalidationErrors));
+                    markFailedAfterRetry(reportId, "Drop fallback failed: " + e.getMessage());
+                    return;
+                }
+
+                if (dropped == 0) {
+                    // scenario-level 매칭이 없음 → 모두 suite-level 에러. drop 으로 해결 불가.
+                    redisStateService.modify(reportId, s -> s.setLastValidationErrors(revalidationErrors));
+                    markFailedAfterRetry(reportId,
+                            "Suite validation failed after GMS auto-fix (suite-level errors): "
+                                    + String.join("; ", revalidationErrors));
+                    return;
+                }
+
+                try {
+                    revalidation = suiteValidationService.validate(reportId);
+                } catch (Exception e) {
+                    log.error("Re-validation after drop fallback threw for reportId={}: {}",
+                            reportId, e.getMessage(), e);
+                    markFailedAfterRetry(reportId, "Re-validation after drop exception: " + e.getMessage());
+                    return;
+                }
+
+                if (!revalidation.isValid()) {
+                    final List<String> finalErrors = revalidation.getErrors();
+                    redisStateService.modify(reportId, s -> s.setLastValidationErrors(finalErrors));
+                    log.warn("Validation FAILED even after GMS fix + drop fallback: reportId={}, errors={}",
+                            reportId, finalErrors);
+                    markFailedAfterRetry(reportId,
+                            "Suite validation failed even after GMS fix + drop fallback: "
+                                    + String.join("; ", finalErrors));
+                    return;
+                }
+
+                log.info("Validation passed after GMS fix + drop fallback (dropped {}): reportId={}",
+                        dropped, reportId);
             }
 
-            // GMS 보정 + 재검증 통과 → 잔재 stale 검증 에러 clear 후 정상 흐름으로 fall-through
+            // GMS 보정 (+ drop fallback) 통과 → 잔재 stale 검증 에러 clear 후 정상 흐름으로 fall-through
             // (clear 안 하면 READY_TO_EXECUTE 인데 state 에 검증 실패 흔적이 남아 프론트 혼란)
             redisStateService.modify(reportId, s -> s.setLastValidationErrors(null));
             log.info("GMS fix succeeded → continue with description + READY_TO_EXECUTE: reportId={}", reportId);

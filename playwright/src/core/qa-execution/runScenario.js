@@ -280,6 +280,7 @@ function buildFailureForRealtime(step, result) {
     reason: result.error ?? result.assertionResult?.message ?? '스텝 실행에 실패했습니다.',
     errorCode: result.errorCode ?? null,
     screenshotAvailable: Boolean(screenshot),
+    screenshotFailure: result.screenshotFailure ?? null,
   };
 }
 
@@ -384,11 +385,12 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
     return null;
   }
 
+  const status = normalizeStatusForFileName(result.status);
+  const stepKey = sanitizeFileName(step.stepId ?? step.type ?? 'step');
+  const ssName = `${phase}-${String(stepIndex).padStart(2, '0')}-${status}-${stepKey}.png`;
+  const ssPath = join(outputDir, ssName);
+
   try {
-    const status = normalizeStatusForFileName(result.status);
-    const stepKey = sanitizeFileName(step.stepId ?? step.type ?? 'step');
-    const ssName = `${phase}-${String(stepIndex).padStart(2, '0')}-${status}-${stepKey}.png`;
-    const ssPath = join(outputDir, ssName);
     let failNotes = null;
 
     if (failureLike) {
@@ -397,10 +399,16 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
       await installFailureScreenshotOverlay(page, step, result, failNotes, bbox);
     }
 
-    await page.screenshot({ path: ssPath, fullPage: false });
+    const screenshotCapture = await capturePageScreenshotWithRetry(page, {
+      path: ssPath,
+      fullPage: false,
+    }, {
+      retryCount: defaults.screenshotRetryCount,
+      retryDelayMs: defaults.screenshotRetryDelayMs,
+    });
 
     if (failureLike) {
-      await removeFailureScreenshotOverlay(page);
+      await removeFailureScreenshotOverlay(page).catch(() => {});
     }
 
     const labelPrefix = failureLike ? 'failure' : 'step';
@@ -414,11 +422,85 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
       fileName: ssName,
     };
     if (failNotes) artifact.explanation = failNotes;
+    if (screenshotCapture.retryCount > 0) {
+      artifact.screenshotRetryCount = screenshotCapture.retryCount;
+      result.logs = Array.isArray(result.logs) ? result.logs : [];
+      result.logs.push(`screenshot captured after ${screenshotCapture.retryCount} retry attempt(s)`);
+    }
     return artifact;
-  } catch {
-    await removeFailureScreenshotOverlay(page);
+  } catch (err) {
+    await removeFailureScreenshotOverlay(page).catch(() => {});
+    recordStepScreenshotFailure(result, {
+      err,
+      phase,
+      stepIndex,
+      fileName: ssName,
+      status: result.status,
+      stepId: step.stepId ?? step.type ?? null,
+      attempts: resolveScreenshotAttempts(defaults.screenshotRetryCount),
+    });
     return null;
   }
+}
+
+async function capturePageScreenshotWithRetry(page, screenshotOptions, { retryCount, retryDelayMs } = {}) {
+  const attempts = resolveScreenshotAttempts(retryCount);
+  const baseDelayMs = Math.max(0, parseInt(retryDelayMs ?? 250, 10) || 0);
+  let lastError;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await page.screenshot(screenshotOptions);
+      return { attempts, retryCount: attempt - 1 };
+    } catch (err) {
+      lastError = err;
+      if (attempt >= attempts) break;
+      await page.waitForLoadState('domcontentloaded', { timeout: 500 }).catch(() => {});
+      if (baseDelayMs > 0) await page.waitForTimeout(baseDelayMs * attempt).catch(() => {});
+    }
+  }
+
+  throw lastError;
+}
+
+function resolveScreenshotAttempts(retryCount) {
+  const retries = Math.max(0, parseInt(retryCount ?? 2, 10) || 0);
+  return retries + 1;
+}
+
+function recordStepScreenshotFailure(result, { err, phase, stepIndex, fileName, status, stepId, attempts }) {
+  const message = normalizeErrorMessage(err);
+  const failure = {
+    phase,
+    stepIndex,
+    stepId,
+    status,
+    fileName,
+    attempts,
+    errorName: err?.name ?? null,
+    message,
+    capturedAt: new Date().toISOString(),
+  };
+
+  result.screenshotFailure = failure;
+  result.logs = Array.isArray(result.logs) ? result.logs : [];
+  result.logs.push(`screenshot capture failed: ${message}`);
+  result.artifacts = result.artifacts ?? [];
+  result.artifacts.push({
+    type: 'screenshot_error',
+    label: `screenshot failed: ${stepId ?? 'step'}`,
+    status,
+    phase,
+    stepIndex,
+    fileName,
+    attempts,
+    error: message,
+  });
+  console.warn(`[qa] screenshot capture failed (${phase}-${stepIndex} ${stepId ?? 'step'}): ${message}`);
+}
+
+function normalizeErrorMessage(err) {
+  return String(err?.message ?? err ?? 'unknown screenshot error').split('\n')[0].slice(0, 500);
 }
 
 async function installFailureScreenshotOverlay(page, step, result, lines, rect) {

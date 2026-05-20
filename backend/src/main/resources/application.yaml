@@ -86,7 +86,7 @@ gms:
   base-url: ${GMS_BASE_URL:}
   model: ${GMS_MODEL:}
   fix-model: ${GMS_FIX_MODEL:}
-  timeout-ms: ${GMS_TIMEOUT_MS:30000}
+  timeout-ms: ${GMS_TIMEOUT_MS:60000}
 
 qa:
   demo:

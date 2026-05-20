@@ -56,7 +56,7 @@ pipeline {
                             ALL_RELEASES=$(git branch -r \
                                 | grep -E 'origin/release-[0-9]+\\.[0-9]+$' \
                                 | sed 's|.*origin/||' \
-                                | sort -t. -k1,1n -k2,2n)
+                                | sort -V)
 
                             LATEST=$(echo "$ALL_RELEASES" | tail -1)
                             PREV=$(echo "$ALL_RELEASES" | tail -2 | head -1)

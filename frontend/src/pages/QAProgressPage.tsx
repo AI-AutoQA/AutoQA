@@ -1007,11 +1007,13 @@ export default function QAProgressPage() {
     currentScenario && currentScenario.currentStepIdx != null
       ? currentScenario.stepDescriptions?.[currentScenario.currentStepIdx] ?? null
       : null
-  const currentName = completed
+  const currentNameRaw = completed
     ? '시나리오 실행 완료'
     : currentStep
       ? currentStepAiDesc || stepDescription(currentStep)
       : '실행을 준비하고 있어요'
+  const currentName =
+    currentNameRaw.length > 10 ? `${currentNameRaw.slice(0, 10)}...` : currentNameRaw
 
   const selectedStepIndex = selectedScenario
     ? selectedScenario.currentStepIdx ??

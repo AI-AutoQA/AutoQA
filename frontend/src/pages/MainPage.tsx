@@ -181,10 +181,8 @@ export default function MainPage() {
     qaApi
       .getReports()
       .then((reports) => {
-        console.log('[MainPage] getReports result =', reports)
         if (cancelled) return
         const mapped = reports.map(reportToEntry)
-        console.log('[MainPage] mapped entries =', mapped)
         setEntries(mapped)
       })
       .catch((e: unknown) => {
@@ -286,7 +284,9 @@ export default function MainPage() {
   // Subscribe to QA pipeline events to display current stage + progress
   useEffect(() => {
     if (!isRunning || !activeReportId) return
-    const cacheKey = `autoqa.progress.${activeReportId}`
+    // MainPage 와 QAProgressPage 가 같은 키를 공유하면 모양이 달라서 서로 덮어쓰는
+    // 버그가 있었음. MainPage 의 hero 카드용 stage cache 는 별도 키로 분리한다.
+    const cacheKey = `autoqa.progress-stage.${activeReportId}`
     let bestMessage = '분석 시작 중'
     let bestPercent = 0
     let bestUrl: string | null = null
@@ -493,7 +493,7 @@ export default function MainPage() {
     if (!isRunning || !activeReportId) return
     try {
       sessionStorage.setItem(
-        `autoqa.progress.${activeReportId}`,
+        `autoqa.progress-stage.${activeReportId}`,
         JSON.stringify({
           stageMessage,
           stagePercent,
@@ -612,7 +612,7 @@ export default function MainPage() {
       // the report appears in the /reports list.
       try {
         sessionStorage.setItem(
-          `autoqa.progress.${res.report_id}`,
+          `autoqa.progress-stage.${res.report_id}`,
           JSON.stringify({
             stageMessage: '분석 시작 중',
             stagePercent: 0,
@@ -954,7 +954,6 @@ export default function MainPage() {
                   padding="none"
                   className="cursor-pointer px-7 py-4 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-glass-hover"
                   onClick={() => {
-                    console.log('[MainPage] navigate to QA result, reportId =', e.id, 'entry =', e)
                     navigate(`/qa/result/${e.id}`)
                   }}
                 >

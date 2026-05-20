@@ -143,16 +143,64 @@ public class QaDemoScenarioFixtureService {
         }
 
         ArrayNode scenarios = objectMapper.createArrayNode();
-        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-001", "/", "홈 화면 주요 요소 표시 확인", "홈 화면의 핵심 UI 요소가 정상적으로 표시되는지 확인합니다.", elements, 0);
-        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-002", "/login", "로그인 화면 주요 요소 표시 확인", "로그인 화면의 핵심 UI 요소가 정상적으로 표시되는지 확인합니다.", elements, 0);
-        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-003", "/forgot-id", "아이디 찾기 화면 주요 요소 표시 확인", "아이디 찾기 화면의 핵심 UI 요소가 정상적으로 표시되는지 확인합니다.", elements, 0);
-        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-004", "/signup", "회원가입 화면 주요 요소 표시 확인", "회원가입 화면의 핵심 UI 요소가 정상적으로 표시되는지 확인합니다.", elements, 0);
-        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-005", "/login", "로그인 화면 보조 요소 표시 확인", "로그인 화면의 보조 UI 요소가 정상적으로 표시되는지 확인합니다.", elements, 1);
-        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-006", "/signup", "회원가입 화면 보조 요소 표시 확인", "회원가입 화면의 보조 UI 요소가 정상적으로 표시되는지 확인합니다.", elements, 1);
-        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-007", "/forgot-password", "비밀번호 찾기 화면 주요 요소 표시 확인", "비밀번호 찾기 화면의 핵심 UI 요소가 정상적으로 표시되는지 확인합니다.", elements, 0);
-        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-008", "/login", "로그인 입력 영역 표시 확인", "로그인 폼의 입력 관련 요소가 정상적으로 표시되는지 확인합니다.", elements, 2);
-        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-009", "/signup", "회원가입 입력 영역 표시 확인", "회원가입 폼의 입력 관련 요소가 정상적으로 표시되는지 확인합니다.", elements, 2);
+
+        // 1) 랜딩 페이지 visibility
+        addVisibilityScenario(scenarios, "AUTOQA-SMOKE-001", "/",
+                "랜딩 화면 핵심 요소 표시 확인",
+                "사이트 진입 시 랜딩 화면의 주요 UI 요소가 정상적으로 표시되는지 확인합니다.",
+                elements, 0);
+
+        // 2) 랜딩 → 회원가입 (navigation)
+        addNavigationScenario(scenarios, "AUTOQA-NAV-002", "/", "/signup",
+                "랜딩 → 회원가입 화면 진입",
+                "랜딩 화면의 회원가입 진입 트리거를 클릭해 회원가입 페이지로 이동하는지 확인합니다.",
+                elements);
+
+        // 3) 랜딩 → 로그인 (navigation)
+        addNavigationScenario(scenarios, "AUTOQA-NAV-003", "/", "/login",
+                "랜딩 → 로그인 화면 진입",
+                "랜딩 화면의 로그인 진입 트리거를 클릭해 로그인 페이지로 이동하는지 확인합니다.",
+                elements);
+
+        // 4) 회원가입 폼 visibility
+        addVisibilityScenario(scenarios, "AUTOQA-VIS-004", "/signup",
+                "회원가입 폼 입력 영역 표시",
+                "회원가입 페이지의 폼 입력 영역이 정상적으로 표시되는지 확인합니다.",
+                elements, 2);
+
+        // 5) 로그인 폼 visibility
+        addVisibilityScenario(scenarios, "AUTOQA-VIS-005", "/login",
+                "로그인 폼 입력 영역 표시",
+                "로그인 페이지의 폼 입력 영역이 정상적으로 표시되는지 확인합니다.",
+                elements, 2);
+
+        // 6) 로그인 → 아이디 찾기 (navigation)
+        addNavigationScenario(scenarios, "AUTOQA-NAV-006", "/login", "/forgot-id",
+                "로그인 → 아이디 찾기 진입",
+                "로그인 화면의 아이디 찾기 링크를 클릭해 해당 페이지로 이동하는지 확인합니다.",
+                elements);
+
+        // 7) 아이디 찾기 폼 visibility
+        addVisibilityScenario(scenarios, "AUTOQA-VIS-007", "/forgot-id",
+                "아이디 찾기 폼 표시",
+                "아이디 찾기 페이지의 폼 영역이 정상적으로 표시되는지 확인합니다.",
+                elements, 0);
+
+        // 8) 로그인 흐름 (성공 — credentials 사용)
+        addAuthFlowScenario(scenarios, "AUTOQA-AUTH-008",
+                "로그인 흐름 정상 동작 확인",
+                "로그인 페이지에서 자격증명을 입력하고 메인 페이지로 진입하는지 확인합니다.",
+                elements, false);
+
+        // 9) 로그인 후 메인 화면 visibility
+        addAuthFlowScenario(scenarios, "AUTOQA-MAIN-009",
+                "로그인 후 메인 화면 표시",
+                "로그인 성공 후 메인 페이지의 핵심 영역이 정상적으로 표시되는지 확인합니다.",
+                elements, true);
+
+        // 10) 회원가입 실패 (의도된 실패 — 비활성화 정책 검증)
         addSignupFailureScenario(scenarios, elements);
+
         return scenarios;
     }
 
@@ -306,17 +354,23 @@ public class QaDemoScenarioFixtureService {
         return targetRef;
     }
 
+    /**
+     * 회원가입 실패 시나리오 (의도된 실패 — 비활성화 정책 검증).
+     * 인증요청 후 메인 페이지 도달을 기대하지만, 비활성화 상태에서는 URL이 그대로라 실패로 기록.
+     */
     private void addSignupFailureScenario(ArrayNode scenarios, ArrayNode elements) {
         ObjectNode scenario = baseScenario(
-                "AUTOQA-SMOKE-010",
+                "AUTOQA-FAIL-010",
                 "회원가입 절차 실행 후 완료 여부 확인",
-                "회원가입 정보를 입력하고 제출했을 때 가입 완료 화면으로 이동하는지 확인합니다.",
+                "회원가입 페이지에서 정보 입력 후 인증을 요청합니다. "
+                        + "정상 동작 시 메인 화면으로 진입해야 하며, 회원가입 비활성화 정책일 경우 "
+                        + "'회원가입이 비활성화되어 있습니다' 안내가 노출되어 실패로 기록됩니다.",
                 "/signup",
-                "signup");
+                "signup-failure");
         ArrayNode steps = scenario.putArray("steps");
 
         List<JsonNode> inputs = pickInputElements(elements, "/signup");
-        String[] values = {"qa_signup_user", "qa-signup@example.com", "Testpass1234", "Testpass1234"};
+        String[] values = {"qa-signup@example.com", "qa_signup_user", "Testpass1234", "Testpass1234"};
         int fillCount = Math.min(inputs.size(), values.length);
         for (int i = 0; i < fillCount; i++) {
             steps.add(fillStep("s" + (i + 1), inputs.get(i), values[i], "회원가입 정보 입력 " + (i + 1)));
@@ -325,15 +379,140 @@ public class QaDemoScenarioFixtureService {
         JsonNode submit = pickSubmitElement(elements, "/signup");
         int nextStep = fillCount + 1;
         if (submit != null) {
-            steps.add(clickStep("s" + nextStep++, submit, "회원가입 제출 버튼 클릭"));
+            steps.add(clickStep("s" + nextStep++, submit, "인증요청 / 회원가입 제출 버튼 클릭"));
         }
-        steps.add(expectUrlStep("s" + nextStep, "/main", "가입 완료 후 메인 화면 이동 확인"));
-        scenario.put("reasoning", "회원가입 플로우를 실제로 시도한 뒤 완료 URL에 도달하지 못하면 실패로 기록합니다.");
+        steps.add(expectUrlStep("s" + nextStep, "/main", "가입 완료 후 메인 화면 이동 확인 (비활성화 정책이면 실패)"));
+        scenario.put("reasoning",
+                "회원가입 비활성화 정책 검증용 시나리오. 정상이면 /main 도달하지만 차단 정책 활성 시 URL이 /signup 그대로라 실패 기록.");
+        scenarios.add(scenario);
+    }
+
+    /**
+     * sourcePath 페이지에서 targetPath 페이지로 가는 navigation 시나리오.
+     * 트리거 element (anchor href 또는 button) 찾아서 click 후 URL 변경 검증.
+     */
+    private void addNavigationScenario(ArrayNode scenarios, String scenarioId,
+                                       String sourcePath, String targetPath,
+                                       String title, String description, ArrayNode elements) {
+        JsonNode trigger = pickNavigationElement(elements, sourcePath, targetPath);
+
+        ObjectNode scenario = baseScenario(scenarioId, title, description, sourcePath, "navigation");
+        ArrayNode steps = scenario.putArray("steps");
+
+        if (trigger != null) {
+            steps.add(waitForVisibleStep("s1", trigger, "이동 트리거 요소 대기"));
+            steps.add(clickStep("s2", trigger, sourcePath + " → " + targetPath + " 이동 클릭"));
+            steps.add(expectUrlStep("s3", targetPath, targetPath + " 도달 확인"));
+            scenario.put("reasoning", sourcePath + " 페이지의 navigation 트리거를 클릭해 " + targetPath + " 로 이동하는지 검증합니다.");
+        } else {
+            // fallback — trigger element 못 찾으면 URL 도달 여부만 검증
+            steps.add(expectUrlStep("s1", sourcePath, sourcePath + " 도달 확인"));
+            scenario.put("reasoning", "분석 결과에서 이동 트리거 요소를 찾지 못해 페이지 도달 여부만 검증합니다.");
+        }
+        scenarios.add(scenario);
+    }
+
+    /**
+     * sourcePath 페이지에서 targetPath 로 가는 trigger element 선정.
+     * 1) anchor href 가 targetPath 포함하는 element 우선
+     * 2) 없으면 page 내 점수 높은 button/link
+     */
+    private JsonNode pickNavigationElement(ArrayNode elements, String sourcePath, String targetPath) {
+        List<JsonNode> hrefMatches = new ArrayList<>();
+        List<JsonNode> labelMatches = new ArrayList<>();
+        for (JsonNode element : elements) {
+            if (!sourcePath.equals(normalizePath(text(element, "pageUrl")))) {
+                continue;
+            }
+            String href = text(element, "href");
+            if (href != null && href.contains(targetPath)) {
+                hrefMatches.add(element);
+                continue;
+            }
+            // label 에 path 키워드 (signup/login/forgot) 가 들어가면 후순위 후보
+            String label = lower(text(element, "text", "label", "accessibleName"));
+            String pathKeyword = targetPath.replaceAll("^/+", "");
+            if (pathKeyword.length() > 2 && label.contains(pathKeyword)) {
+                labelMatches.add(element);
+            }
+        }
+        if (!hrefMatches.isEmpty()) {
+            hrefMatches.sort(Comparator.comparingInt((JsonNode n) -> scoreNode(n)).reversed());
+            return hrefMatches.get(0);
+        }
+        if (!labelMatches.isEmpty()) {
+            labelMatches.sort(Comparator.comparingInt((JsonNode n) -> scoreNode(n)).reversed());
+            return labelMatches.get(0);
+        }
+        return null;
+    }
+
+    /**
+     * 로그인 흐름 시나리오. /login 에서 credentials 입력 → 로그인 → /main 도달.
+     * withMainCheck=true 면 /main 의 핵심 element 표시까지 검증 (storage state 가 적용된 실행).
+     * fill value 에 ${credential.username} / ${credential.password} 사용 — worker 가 SM 에서 fetch 한 값으로 치환.
+     */
+    private void addAuthFlowScenario(ArrayNode scenarios, String scenarioId,
+                                     String title, String description,
+                                     ArrayNode elements, boolean withMainCheck) {
+        ObjectNode scenario = baseScenario(scenarioId, title, description, "/login", "auth-flow");
+        // runScenarioSuite 가 authMode=authenticated 인 시나리오에만 credentials 주입 (runScenarioSuite.js:140-148).
+        // ${credential.username/password} 치환을 위해 명시적으로 set.
+        scenario.put("authMode", "authenticated");
+        ArrayNode steps = scenario.putArray("steps");
+
+        List<JsonNode> inputs = pickInputElements(elements, "/login");
+        JsonNode submit = pickSubmitElement(elements, "/login");
+
+        int stepIdx = 1;
+        if (inputs.size() >= 1) {
+            steps.add(fillStep("s" + stepIdx++, inputs.get(0),
+                    "${credential.username}", "사용자 아이디/이메일 입력"));
+        }
+        if (inputs.size() >= 2) {
+            steps.add(fillStep("s" + stepIdx++, inputs.get(1),
+                    "${credential.password}", "사용자 비밀번호 입력"));
+        }
+        if (submit != null) {
+            steps.add(clickStep("s" + stepIdx++, submit, "로그인 버튼 클릭"));
+        }
+        steps.add(expectUrlStep("s" + stepIdx++, "/main", "로그인 후 메인 페이지 도달 확인"));
+
+        if (withMainCheck) {
+            // click(urlChangedOptional) 후 activePath = UNKNOWN.
+            // 새 nodeId 사용 전 명시적 goto 로 page context 를 /main 으로 재설정해야
+            // validator 의 "navigation-capable click 후 nodeId 재사용 금지" 규칙 통과.
+            ObjectNode mainGoto = objectMapper.createObjectNode();
+            mainGoto.put("stepId", "s" + stepIdx++);
+            mainGoto.put("type", "goto");
+            mainGoto.put("url", "/main");
+            mainGoto.put("timeoutMs", 15000);
+            mainGoto.put("name", "메인 페이지 진입 (page context 재설정)");
+            mainGoto.put("waitUntil", "domcontentloaded");
+            steps.add(mainGoto);
+
+            JsonNode mainElement = pickElement(elements, "/main", 0);
+            if (mainElement != null) {
+                steps.add(waitForVisibleStep("s" + stepIdx++, mainElement,
+                        "메인 화면 핵심 요소 대기"));
+                steps.add(expectVisibleStep("s" + stepIdx++, mainElement,
+                        "메인 화면 핵심 요소 표시 확인"));
+                scenario.put("reasoning",
+                        "로그인 후 메인 페이지 도달 + 핵심 영역 표시까지 검증합니다. credentials 는 Secrets Manager 에서 fetch.");
+            } else {
+                scenario.put("reasoning",
+                        "로그인 후 메인 페이지 도달까지 검증합니다. (분석 결과에 /main 요소가 없어 visibility 검증 생략)");
+            }
+        } else {
+            scenario.put("reasoning",
+                    "로그인 자격증명 입력 후 메인 페이지 진입을 검증합니다. credentials 는 Secrets Manager 에서 fetch 하여 치환.");
+        }
         scenarios.add(scenario);
     }
 
     private List<JsonNode> pickInputElements(ArrayNode elements, String path) {
         List<JsonNode> matches = new ArrayList<>();
+        java.util.Set<String> seenLocators = new java.util.HashSet<>();
         for (JsonNode element : elements) {
             if (!path.equals(normalizePath(text(element, "pageUrl")))) {
                 continue;
@@ -341,14 +520,45 @@ public class QaDemoScenarioFixtureService {
             String tag = lower(text(element, "tag", "tagName"));
             String role = lower(text(element, "role"));
             String category = lower(text(element, "category"));
-            if ("input".equals(tag) || "textarea".equals(tag) || "textbox".equals(role) || "input".equals(category)) {
-                matches.add(element);
+            boolean isInputLike = "input".equals(tag) || "textarea".equals(tag)
+                    || "textbox".equals(role) || "input".equals(category);
+            if (!isInputLike) {
+                continue;
             }
+            // 같은 URL 의 anon/auth crawl 양쪽이 보고되어 element 가 중복됨 → locator css selector 로 dedupe
+            String locatorKey = firstCssLocator(element);
+            if (locatorKey != null && !seenLocators.add(locatorKey)) {
+                continue;
+            }
+            matches.add(element);
         }
+        // password input 은 항상 username 뒤로 보냄 → fixture 가 inputs[0]=username, inputs[1]=password 로 안전하게 매핑
         matches.sort(Comparator
-                .comparingInt((JsonNode node) -> verticalPosition(node))
+                .comparingInt((JsonNode node) -> isPasswordInputElement(node) ? 1 : 0)
+                .thenComparingInt((JsonNode node) -> verticalPosition(node))
                 .thenComparing(node -> text(node, "qualifiedId", "id", "nodeId"), Comparator.nullsLast(String::compareTo)));
         return matches;
+    }
+
+    private String firstCssLocator(JsonNode element) {
+        JsonNode locators = element.path("locators");
+        if (!locators.isArray()) return null;
+        for (JsonNode loc : locators) {
+            String strategy = lower(text(loc, "strategy"));
+            String value = text(loc, "value");
+            if (value != null && ("css".equals(strategy) || strategy.isEmpty())) {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    // analyzer 는 input[type=password] 에 candidate.inputType="password" 를 부여 (compactOutput.js#L1090)
+    private boolean isPasswordInputElement(JsonNode element) {
+        String inputType = lower(text(element, "inputType", "type"));
+        if ("password".equals(inputType)) return true;
+        String label = lower(text(element, "text", "label", "accessibleName", "ariaLabel"));
+        return label.contains("비밀번호") || (label.contains("password") && !label.contains("forgot"));
     }
 
     private JsonNode pickSubmitElement(ArrayNode elements, String path) {

@@ -746,19 +746,6 @@ export default function AnalysisPage() {
         return
       }
       // 여기 도달했다면 분석/시나리오 생성 중이거나 FAILED/CANCELLED.
-      // 핵심 필드만 풀어서 찍는다 — Chrome console truncation 대비.
-      // (6초 폴링이 반복적으로 trigger 하면서 콘솔이 시끄러워져 주석 처리.)
-      // eslint-disable-next-line no-console
-      // console.log('[QA pipeline-state]', {
-      //   status,
-      //   detail_stage: data.detail_stage,
-      //   detail_order: data.detail_order,
-      //   detail_message: data.detail_message,
-      //   suite_s3_url: data.suite_s3_url,
-      //   result_s3_url: data.result_s3_url,
-      //   failure_reason: data.failure_reason,
-      //   scenarioReady_current: scenarioReadyRef.current,
-      // }, data)
 
       // SCENARIO_GENERATING 이면 그래프 폴링 로직이 동작하도록 플래그를 켠다
       // (WS 이펙트의 setInterval 이 REST 에서 그래프를 끌어옴).
@@ -894,13 +881,7 @@ export default function AnalysisPage() {
     if (!restoredFromCache) setGraphNodes([])
 
     const pushLog = (_tone: LogTone, _text: string) => {
-      // 매 WS 이벤트마다 콘솔에 찍혀서 시끄러워 주석 처리. 디버깅 필요하면
-      // 아래 stamp 함수와 console.log 같이 복구.
-      // const padNum = (n: number) => String(n).padStart(2, '0')
-      // const s = Math.floor((Date.now() - startedAt) / 1000)
-      // const stamp = `${padNum(Math.floor(s / 60))}:${padNum(s % 60)}.00`
-      // eslint-disable-next-line no-console
-      // console.log(`[QA ${stamp}] (${_tone}) ${_text}`)
+      // no-op (WS event logging 제거됨)
     }
 
     const setStage = (stageIdx: number) => {
@@ -2329,15 +2310,6 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
   }, [onClose, zoomed])
 
   const { data } = node
-  // eslint-disable-next-line no-console
-  console.log('[QA SCREENSHOTS] node clicked:', {
-    url: data.url,
-    name: data.name,
-    type: data.type,
-    status: data.status,
-    isError: data.isError,
-    screenshotUrl: data.screenshotUrl,
-  })
 
   return (
     <div

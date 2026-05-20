@@ -301,20 +301,10 @@ const qaClient = axios.create({
   withCredentials: true,
 })
 
-qaClient.interceptors.request.use((config) => {
-  // console.log('[qaApi req]', config.method?.toUpperCase(), (config.baseURL ?? '') + (config.url ?? ''), config.params ?? '')
-  return config
+qaClient.interceptors.response.use(undefined, (err) => {
+  console.error('[qaApi err]', err?.response?.status, err?.config?.method?.toUpperCase(), (err?.config?.baseURL ?? '') + (err?.config?.url ?? ''), err?.response?.data ?? err?.message)
+  return Promise.reject(err)
 })
-qaClient.interceptors.response.use(
-  (res) => {
-    // console.log('[qaApi res]', res.status, res.config.method?.toUpperCase(), (res.config.baseURL ?? '') + (res.config.url ?? ''), res.data)
-    return res
-  },
-  (err) => {
-    console.error('[qaApi err]', err?.response?.status, err?.config?.method?.toUpperCase(), (err?.config?.baseURL ?? '') + (err?.config?.url ?? ''), err?.response?.data ?? err?.message)
-    return Promise.reject(err)
-  },
-)
 
 attachAuthInterceptors(qaClient)
 

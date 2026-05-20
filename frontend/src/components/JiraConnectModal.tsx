@@ -173,8 +173,6 @@ export default function JiraConnectModal(props: Props) {
     // axios.isAxiosError 체크는 무의미. 메시지 키워드로만 분기.
     const message = extractMessage(err, '발급 실패')
     const c = detectJiraCase(message)
-    // eslint-disable-next-line no-console
-    console.log('[Jira] error message:', message, 'detected case:', c)
     if (c === 'NEED_SETTINGS') {
       setCaseType(c)
       setPhase('need-settings')

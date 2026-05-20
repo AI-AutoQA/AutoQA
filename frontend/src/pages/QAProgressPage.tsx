@@ -650,6 +650,10 @@ export default function QAProgressPage() {
       })
       .catch((e: unknown) => {
         if (cancelled) return
+        // 이미 sessionStorage 에서 시나리오를 복원했으면 preview 실패는 무시.
+        // 완료된 QA 로 재진입할 때 Redis TTL 이 만료돼 404("Scenarios not found
+        // in Redis: reportId=...") 가 정상적으로 떨어지므로 노출할 필요가 없다.
+        if (scenariosRef.current.length > 0) return
         setLoadError(
           e instanceof Error ? e.message : '시나리오 목록을 불러오지 못했습니다.',
         )

@@ -89,7 +89,7 @@ blob-report/
 
 # ── AI model weights ─────────────────────────
 ai/models/*
-ai/qwen3-stage-a-v1/
+ai/qwen3-stage-c-final/
 ai/qwen3-stage-a-v1-adapter/
 
 !ai/models/.gitkeep

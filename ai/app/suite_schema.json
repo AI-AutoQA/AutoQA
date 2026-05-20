@@ -9,13 +9,13 @@
   "properties": {
     "suiteId": {
       "type": "string",
-      "minLength": 1,
       "minLength": 3,
       "maxLength": 120,
-      "description": "Site-prefixed unique ID e.g. BAEMIN-2026-001"
+      "pattern": "^[A-Z][A-Z0-9_-]*-[A-Z0-9_-]+-[0-9]{3}$",
+      "description": "Site-prefixed unique ID, ASCII only e.g. BAEMIN-2026-001"
     },
-    "title": {"type": "string", "minLength": 1, "maxLength": 200},
-    "description": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "title": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[\\x20-\\x7E]+$"},
+    "description": {"type": "string", "minLength": 1, "maxLength": 500, "pattern": "^[\\x20-\\x7E]+$"},
     "analysisContext": {
       "type": "object",
       "required": ["analysisJobId", "siteName", "rootHost"],
@@ -85,10 +85,10 @@
     "scenarios": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 200,
+      "maxItems": 8,
       "items": {"$ref": "#/definitions/scenario"}
     },
-    "reasoning": {"type": "string", "maxLength": 5000}
+    "reasoning": {"type": "string", "maxLength": 300}
   },
   "definitions": {
     "scenario": {
@@ -98,12 +98,13 @@
       "properties": {
         "scenarioId": {
           "type": "string",
-          "minLength": 1,
-          "minLength": 3,
-          "maxLength": 120
+          "minLength": 5,
+          "maxLength": 50,
+          "pattern": "^(SMOKE|NAV|SEARCH|AUTH|EXT|CONTENT|CTA|CAPTURE)-[0-9]{3}$",
+          "description": "Category prefix + 3-digit number. ASCII only, no Korean."
         },
-        "title": {"type": "string", "minLength": 1, "maxLength": 200},
-        "description": {"type": "string", "maxLength": 500},
+        "title": {"type": "string", "minLength": 1, "maxLength": 150, "pattern": "^[\\x20-\\x7E]+$"},
+        "description": {"type": "string", "maxLength": 300, "pattern": "^[\\x20-\\x7E]+$"},
         "category": {
           "type": "string",
           "enum": ["smoke", "regression", "e2e", "authSensitive", "contentDiscovery",
@@ -130,10 +131,9 @@
           "items": {"$ref": "#/definitions/step"}
         },
         "reasoning": {
-          "oneOf": [
-            {"type": "string", "minLength": 1, "maxLength": 5000},
-            {"type": "array", "items": {"type": "string"}}
-          ]
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional brief reason (ASCII), max 200 chars. Avoid verbose explanations."
         }
       }
     },
@@ -148,7 +148,7 @@
           "enum": ["goto", "fill", "click", "expect", "capture", "scroll",
                    "scrollToElement", "waitFor", "select", "check", "uncheck", "press"]
         },
-        "name": {"type": "string", "maxLength": 200},
+        "name": {"type": "string", "maxLength": 100, "pattern": "^[\\x20-\\x7E]+$"},
         "timeoutMs": {"type": "integer", "minimum": 500, "maximum": 60000},
         "url": {"type": "string"},
         "targetRef": {

@@ -49,19 +49,34 @@ public class QaDemoScenarioFixtureService {
     }
 
     public void scheduleScenarioGeneration(String reportId, String suiteS3Url, String analysisS3Url, Runnable onFixtureReady) {
+        long modelLoadMs = Math.max(0L, properties.getModelLoadDelayMs());
+        long scenarioGenMs = Math.max(0L, properties.getScenarioGenerateDelayMs());
+
         publishProgress(reportId, "SCENARIO_GENERATE_STARTED",
                 "시나리오 생성을 시작했습니다.",
-                Map.of("delayMs", properties.getScenarioDelayMs(), "suiteS3Url", suiteS3Url));
+                Map.of("modelLoadDelayMs", modelLoadMs,
+                        "scenarioGenerateDelayMs", scenarioGenMs,
+                        "suiteS3Url", suiteS3Url));
 
+        // 1단계: AI 모델 로드 중
         redisStateService.updateDetailStage(
                 reportId,
-                QaPipelineDetailStage.AI_SERVER_REQUESTED,
-                "AI 서버에서 시나리오를 생성하고 있습니다.",
+                QaPipelineDetailStage.AI_SERVER_LOADING,
+                "AI 모델을 로드하고 있습니다.",
                 "ai-server");
 
         CompletableFuture.runAsync(() -> {
             try {
-                sleepDelay();
+                sleepFor(modelLoadMs);
+
+                // 2단계: 시나리오 생성 중
+                redisStateService.updateDetailStage(
+                        reportId,
+                        QaPipelineDetailStage.SCENARIO_GENERATING,
+                        "AI 서버에서 시나리오를 생성하고 있습니다.",
+                        "ai-server");
+                sleepFor(scenarioGenMs);
+
                 writeFixtures(reportId, analysisS3Url);
                 publishProgress(reportId, "SCENARIO_GENERATE_FIXTURE_READY",
                         "시나리오 생성 결과를 수신했습니다.",
@@ -78,8 +93,7 @@ public class QaDemoScenarioFixtureService {
         });
     }
 
-    private void sleepDelay() {
-        long delayMs = Math.max(0L, properties.getScenarioDelayMs());
+    private void sleepFor(long delayMs) {
         if (delayMs <= 0L) {
             return;
         }

@@ -92,6 +92,8 @@ qa:
   demo:
     enabled: ${QA_DEMO_ENABLED:false}
     scenario-delay-ms: ${QA_DEMO_SCENARIO_DELAY_MS:60000}
+    model-load-delay-ms: ${QA_DEMO_MODEL_LOAD_DELAY_MS:14000}
+    scenario-generate-delay-ms: ${QA_DEMO_SCENARIO_GENERATE_DELAY_MS:35000}
     scenarios-path: ${QA_DEMO_SCENARIOS_PATH:classpath:qa-demo/demo-scenarios.json}
     suite-meta-path: ${QA_DEMO_SUITE_META_PATH:classpath:qa-demo/demo-suite-meta.json}
 

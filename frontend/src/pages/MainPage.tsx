@@ -952,7 +952,7 @@ export default function MainPage() {
                 <Card
                   key={e.id}
                   padding="none"
-                  className="cursor-pointer px-7 py-6 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-glass-hover"
+                  className="cursor-pointer px-7 py-4 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-glass-hover"
                   onClick={() => {
                     console.log('[MainPage] navigate to QA result, reportId =', e.id, 'entry =', e)
                     navigate(`/qa/result/${e.id}`)

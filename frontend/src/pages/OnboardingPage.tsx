@@ -124,12 +124,6 @@ const features = [
   },
 ]
 
-const trust = [
-  { num: '98.7', unit: '%', label: '탐지 정확도' },
-  { num: '4', unit: '분 28초', label: '평균 분석 시간' },
-  { num: '1,284', unit: '+', label: '누적 QA 세션' },
-]
-
 export default function OnboardingPage() {
   const navigate = useNavigate()
 

@@ -301,11 +301,6 @@ const qaClient = axios.create({
   withCredentials: true,
 })
 
-qaClient.interceptors.response.use(undefined, (err) => {
-  console.error('[qaApi err]', err?.response?.status, err?.config?.method?.toUpperCase(), (err?.config?.baseURL ?? '') + (err?.config?.url ?? ''), err?.response?.data ?? err?.message)
-  return Promise.reject(err)
-})
-
 attachAuthInterceptors(qaClient)
 
 // ============ 응답 정규화 ============

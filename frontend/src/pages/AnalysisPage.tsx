@@ -736,7 +736,12 @@ export default function AnalysisPage() {
         // 사용자가 보고 있던 화면이 새로고침마다 강제로 /qa/scenario 로 점프해
         // 깜빡임이 생긴다. 여기서는 SCENARIO_GENERATE_DONE 핸들러와 동일한
         // 상태 복원만 수행하고, /qa/scenario 이동은 사용자가 버튼으로 직접.
-        readyNotifiedRef.current = true
+        // 단, 이미 ready 상태로 진입한 경우(=새로고침/재진입)에만 알림을 억제한다.
+        // mid-analysis 에서 폴링이 WS 이벤트보다 먼저 이 분기를 타면 라이브 전이도
+        // 묵살돼 "시나리오 보기" 버튼은 떠도 데스크톱 알림이 안 뜨는 버그가 생긴다.
+        if (scenarioReadyRef.current) {
+          readyNotifiedRef.current = true
+        }
         markScenarioReady()
         return
       }

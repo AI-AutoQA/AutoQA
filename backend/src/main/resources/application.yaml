@@ -96,5 +96,10 @@ qa:
     scenario-generate-delay-ms: ${QA_DEMO_SCENARIO_GENERATE_DELAY_MS:35000}
     scenarios-path: ${QA_DEMO_SCENARIOS_PATH:classpath:qa-demo/demo-scenarios.json}
     suite-meta-path: ${QA_DEMO_SUITE_META_PATH:classpath:qa-demo/demo-suite-meta.json}
+    page-analysis-starting-delay-ms: 6000
+    page-analysis-site-analyzing-delay-ms: 67000
+    page-analysis-brief-s3-url: ${QA_DEMO_PAGE_ANALYSIS_BRIEF_S3_URL:}
+    page-analysis-summary-s3-url: ${QA_DEMO_PAGE_ANALYSIS_SUMMARY_S3_URL:}
+    page-analysis-result-s3-url: ${QA_DEMO_PAGE_ANALYSIS_RESULT_S3_URL:}
 
 # Jira 연결 — autoqa.user-jira.secret-prefix 위쪽 autoqa: 블록으로 통합 (YAML duplicate key 방지)

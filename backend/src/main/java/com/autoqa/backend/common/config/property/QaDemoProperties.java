@@ -19,4 +19,13 @@ public class QaDemoProperties {
     private long scenarioGenerateDelayMs = 35000L;
     private String scenariosPath = "classpath:qa-demo/demo-scenarios.json";
     private String suiteMetaPath = "classpath:qa-demo/demo-suite-meta.json";
+
+    /** ANALYSIS_SERVER_STARTING 단계 sleep (ms). */
+    private long pageAnalysisStartingDelayMs = 6000L;
+    /** SITE_ANALYZING 단계 sleep (ms). */
+    private long pageAnalysisSiteAnalyzingDelayMs = 67000L;
+    /** 미리 만들어둔 분석 결과 S3 URL — 비어있으면 demo 분기 비활성. */
+    private String pageAnalysisBriefS3Url = "";
+    private String pageAnalysisSummaryS3Url = "";
+    private String pageAnalysisResultS3Url = "";
 }

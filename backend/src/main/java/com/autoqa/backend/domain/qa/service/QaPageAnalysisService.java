@@ -40,6 +40,8 @@ public class QaPageAnalysisService {
     private final QaRedisPublisher redisPublisher;
     private final CredentialVaultService credentialVaultService;
     private final QaUserPromptStore userPromptStore;
+    private final QaDemoPageAnalysisFixtureService demoPageAnalysisFixtureService;
+    private final QaPipelineOrchestrator pipelineOrchestrator;
 
     public PageDiscoverResponse start(String pageUrl, Long userId,
                                        CredentialPayload credentials,
@@ -72,18 +74,28 @@ public class QaPageAnalysisService {
         publishProgress(reportId, "PAGE_ANALYSIS_STARTED", "페이지 분석 요청 시작",
                 Map.of("pageUrl", pageUrl));
 
-        PageAnalysisMessage msg = PageAnalysisMessage.builder()
-                .jobId(reportId)
-                .pageUrl(pageUrl)
-                .crawlOptions(PageAnalysisMessage.CrawlOptions.defaults())
-                .credentialSecretRef(credentialSecretRef)
-                .requestedAt(Instant.now().toString())
-                .traceId(reportId)
-                .build();
-        sqsPublisher.publishPageAnalysis(msg);
-        log.info("PAGE_ANALYSIS published: reportId={}, pageUrl={}, hasCredentials={}, hasUserPrompt={}",
-                reportId, pageUrl, credentialSecretRef != null,
-                userPrompt != null && !userPrompt.isBlank());
+        if (demoPageAnalysisFixtureService.isEnabled()) {
+            log.info("Page analysis shortcut enabled: schedule fixture analysis, reportId={}", reportId);
+            demoPageAnalysisFixtureService.scheduleAnalysis(reportId, () ->
+                    pipelineOrchestrator.onPageAnalysisDone(
+                            reportId,
+                            demoPageAnalysisFixtureService.getBriefS3Url(),
+                            demoPageAnalysisFixtureService.getSummaryS3Url(),
+                            demoPageAnalysisFixtureService.getResultS3Url()));
+        } else {
+            PageAnalysisMessage msg = PageAnalysisMessage.builder()
+                    .jobId(reportId)
+                    .pageUrl(pageUrl)
+                    .crawlOptions(PageAnalysisMessage.CrawlOptions.defaults())
+                    .credentialSecretRef(credentialSecretRef)
+                    .requestedAt(Instant.now().toString())
+                    .traceId(reportId)
+                    .build();
+            sqsPublisher.publishPageAnalysis(msg);
+            log.info("PAGE_ANALYSIS published: reportId={}, pageUrl={}, hasCredentials={}, hasUserPrompt={}",
+                    reportId, pageUrl, credentialSecretRef != null,
+                    userPrompt != null && !userPrompt.isBlank());
+        }
 
         return PageDiscoverResponse.builder()
                 .reportId(reportId)

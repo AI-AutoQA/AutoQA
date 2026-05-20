@@ -1,6 +1,5 @@
 package com.autoqa.backend.domain.qa.service;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -8,8 +7,6 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-import org.springframework.core.io.Resource;
-import org.springframework.core.io.ResourceLoader;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -37,7 +34,6 @@ public class QaDemoScenarioFixtureService {
     private static final long REDIS_TTL_HOURS = 24;
 
     private final QaDemoProperties properties;
-    private final ResourceLoader resourceLoader;
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate stringRedisTemplate;
     private final QaRedisStateService redisStateService;
@@ -106,7 +102,8 @@ public class QaDemoScenarioFixtureService {
     }
 
     private void writeFixtures(String reportId, String analysisS3Url) throws Exception {
-        JsonNode meta = readJson(properties.getSuiteMetaPath());
+        // classpath 리소스 대신 코드에서 inline 생성 — 배포 JAR 누락 이슈 차단
+        JsonNode meta = buildSuiteMeta();
         JsonNode scenarios = buildScenariosFromAnalysis(analysisS3Url);
         if (!meta.isObject()) {
             throw new IllegalStateException("Suite meta must be a JSON object");
@@ -131,15 +128,15 @@ public class QaDemoScenarioFixtureService {
 
     private JsonNode buildScenariosFromAnalysis(String analysisS3Url) throws Exception {
         if (analysisS3Url == null || analysisS3Url.isBlank()) {
-            log.warn("analysisS3Url is missing. Falling back to prepared scenarios.");
-            return readJson(properties.getScenariosPath());
+            log.warn("analysisS3Url is missing. Returning empty scenario array.");
+            return objectMapper.createArrayNode();
         }
 
         JsonNode analysisReport = s3JsonClient.downloadJson(analysisS3Url);
         ArrayNode elements = analysisReport.withArray("elements");
         if (elements.isEmpty()) {
-            log.warn("Analysis report has no elements. Falling back to prepared scenarios: {}", analysisS3Url);
-            return readJson(properties.getScenariosPath());
+            log.warn("Analysis report has no elements. Returning empty scenario array: {}", analysisS3Url);
+            return objectMapper.createArrayNode();
         }
 
         ArrayNode scenarios = objectMapper.createArrayNode();
@@ -629,13 +626,27 @@ public class QaDemoScenarioFixtureService {
         return value == null ? "" : value.toLowerCase();
     }
 
-    private JsonNode readJson(String location) throws Exception {
-        Resource resource = resourceLoader.getResource(location);
-        if (!resource.exists()) {
-            throw new IllegalStateException("Scenario fixture not found: " + location);
-        }
-        String raw = resource.getContentAsString(StandardCharsets.UTF_8);
-        return objectMapper.readTree(raw);
+    // demo-suite-meta.json 의 정적 내용을 코드로 직접 빌드 — JAR 리소스 누락 이슈 차단
+    private JsonNode buildSuiteMeta() {
+        ObjectNode meta = objectMapper.createObjectNode();
+        meta.put("reportVersion", "2.0");
+        meta.put("suiteId", "autoqa-smoke-suite");
+        meta.put("suiteName", "AutoQA smoke suite");
+        meta.put("baseURL", "https://www.autoqa.site");
+        ObjectNode env = meta.putObject("environment");
+        env.put("baseURL", "https://www.autoqa.site");
+        env.put("locale", "ko-KR");
+        ObjectNode viewport = env.putObject("viewport");
+        viewport.put("width", 1920);
+        viewport.put("height", 1080);
+        ObjectNode defaults = meta.putObject("defaults");
+        ObjectNode policy = defaults.putObject("executionPolicy");
+        policy.put("timeoutMs", 30000);
+        policy.put("maxStepRetries", 0);
+        meta.put("scenario_count", 10);
+        meta.put("model_used", "scenario-generator");
+        meta.put("fallback", true);
+        return meta;
     }
 
     private void publishProgress(String reportId, String eventType, String message, Object data) {

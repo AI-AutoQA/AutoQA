@@ -41,25 +41,49 @@ from .model_prompts import build_chat_messages, render_prompt
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TARGET_SCENARIO_COUNT = 8
-MAX_TARGET_SCENARIO_COUNT = 8
+DEFAULT_TARGET_SCENARIO_COUNT = 24
+MAX_TARGET_SCENARIO_COUNT = 24
 
-# 라운드별 카테고리 로테이션 — backend suite_schema enum 안. 다양성 강제 목적.
-CATEGORY_ROTATION = (
-    "smoke",
-    "contentDiscovery",
-    "form_fill",
-    "e2e",
-    "authSensitive",
-    "capture_compare",
-    "select_check",
-    "deferredDynamic",
+# 라운드별 (카테고리, preferred matcher) 로테이션 — 24 라운드.
+# 12 카테고리 × 2 pass, 각 pass 마다 다른 matcher 강조해 assertion 다양성 확보.
+# matcher 는 soft hint — 모델이 카테고리 정합성을 위해 다른 matcher 를 골라도 OK.
+ROUND_PLAN: tuple[tuple[str, str], ...] = (
+    # Pass 1 — 안정 카테고리부터, visible/url 위주
+    ("smoke",              "toBeVisible"),
+    ("contentDiscovery",   "toContainURL"),
+    ("regression",         "toContainText"),
+    ("form_fill",          "toHaveValue"),
+    ("data_variable",      "toHaveValue"),
+    ("e2e",                "toContainURL"),
+    ("press_key",          "toContainURL"),
+    ("authSensitive",      "toContainURL"),
+    ("select_check",       "textOrAriaStateChanged"),
+    ("capture_compare",    "toBeVisible"),
+    ("externalNavigation", "toContainURL"),
+    ("deferredDynamic",    "textOrAriaStateChanged"),
+    # Pass 2 — 같은 카테고리 다른 matcher 강조
+    ("smoke",              "toHaveText"),
+    ("contentDiscovery",   "toHaveAttribute"),
+    ("regression",         "toHaveCountGreaterThan"),
+    ("form_fill",          "textOrAriaStateChanged"),
+    ("data_variable",      "toContainText"),
+    ("e2e",                "toBeVisible"),
+    ("press_key",          "toBeVisible"),
+    ("authSensitive",      "toBeVisible"),
+    ("select_check",       "toHaveAttribute"),
+    ("capture_compare",    "toHaveText"),
+    ("externalNavigation", "toHaveAttribute"),
+    ("deferredDynamic",    "toBeVisible"),
 )
 
-# 라운드당 출력 토큰 cap. 단일 시나리오는 보통 1500~3500 token 으로 충분.
-PER_ROUND_MAX_TOKENS = 3500
+# backward-compat 별칭 (외부 참조용)
+CATEGORY_ROTATION = tuple(cat for cat, _ in ROUND_PLAN)
+
+# 라운드당 출력 토큰 cap. 단일 시나리오는 보통 600~1500 token 으로 충분.
+# 이전 분석: 정상 라운드 평균 605 token. 1 scenario 강제 시 2000 token cap 면 안전마진 3배.
+PER_ROUND_MAX_TOKENS = 2000
 # 다음 라운드 진입 전 최소 헤드룸 — 이보다 작으면 조기 종료.
-ROUND_SAFETY_FLOOR = 1500
+ROUND_SAFETY_FLOOR = 1000
 
 
 def _int_env(name: str, default: int) -> int:
@@ -135,6 +159,33 @@ def _summary_of_scenarios(scenarios: list[dict]) -> list[tuple[str, str, str]]:
     return out
 
 
+def _collect_used_node_ids(scenarios: list[dict]) -> list[str]:
+    """누적 시나리오들에서 사용한 targetRef.nodeId 셋을 정렬 리스트로.
+
+    다음 라운드 prompt 의 [ALREADY USED NODE IDS] 에 노출 → 모델이 미사용 노드 선호 유도.
+    """
+    seen: set[str] = set()
+    for sc in scenarios:
+        if not isinstance(sc, dict):
+            continue
+        for st in (sc.get("preconditions") or []) + (sc.get("steps") or []):
+            if not isinstance(st, dict):
+                continue
+            ref = st.get("targetRef") or {}
+            if isinstance(ref, dict):
+                nid = ref.get("nodeId")
+                if isinstance(nid, str) and nid:
+                    seen.add(nid)
+            ass = st.get("assertion") or {}
+            if isinstance(ass, dict):
+                aref = ass.get("targetRef") or {}
+                if isinstance(aref, dict):
+                    nid = aref.get("nodeId")
+                    if isinstance(nid, str) and nid:
+                        seen.add(nid)
+    return sorted(seen)
+
+
 def generate_scenarios(
     summary: dict,
     brief: dict,
@@ -189,7 +240,7 @@ def generate_scenarios(
     tokenizer = runtime.get_tokenizer()
 
     accumulated: list[dict] = []
-    rounds_total = min(target_scenario_count, len(CATEGORY_ROTATION))
+    rounds_total = min(target_scenario_count, len(ROUND_PLAN))
     tokens_consumed = 0  # 누적 출력 토큰
     last_finish_reason: str | None = None
     last_inference_sec = 0.0
@@ -200,7 +251,7 @@ def generate_scenarios(
     rounds_dropped_empty = 0
 
     for idx in range(rounds_total):
-        category = CATEGORY_ROTATION[idx]
+        category, matcher_hint = ROUND_PLAN[idx]
         remaining_budget = runtime.MAX_NEW_TOKENS - tokens_consumed
         if remaining_budget < ROUND_SAFETY_FLOOR:
             logger.info(
@@ -220,7 +271,9 @@ def generate_scenarios(
             scenario_count=1,
             node_whitelist=node_whitelist,
             target_category=category,
+            target_matcher=matcher_hint,
             existing_summaries=_summary_of_scenarios(accumulated),
+            used_node_ids=_collect_used_node_ids(accumulated),
         )
         prompt = render_prompt(tokenizer, messages)
         prompt_tokens = len(tokenizer.encode(prompt, add_special_tokens=False))
@@ -228,8 +281,9 @@ def generate_scenarios(
         # 2-2. sampling
         sampling, eff_max = _build_round_sampling(prompt_tokens, per_round_max)
         logger.info(
-            "round %d/%d category=%s: prompt_tokens=%d eff_max=%d (budget_used=%d/%d)",
-            idx + 1, rounds_total, category, prompt_tokens, eff_max,
+            "round %d/%d category=%s matcher=%s: prompt_tokens=%d eff_max=%d "
+            "(budget_used=%d/%d)",
+            idx + 1, rounds_total, category, matcher_hint, prompt_tokens, eff_max,
             tokens_consumed, runtime.MAX_NEW_TOKENS,
         )
 
@@ -277,25 +331,27 @@ def generate_scenarios(
             )
             continue
 
-        # 2-5. backend 검증 미러링 (whitelist + 시퀀스 규칙)
+        # 2-5. backend 검증 미러링 (whitelist + 시퀀스 + action-step 규칙)
         cleaned, drop_info = normalize_scenario(scenario, brief or {}, summary or {})
         if cleaned is None:
             rounds_dropped_empty += 1
             logger.warning(
                 "round %d category=%s: all steps dropped "
-                "(whitelist=%d sequence=%d) — skipping",
+                "(whitelist=%d sequence=%d no_action=%d) — skipping",
                 idx + 1, category,
                 drop_info.get("dropped_whitelist", 0),
                 drop_info.get("dropped_sequence", 0),
+                drop_info.get("dropped_no_action", 0),
             )
             continue
 
         actual_cat = cleaned.get("category") or ""
         logger.info(
-            "round %d category=%s -> kept (actual=%s, steps=%d, dropped wl=%d seq=%d)",
+            "round %d category=%s -> kept (actual=%s, steps=%d, dropped wl=%d seq=%d noact=%d)",
             idx + 1, category, actual_cat, len(cleaned.get("steps") or []),
             drop_info.get("dropped_whitelist", 0),
             drop_info.get("dropped_sequence", 0),
+            drop_info.get("dropped_no_action", 0),
         )
         accumulated.append(cleaned)
         rounds_succeeded += 1

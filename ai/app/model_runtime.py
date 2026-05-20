@@ -32,7 +32,8 @@ VLLM_ENFORCE_EAGER     = os.getenv("VLLM_ENFORCE_EAGER", "0") == "1"
 USE_GUIDED_JSON        = os.getenv("USE_GUIDED_JSON", "1") == "1"
 # MAX_NEW_TOKENS = hard cap. 실제 generation 시점에는 prompt 길이에 맞춰
 # min(MAX_NEW_TOKENS, VLLM_MAX_MODEL_LEN - prompt_tokens - GENERATION_SAFETY_MARGIN) 으로 동적 축소.
-MAX_NEW_TOKENS         = int(os.getenv("MAX_NEW_TOKENS", "28000"))
+# 24 라운드 × per-round cap 2000 = 48000 + 여유 마진 → 60000 default.
+MAX_NEW_TOKENS         = int(os.getenv("MAX_NEW_TOKENS", "60000"))
 GENERATION_SAFETY_MARGIN = int(os.getenv("GENERATION_SAFETY_MARGIN", "256"))
 MIN_NEW_TOKENS_FLOOR   = int(os.getenv("MIN_NEW_TOKENS_FLOOR", "2048"))
 INFER_TEMPERATURE      = float(os.getenv("INFER_TEMPERATURE", "0.2"))
@@ -192,7 +193,17 @@ _single_scenario_schema_cache: dict | None = None
 
 
 def get_single_scenario_schema() -> dict:
-    """scenarios maxItems=1 인 suite schema 사본."""
+    """scenarios maxItems=1 + required=["scenarios"] 로 좁힌 suite schema 사본.
+
+    원본 schema 의 required 에 suiteId/title/description/analysisContext/environment/
+    defaults 가 모두 포함되어 있어 xgrammar 가 매 라운드 suite-level 헤더 토큰을
+    강제 생성 → cap(=2000) 의 상당량 소비 → scenarios 도달 전 truncated 빈발.
+
+    per-round 추론에서는 어차피 assemble_suite 가 suite-level 메타를 결정론적으로
+    채우므로 (extract_single_scenario 는 scenarios[0] 만 회수) suite 헤더는 불필요.
+    required 를 ["scenarios"] 로 좁혀 모델이 suite 헤더 생략 가능하도록 한다.
+    additionalProperties=true 는 유지하여 모델이 만들고 싶으면 만드는 것은 허용.
+    """
     global _single_scenario_schema_cache
     if _single_scenario_schema_cache is not None:
         return _single_scenario_schema_cache
@@ -203,6 +214,8 @@ def get_single_scenario_schema() -> dict:
     if isinstance(scns, dict):
         scns["minItems"] = 1
         scns["maxItems"] = 1
+    # required 좁힘 — suite-level 헤더 토큰 강제 출력 차단
+    cloned["required"] = ["scenarios"]
     _single_scenario_schema_cache = cloned
     return cloned
 

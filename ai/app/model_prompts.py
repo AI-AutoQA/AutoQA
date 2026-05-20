@@ -58,7 +58,9 @@ def build_user_content(
     node_whitelist: dict[str, list[str]] | None = None,
     instruction: str = INSTRUCTION_DEFAULT,
     target_category: str | None = None,
+    target_matcher: str | None = None,
     existing_summaries: list[tuple[str, str, str]] | None = None,
+    used_node_ids: list[str] | None = None,
 ) -> str:
     """학습 시 user message 본문 (build_user_prompt 와 정확히 동일 구조).
 
@@ -109,6 +111,14 @@ def build_user_content(
             limit_lines.append(
                 "Prefer diverse categories when input evidence supports them."
             )
+        if target_matcher:
+            # soft hint — 라운드별 matcher 다양성 확보.
+            # 모델이 카테고리 정합성 위해 다른 matcher 를 골라도 OK (강제 아님).
+            limit_lines.append(
+                f"For the primary assertion, prefer matcher=\"{target_matcher}\" "
+                "when the chosen target supports it. Otherwise pick the matcher "
+                "best fitting the evidence."
+            )
         limit_lines.append(
             "After the final scenario, close the JSON object immediately."
         )
@@ -125,6 +135,20 @@ def build_user_content(
             title = (title or "").strip()[:80]
             category = (category or "").strip()[:32]
             lines.append(f"- {sid} \"{title}\" ({category})")
+        text += "\n\n" + "\n".join(lines)
+
+    if used_node_ids:
+        # 누적 사용 nodeId — 모델이 미사용 nodeId 우선 선택하도록 soft hint.
+        # 토큰 비용 통제 위해 최대 40개까지만 노출.
+        capped = list(used_node_ids)[:40]
+        lines = [
+            "[ALREADY USED NODE IDS]",
+            "These nodeIds have already been used in earlier scenarios. "
+            "Prefer different nodeIds where available to expand coverage.",
+            ", ".join(capped),
+        ]
+        if len(used_node_ids) > 40:
+            lines.append(f"(+{len(used_node_ids) - 40} more truncated)")
         text += "\n\n" + "\n".join(lines)
 
     if node_whitelist:
@@ -160,7 +184,9 @@ def build_chat_messages(
     scenario_count: int | None = None,
     node_whitelist: dict[str, list[str]] | None = None,
     target_category: str | None = None,
+    target_matcher: str | None = None,
     existing_summaries: list[tuple[str, str, str]] | None = None,
+    used_node_ids: list[str] | None = None,
 ) -> list[dict[str, str]]:
     """chat-format messages — tokenizer.apply_chat_template 입력용."""
     return [
@@ -173,7 +199,9 @@ def build_chat_messages(
                 scenario_count=scenario_count,
                 node_whitelist=node_whitelist,
                 target_category=target_category,
+                target_matcher=target_matcher,
                 existing_summaries=existing_summaries,
+                used_node_ids=used_node_ids,
             ),
         },
     ]

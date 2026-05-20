@@ -55,8 +55,8 @@ const steps = [
   },
   {
     num: '04',
-    title: '리포트 반환',
-    desc: '통과·실패·경고 케이스와 스크린샷이 정리된 리포트를 받아 바로 공유할 수 있습니다.',
+    title: '리포트 JIRA Ticket 발급',
+    desc: '통과·실패·경고 케이스와 스크린샷·동영상이 정리된 리포트를 확인하고, JIRA Ticket으로 발급할 수 있습니다.',
     icon: (
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>
         <path
@@ -190,29 +190,6 @@ export default function OnboardingPage() {
           </Button>
         </div>
 
-        {/* Trust stats */}
-        <div className="mt-10 flex flex-wrap items-center justify-center gap-14 max-md:gap-6">
-          {trust.map((t, idx) => (
-            <div key={t.label} className="flex items-center gap-14 max-md:gap-6">
-              <div className="flex flex-col items-center gap-1.5">
-                <div className="font-extrabold leading-none tracking-[-0.025em] text-white text-5xl max-md:text-3xl">
-                  {t.num}
-                  {t.unit && (
-                    <span className="ml-1 text-2xl font-semibold text-ink-dim max-md:text-lg">
-                      {t.unit}
-                    </span>
-                  )}
-                </div>
-                <div className="text-xs font-semibold tracking-[0.1em] text-ink-mute">
-                  {t.label}
-                </div>
-              </div>
-              {idx < trust.length - 1 && (
-                <span className="h-12 w-px bg-gradient-to-b from-transparent via-[rgba(180,220,255,0.3)] to-transparent max-md:hidden" />
-              )}
-            </div>
-          ))}
-        </div>
       </section>
 
       {/* HOW IT WORKS */}

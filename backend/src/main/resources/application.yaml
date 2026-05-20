@@ -90,7 +90,7 @@ gms:
 
 qa:
   demo:
-    enabled: ${QA_DEMO_ENABLED:false}
+    enabled: ${QA_DEMO_ENABLED:true}
     scenario-delay-ms: ${QA_DEMO_SCENARIO_DELAY_MS:60000}
     model-load-delay-ms: ${QA_DEMO_MODEL_LOAD_DELAY_MS:14000}
     scenario-generate-delay-ms: ${QA_DEMO_SCENARIO_GENERATE_DELAY_MS:35000}

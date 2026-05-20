@@ -2131,9 +2131,16 @@
   }
   .qalive-scenario-title {
     font-size: 14px;
-    line-height: 1.35;
+    line-height: 1.4;
     font-weight: 800;
     color: #fff;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    word-break: keep-all;
   }
   .qalive-scenario-meta {
     margin-top: 4px;
@@ -3437,9 +3444,14 @@
     font-weight: 500;
     color: rgba(220, 235, 255, 0.85);
     margin-top: 1px;
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+    -webkit-box-orient: vertical;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
+    word-break: keep-all;
   }
 
   /* ========== Month picker (MainPage history filter) ========== */
@@ -3646,6 +3658,167 @@
     box-shadow:
       inset 0 0 0 1px rgba(180, 220, 255, 0.5),
       0 0 18px rgba(140, 205, 255, 0.2);
+  }
+
+  /* ========== MainPage search-first layout ========== */
+  .main-home {
+    width: 100%;
+    max-width: 1680px;
+    margin: 0 auto;
+    padding: 0 0 42px;
+  }
+  .main-google-hero {
+    min-height: 390px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 60px;
+    padding: 36px 0 142px;
+  }
+  .main-google-hero.is-running {
+    gap: 60px;
+  }
+  .main-brand-word {
+    font-family: var(--font-display);
+    font-size: clamp(76px, 9vw, 148px);
+    line-height: 0.9;
+    font-weight: 900;
+    letter-spacing: 0;
+    color: rgba(245, 250, 255, 0.98);
+    text-shadow:
+      0 2px 0 rgba(255, 255, 255, 0.25),
+      0 18px 50px rgba(0, 15, 50, 0.5),
+      0 0 42px rgba(180, 220, 255, 0.22);
+    user-select: none;
+  }
+  .main-brand-word strong {
+    color: #f8d84e;
+    font-weight: 900;
+    text-shadow:
+      0 2px 0 rgba(255, 255, 255, 0.22),
+      0 0 26px rgba(248, 216, 78, 0.24);
+  }
+  .main-search-shell {
+    width: min(820px, 100%);
+    min-height: 66px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 7px 8px 7px 22px;
+    border-radius: 24px;
+    background: rgba(12, 20, 42, 0.54);
+    backdrop-filter: blur(14px) saturate(130%);
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.2),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 0.62),
+      inset 16px 0 28px -18px rgba(255, 255, 255, 0.22),
+      inset -16px 0 28px -18px rgba(255, 255, 255, 0.2),
+      inset 0 -2px 1px -1px rgba(180, 220, 255, 0.32),
+      0 24px 70px rgba(0, 8, 30, 0.28);
+    transition:
+      box-shadow 0.22s ease,
+      transform 0.22s ease;
+  }
+  .main-search-shell:focus-within {
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.52),
+      inset 0 2px 1px -1px rgba(255, 255, 255, 0.78),
+      inset 18px 0 34px -18px rgba(180, 220, 255, 0.32),
+      inset -18px 0 34px -18px rgba(180, 220, 255, 0.28),
+      inset 0 -2px 1px -1px rgba(200, 230, 255, 0.48),
+      0 0 30px rgba(140, 205, 255, 0.18),
+      0 24px 70px rgba(0, 8, 30, 0.32);
+  }
+  .main-search-icon {
+    width: 23px;
+    height: 23px;
+    color: rgba(200, 225, 255, 0.62);
+    flex-shrink: 0;
+  }
+  .main-search-icon svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .main-search-input {
+    min-width: 0;
+    flex: 1;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: #fff;
+    font-family: var(--font-body);
+    font-size: 19px;
+    font-weight: 600;
+    letter-spacing: 0;
+    padding: 14px 4px;
+  }
+  .main-search-input::placeholder {
+    color: rgba(200, 225, 255, 0.42);
+    font-weight: 500;
+  }
+  .main-search-button {
+    min-width: 156px;
+    padding: 16px 28px;
+    font-size: 16px;
+    border-radius: 24px;
+  }
+  .main-start-error {
+    margin-top: -16px;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--err);
+  }
+  .main-run-card {
+    width: min(1040px, 100%);
+    padding: 18px 20px 14px;
+    border-radius: 24px;
+    background: rgba(18, 27, 60, 0.62);
+    backdrop-filter: blur(14px) saturate(130%);
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    box-shadow:
+      inset 0 0 0 1px rgba(180, 220, 255, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      inset 16px 0 30px -18px rgba(255, 255, 255, 0.2),
+      inset -16px 0 30px -18px rgba(255, 255, 255, 0.16),
+      0 22px 60px rgba(0, 8, 30, 0.24);
+  }
+  .main-run-content {
+    min-height: 66px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .main-run-copy {
+    flex: 1;
+    min-width: 0;
+  }
+  .main-run-title {
+    color: #fff;
+    font-family: var(--font-body);
+    font-size: 21px;
+    font-weight: 900;
+    letter-spacing: 0;
+    margin-bottom: 7px;
+  }
+  .main-run-button {
+    flex-shrink: 0;
+    min-width: 148px;
+  }
+  .main-history-section {
+    margin-top: 0;
+    padding: 26px 6px 0;
+  }
+  .main-history-head {
+    margin-bottom: 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 24px;
   }
 
   /* ========== Modal base (target-site auth, etc) ========== */
@@ -5083,7 +5256,7 @@
   /* ========== QA Running card (home page in-progress hero) ========== */
   .qa-running-box {
     margin-top: 14px;
-    padding: 24px 28px;
+    padding: 24px 32px;
     border-radius: 16px;
     background: rgba(140, 205, 255, 0.05);
     box-shadow:
@@ -5487,15 +5660,14 @@
   .rep-feature-chart { grid-area: feature; min-height: 0; }
 
   .rep-quality-card {
-    padding: clamp(12px, 6cqi, 22px);
+    padding: clamp(12px, 1.8vw, 22px);
     border-radius: 20px;
     display: flex;
     flex-direction: row;
     align-items: center;
     justify-content: center;
-    gap: clamp(10px, 5cqi, 18px);
-    /* Inner content scales with card width — independent of viewport zoom. */
-    container-type: inline-size;
+    gap: clamp(10px, 1.5vw, 18px);
+    /* Inner content scales with viewport (네이버처럼 화면 크기 따라 같이 작아짐). */
   }
   .rep-quality-card-info { display: flex; flex-direction: column; gap: 6px; }
   .rep-quality-label {
@@ -5508,8 +5680,8 @@
   }
   .rep-quality-orbit {
     position: relative;
-    width: clamp(96px, 55cqi, 140px);
-    height: clamp(96px, 55cqi, 140px);
+    width: clamp(96px, 16.5vw, 140px);
+    height: clamp(96px, 16.5vw, 140px);
     flex-shrink: 0;
   }
   .rep-quality-orbit svg { width: 100%; height: 100%; transform: rotate(-90deg); }
@@ -5538,7 +5710,7 @@
   .rep-quality-value {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: clamp(28px, 18cqi, 46px);
+    font-size: clamp(28px, 5.4vw, 46px);
     color: #fff;
     letter-spacing: -0.03em;
     line-height: 1;
@@ -5576,7 +5748,7 @@
     .rep-metric-cards { grid-template-columns: repeat(2, 1fr); }
   }
   .rep-mc {
-    padding: clamp(10px, 7cqi, 16px) clamp(12px, 8cqi, 20px);
+    padding: clamp(10px, 1.05vw, 16px) clamp(12px, 1.2vw, 20px);
     border-radius: 14px;
     display: flex;
     flex-direction: column;
@@ -5584,15 +5756,14 @@
     gap: 6px;
     min-width: 0;
     transition: transform 0.2s ease, box-shadow 0.2s ease;
-    container-type: inline-size;
   }
   .rep-mc:hover { transform: translateY(-2px); }
   .rep-mc-label {
     display: flex;
     align-items: center;
-    gap: clamp(5px, 2.5cqi, 8px);
+    gap: clamp(5px, 0.38vw, 8px);
     font-family: var(--font-mono);
-    font-size: clamp(10px, 5cqi, 14px);
+    font-size: clamp(12px, 0.75vw, 16px);
     letter-spacing: 0.02em;
     color: rgba(200, 220, 245, 0.7);
     font-weight: 700;
@@ -5603,8 +5774,8 @@
     min-width: 0;
   }
   .rep-mc-dot {
-    width: clamp(6px, 3cqi, 10px);
-    height: clamp(6px, 3cqi, 10px);
+    width: clamp(6px, 0.45vw, 10px);
+    height: clamp(6px, 0.45vw, 10px);
     border-radius: 50%;
     flex-shrink: 0;
     background: rgba(180, 195, 255, 0.4);
@@ -5618,7 +5789,7 @@
   .rep-mc-value {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: clamp(20px, 14cqi, 44px);
+    font-size: clamp(20px, 2.1vw, 44px);
     color: #fff;
     letter-spacing: -0.02em;
     line-height: 1;
@@ -5627,7 +5798,7 @@
   .rep-mc-unit {
     font-family: var(--font-display);
     font-weight: 700;
-    font-size: clamp(11px, 7cqi, 22px);
+    font-size: clamp(11px, 1.05vw, 22px);
     color: rgba(200, 220, 245, 0.6);
     margin-left: 2px;
   }
@@ -5640,28 +5811,27 @@
 
   /* --- Chart cards (feature pass rates / error donut) --- */
   .rep-chart-card {
-    padding: clamp(14px, 4cqi, 24px) clamp(16px, 4.5cqi, 28px);
+    padding: clamp(14px, 1.88vw, 24px) clamp(16px, 2.12vw, 28px);
     border-radius: 22px;
     display: flex;
     flex-direction: column;
     overflow: hidden;
     min-height: 0;
-    /* 안쪽 도넛/legend 크기가 카드 너비에 비례해서 결정되도록. */
-    container-type: inline-size;
+    /* 안쪽 도넛/legend 크기가 뷰포트에 비례해서 결정되도록 (네이버처럼). */
   }
   .rep-chart-header {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    padding-bottom: clamp(8px, 2.5cqi, 14px);
-    margin-bottom: clamp(8px, 2.5cqi, 14px);
+    padding-bottom: clamp(8px, 1.18vw, 14px);
+    margin-bottom: clamp(8px, 1.18vw, 14px);
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     flex-shrink: 0;
   }
   .rep-chart-title {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: clamp(14px, 3.4cqi, 20px);
+    font-size: clamp(14px, 1.6vw, 20px);
     color: #fff;
     letter-spacing: -0.01em;
   }
@@ -5669,7 +5839,7 @@
   .rep-chart-title.violet em { color: #c4a8ff; }
   .rep-chart-meta {
     font-family: var(--font-mono);
-    font-size: clamp(10px, 2.2cqi, 13px);
+    font-size: clamp(10px, 1.04vw, 13px);
     letter-spacing: 0.08em;
     color: rgba(200, 220, 245, 0.55);
     font-weight: 600;
@@ -5678,15 +5848,15 @@
 
   .rep-feature-subtitle {
     font-family: var(--font-mono);
-    font-size: clamp(10px, 2.1cqi, 12px);
+    font-size: clamp(10px, 0.99vw, 12px);
     color: rgba(200, 220, 245, 0.55);
-    margin-bottom: clamp(8px, 2cqi, 12px);
+    margin-bottom: clamp(8px, 0.94vw, 12px);
     line-height: 1.4;
   }
   .rep-feature-list {
     display: flex;
     flex-direction: column;
-    gap: clamp(8px, 2.2cqi, 14px);
+    gap: clamp(8px, 1.04vw, 14px);
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -5695,14 +5865,14 @@
   .rep-tier-section {
     display: flex;
     flex-direction: column;
-    gap: clamp(8px, 2.2cqi, 14px);
-    margin-top: clamp(6px, 1.6cqi, 10px);
-    padding-top: clamp(10px, 2.6cqi, 14px);
+    gap: clamp(8px, 1.04vw, 14px);
+    margin-top: clamp(6px, 0.75vw, 10px);
+    padding-top: clamp(10px, 1.22vw, 14px);
     border-top: 1px solid rgba(140, 205, 255, 0.12);
   }
   .rep-tier-header {
     font-family: var(--font-mono);
-    font-size: clamp(10px, 2.2cqi, 12px);
+    font-size: clamp(10px, 1.04vw, 12px);
     font-weight: 600;
     color: rgba(200, 220, 245, 0.55);
     letter-spacing: 0.08em;
@@ -5716,7 +5886,7 @@
   }
   .rep-feature-name {
     font-family: var(--font-body);
-    font-size: clamp(12px, 2.6cqi, 15px);
+    font-size: clamp(12px, 1.22vw, 15px);
     font-weight: 600;
     color: rgba(220, 235, 255, 0.85);
     overflow: hidden;
@@ -5747,7 +5917,7 @@
   }
   .rep-feature-rate {
     font-family: var(--font-mono);
-    font-size: clamp(13px, 2.8cqi, 16px);
+    font-size: clamp(13px, 1.32vw, 16px);
     font-weight: 800;
     color: #86efac;
     text-align: right;
@@ -5761,7 +5931,7 @@
   }
   .rep-feature-value {
     font-family: var(--font-mono);
-    font-size: clamp(12px, 2.6cqi, 14px);
+    font-size: clamp(12px, 1.22vw, 14px);
     font-weight: 600;
     color: rgba(200, 220, 245, 0.78);
     text-align: right;
@@ -5772,7 +5942,7 @@
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: clamp(12px, 4cqi, 28px);
+    gap: clamp(12px, 1.88vw, 28px);
     flex: 1;
     justify-content: center;
   }
@@ -5784,22 +5954,22 @@
   }
   .rep-error-donut {
     position: relative;
-    width: clamp(80px, 28cqi, 200px);
-    height: clamp(80px, 28cqi, 200px);
+    width: clamp(80px, 13.16vw, 200px);
+    height: clamp(80px, 13.16vw, 200px);
     flex-shrink: 0;
   }
   .rep-error-donut svg { width: 100%; height: 100%; }
   .rep-donut-total {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: clamp(28px, 9cqi, 50px);
+    font-size: clamp(28px, 4.23vw, 50px);
     color: #fff;
     line-height: 1;
     letter-spacing: -0.02em;
   }
   .rep-donut-sub {
     font-family: var(--font-mono);
-    font-size: clamp(9px, 2.2cqi, 12px);
+    font-size: clamp(9px, 1.04vw, 12px);
     letter-spacing: 0.12em;
     color: rgba(200, 220, 245, 0.55);
     text-transform: uppercase;
@@ -5811,13 +5981,13 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: clamp(5px, 1.6cqi, 8px);
+    gap: clamp(5px, 0.75vw, 8px);
   }
   .rep-legend-item {
     display: flex;
     align-items: center;
-    gap: clamp(6px, 2cqi, 10px);
-    padding: clamp(5px, 1.6cqi, 8px) clamp(8px, 2.4cqi, 12px);
+    gap: clamp(6px, 0.94vw, 10px);
+    padding: clamp(5px, 0.75vw, 8px) clamp(8px, 1.13vw, 12px);
     border-radius: 8px;
     background: rgba(255, 255, 255, 0.025);
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
@@ -5830,13 +6000,13 @@
   }
   .rep-legend-name {
     font-family: var(--font-body);
-    font-size: clamp(12px, 2.6cqi, 15px);
+    font-size: clamp(12px, 1.22vw, 15px);
     font-weight: 600;
     color: rgba(220, 235, 255, 0.85);
   }
   .rep-legend-count {
     font-family: var(--font-mono);
-    font-size: clamp(11px, 2.4cqi, 14px);
+    font-size: clamp(11px, 1.13vw, 14px);
     font-weight: 700;
     color: rgba(220, 235, 255, 0.85);
     letter-spacing: 0.02em;
@@ -5844,7 +6014,7 @@
   .rep-legend-value {
     margin-left: auto;
     font-family: var(--font-mono);
-    font-size: clamp(11px, 2.4cqi, 14px);
+    font-size: clamp(11px, 1.13vw, 14px);
     font-weight: 600;
     color: rgba(200, 220, 245, 0.55);
   }
@@ -5970,6 +6140,13 @@
     color: #fff;
     line-height: 1.3;
     margin-bottom: 4px;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    word-break: keep-all;
   }
   .rep-sce-meta {
     font-family: var(--font-mono);

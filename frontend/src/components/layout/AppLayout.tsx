@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Navigate, Outlet, useNavigate } from 'react-router-dom'
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { authApi } from '@/api/authApi'
 import { useAuthStore } from '@/store/authStore'
 import BrandLogo from '@/components/BrandLogo'
@@ -7,6 +7,7 @@ import PasswordChangeModal from '@/components/PasswordChangeModal'
 
 export default function AppLayout() {
   const navigate = useNavigate()
+  const location = useLocation()
   const accessToken = useAuthStore((s) => s.accessToken)
   const clearAuth = useAuthStore((s) => s.clearAuth)
   const username = useAuthStore((s) => s.username)
@@ -56,13 +57,16 @@ export default function AppLayout() {
     setMenuOpen(false)
     setPasswordModalOpen(true)
   }
+  const hideBrandLogo = location.pathname === '/main'
 
   return (
     <div className="relative min-h-screen">
       {/* Fixed brand — top-left */}
-      <div className="fixed left-8 top-7 z-50 max-md:left-4 max-md:top-4">
-        <BrandLogo to="/main" size={28} />
-      </div>
+      {!hideBrandLogo && (
+        <div className="fixed left-8 top-7 z-50 max-md:left-4 max-md:top-4">
+          <BrandLogo to="/main" size={28} />
+        </div>
+      )}
 
       {/* Fixed profile badge — top-right */}
       <div ref={menuRef} className="fixed right-8 top-5 z-50 max-md:right-4 max-md:top-3">

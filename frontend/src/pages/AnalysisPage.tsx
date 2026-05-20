@@ -736,23 +736,29 @@ export default function AnalysisPage() {
         // 사용자가 보고 있던 화면이 새로고침마다 강제로 /qa/scenario 로 점프해
         // 깜빡임이 생긴다. 여기서는 SCENARIO_GENERATE_DONE 핸들러와 동일한
         // 상태 복원만 수행하고, /qa/scenario 이동은 사용자가 버튼으로 직접.
-        readyNotifiedRef.current = true
+        // 단, 이미 ready 상태로 진입한 경우(=새로고침/재진입)에만 알림을 억제한다.
+        // mid-analysis 에서 폴링이 WS 이벤트보다 먼저 이 분기를 타면 라이브 전이도
+        // 묵살돼 "시나리오 보기" 버튼은 떠도 데스크톱 알림이 안 뜨는 버그가 생긴다.
+        if (scenarioReadyRef.current) {
+          readyNotifiedRef.current = true
+        }
         markScenarioReady()
         return
       }
       // 여기 도달했다면 분석/시나리오 생성 중이거나 FAILED/CANCELLED.
       // 핵심 필드만 풀어서 찍는다 — Chrome console truncation 대비.
+      // (6초 폴링이 반복적으로 trigger 하면서 콘솔이 시끄러워져 주석 처리.)
       // eslint-disable-next-line no-console
-      console.log('[QA pipeline-state]', {
-        status,
-        detail_stage: data.detail_stage,
-        detail_order: data.detail_order,
-        detail_message: data.detail_message,
-        suite_s3_url: data.suite_s3_url,
-        result_s3_url: data.result_s3_url,
-        failure_reason: data.failure_reason,
-        scenarioReady_current: scenarioReadyRef.current,
-      }, data)
+      // console.log('[QA pipeline-state]', {
+      //   status,
+      //   detail_stage: data.detail_stage,
+      //   detail_order: data.detail_order,
+      //   detail_message: data.detail_message,
+      //   suite_s3_url: data.suite_s3_url,
+      //   result_s3_url: data.result_s3_url,
+      //   failure_reason: data.failure_reason,
+      //   scenarioReady_current: scenarioReadyRef.current,
+      // }, data)
 
       // SCENARIO_GENERATING 이면 그래프 폴링 로직이 동작하도록 플래그를 켠다
       // (WS 이펙트의 setInterval 이 REST 에서 그래프를 끌어옴).
@@ -852,7 +858,11 @@ export default function AnalysisPage() {
     if (!reportId) return
     graphLoadedRef.current = false
     pageAnalysisDoneRef.current = false
-    readyNotifiedRef.current = progressRestoredRef.current || scenarioReadyRef.current
+    // 이미 ready 상태로 들어온 경우(=캐시에 scenarioReady=true) 만 알림 억제.
+    // progressRestoredRef 는 "캐시가 어떤 형태로든 존재" 까지 포함하기 때문에
+    // mid-analysis 캐시에서 들어오면 readyNotifiedRef 가 잘못 true 가 돼버려,
+    // 그 뒤에 진짜 완료 이벤트가 와도 알림이 뜨지 않는 버그를 유발.
+    readyNotifiedRef.current = scenarioReadyRef.current
     incrementalActiveRef.current = false
     lastDetailStageRef.current = null
     // 새로고침 시 restore 이펙트가 sessionStorage 에서 ratchet 을 시드해 둔다.
@@ -882,16 +892,15 @@ export default function AnalysisPage() {
       // ignore corrupt cache
     }
     if (!restoredFromCache) setGraphNodes([])
-    const padNum = (n: number) => String(n).padStart(2, '0')
-    const startedAt = Date.now()
-    const stamp = () => {
-      const s = Math.floor((Date.now() - startedAt) / 1000)
-      return `${padNum(Math.floor(s / 60))}:${padNum(s % 60)}.00`
-    }
 
-    const pushLog = (tone: LogTone, text: string) => {
+    const pushLog = (_tone: LogTone, _text: string) => {
+      // 매 WS 이벤트마다 콘솔에 찍혀서 시끄러워 주석 처리. 디버깅 필요하면
+      // 아래 stamp 함수와 console.log 같이 복구.
+      // const padNum = (n: number) => String(n).padStart(2, '0')
+      // const s = Math.floor((Date.now() - startedAt) / 1000)
+      // const stamp = `${padNum(Math.floor(s / 60))}:${padNum(s % 60)}.00`
       // eslint-disable-next-line no-console
-      console.log(`[QA ${stamp()}] (${tone}) ${text}`)
+      // console.log(`[QA ${stamp}] (${_tone}) ${_text}`)
     }
 
     const setStage = (stageIdx: number) => {
@@ -1382,8 +1391,27 @@ export default function AnalysisPage() {
       if (!graphLoadedRef.current) void loadAnalysisGraph('poll')
     }, 5000)
 
+    // pipeline-state 주기 폴링 — WS 가 연결은 유지된 채 이벤트만 누락되는 경우
+    // (네트워크 이슈 / 백엔드 publisher 일시 지연 등) 의 폴백.
+    // 종결 상태(READY/COMPLETED/FAILED/CANCELLED) 도달하면 자동 중지.
+    const statePollId = window.setInterval(() => {
+      if (pipelineTerminalRef.current) return
+      pipelineRefetchRef.current?.()
+    }, 6000)
+
+    // 탭이 백그라운드에서 돌아왔을 때도 곧장 동기화 — setInterval 이 throttle
+    // 되는 일부 브라우저 대응.
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') return
+      if (pipelineTerminalRef.current) return
+      pipelineRefetchRef.current?.()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
     return () => {
       window.clearInterval(pollId)
+      window.clearInterval(statePollId)
+      document.removeEventListener('visibilitychange', onVisibility)
       if (refetchDebounceRef.current != null) {
         window.clearTimeout(refetchDebounceRef.current)
         refetchDebounceRef.current = null

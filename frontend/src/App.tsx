@@ -36,7 +36,18 @@ function RequireMatchingReport({ children }: { children: ReactElement }) {
   const { jobId } = useParams()
   const activeId =
     typeof window !== 'undefined' ? sessionStorage.getItem(REPORT_ID_KEY) : null
-  if (!activeId || activeId !== jobId) return <Navigate to="/main" replace />
+  const hasProgressCache =
+    typeof window !== 'undefined' &&
+    !!jobId &&
+    !!sessionStorage.getItem(`autoqa.progress.${jobId}`)
+
+  if (jobId && activeId !== jobId && hasProgressCache) {
+    sessionStorage.setItem(REPORT_ID_KEY, jobId)
+  }
+
+  if ((!activeId || activeId !== jobId) && !hasProgressCache) {
+    return <Navigate to="/main" replace />
+  }
   return children
 }
 

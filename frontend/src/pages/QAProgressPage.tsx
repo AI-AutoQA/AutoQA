@@ -11,6 +11,7 @@ import {
 } from '@/api/qaWs'
 import {
   qaApi,
+  type PipelineStateResponse,
   type ScenarioItem,
   type StepView,
   type StepViewType,
@@ -24,6 +25,12 @@ type ScenarioStatus = 'pending' | 'running' | 'pass' | 'warn' | 'err'
 interface ScenarioState {
   scenarioId: string
   title: string
+  // GMS 가 생성한 자연어 시나리오 요약 — 시나리오 헤더 부제로 표시.
+  // null/빈 경우는 백엔드가 아직 안 만들어준 케이스(예: descriptionsReady=false).
+  summary: string | null
+  // 각 step 의 자연어 설명. stepDescriptions[i] 가 있으면 룰 기반 stepDescription
+  // 대신 이걸 노출 — 사용자에게 더 친절한 문장.
+  stepDescriptions: string[] | null
   url: string
   steps: StepView[]
   status: ScenarioStatus
@@ -141,6 +148,8 @@ function createScenarioState(s: ScenarioItem): ScenarioState {
   return {
     scenarioId: s.scenarioId,
     title: s.title,
+    summary: s.summary ?? null,
+    stepDescriptions: Array.isArray(s.stepDescriptions) ? s.stepDescriptions : null,
     url: scenarioUrl(s),
     steps: s.steps,
     status: 'pending',
@@ -202,6 +211,83 @@ function mapStatus(status: string | undefined): ScenarioStatus | null {
 
 // 객체를 재귀적으로 훑어서 영상 URL 같이 생긴 문자열을 찾는다.
 // (백엔드가 어떤 키로 내려주는지 확정 안 됐기 때문에 brute-force 탐색)
+type RuntimeScenarioLike = {
+  scenarioId?: unknown
+  scenario_id?: unknown
+  id?: unknown
+  scenarioName?: unknown
+  scenario_name?: unknown
+  name?: unknown
+  title?: unknown
+  scenarioIndex?: unknown
+  scenario_index?: unknown
+  index?: unknown
+  status?: unknown
+  durationMs?: unknown
+  duration_ms?: unknown
+  videoUrl?: unknown
+  scenarioVideoUrl?: unknown
+  videoArtifact?: { presignedUrl?: unknown; url?: unknown }
+}
+
+function stringValue(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+function numberValue(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return null
+}
+
+function compactKey(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function runtimeScenarioId(sc: RuntimeScenarioLike | undefined): string | null {
+  const raw = sc?.scenarioId ?? sc?.scenario_id ?? sc?.id
+  if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw)
+  return stringValue(raw)
+}
+
+function runtimeScenarioNames(sc: RuntimeScenarioLike | undefined): string[] {
+  return [
+    stringValue(sc?.scenarioName),
+    stringValue(sc?.scenario_name),
+    stringValue(sc?.name),
+    stringValue(sc?.title),
+  ].filter((v): v is string => !!v)
+}
+
+function runtimeScenarioIndex(sc: RuntimeScenarioLike | undefined): number | null {
+  return numberValue(sc?.scenarioIndex ?? sc?.scenario_index ?? sc?.index)
+}
+
+function matchesRuntimeScenario(
+  scenario: ScenarioState,
+  sc: RuntimeScenarioLike | undefined,
+  index: number,
+): boolean {
+  if (!sc) return false
+  const sid = runtimeScenarioId(sc)
+  if (sid && scenario.scenarioId === sid) return true
+
+  const title = compactKey(scenario.title)
+  if (runtimeScenarioNames(sc).some((name) => compactKey(name) === title)) {
+    return true
+  }
+
+  const eventIndex = runtimeScenarioIndex(sc)
+  if (eventIndex != null && (eventIndex === index || eventIndex === index + 1)) {
+    return true
+  }
+
+  return false
+}
+
 function findVideoUrlDeep(
   obj: unknown,
   path: string[] = [],
@@ -250,6 +336,9 @@ function extractVideoUrl(
         scenarioVideoArtifact?: { presignedUrl?: unknown; url?: unknown }
       }
     | undefined
+  const videoObject = artifacts?.video as
+    | { presignedUrl?: unknown; url?: unknown }
+    | undefined
   const scenario = event.scenario as
     | {
         videoUrl?: unknown
@@ -260,8 +349,10 @@ function extractVideoUrl(
   // 알려진 후보 키들
   const candidates: Array<[string, unknown]> = [
     ['artifacts.videoUrl', event.artifacts?.videoUrl],
-    ['artifacts.video.presignedUrl', artifacts?.videoArtifact?.presignedUrl],
-    ['artifacts.video.url', artifacts?.videoArtifact?.url],
+    ['artifacts.video.presignedUrl', videoObject?.presignedUrl],
+    ['artifacts.video.url', videoObject?.url],
+    ['artifacts.videoArtifact.presignedUrl', artifacts?.videoArtifact?.presignedUrl],
+    ['artifacts.videoArtifact.url', artifacts?.videoArtifact?.url],
     [
       'artifacts.scenarioVideoArtifact.presignedUrl',
       artifacts?.scenarioVideoArtifact?.presignedUrl,
@@ -429,20 +520,25 @@ export default function QAProgressPage() {
       const videoByName = new Map<string, string>()
       allDbScenarios.forEach((s) => {
         if (s.scenarioName && s.scenarioVideoUrl) {
-          videoByName.set(s.scenarioName, s.scenarioVideoUrl)
+          videoByName.set(compactKey(s.scenarioName), s.scenarioVideoUrl)
         }
       })
       if (videoByName.size === 0) return false
       let merged = false
+      let firstMergedScenarioId: string | null = null
       setScenarios((prev) =>
         prev.map((s) => {
           if (s.videoUrl) return s
-          const hit = videoByName.get(s.title)
+          const hit = videoByName.get(compactKey(s.title))
           if (!hit) return s
           merged = true
+          firstMergedScenarioId ??= s.scenarioId
           return { ...s, videoUrl: hit }
         }),
       )
+      if (firstMergedScenarioId && !userSelectedRef.current) {
+        setSelectedScenarioId(firstMergedScenarioId)
+      }
       return merged
     } catch {
       // best-effort video backfill
@@ -460,13 +556,13 @@ export default function QAProgressPage() {
     if (pendingBackfillTimerRef.current != null) return
     const tid = window.setTimeout(() => {
       pendingBackfillTimerRef.current = null
-      void backfillVideoUrls().then((merged) => {
+      void backfillVideoUrls().then(() => {
         const hasFinishedMissingVideo = scenariosRef.current.some(
           (s) =>
             (s.status === 'pass' || s.status === 'warn' || s.status === 'err') &&
             !s.videoUrl,
         )
-        if (!merged && hasFinishedMissingVideo && attempt < 4) {
+        if (hasFinishedMissingVideo && attempt < 4) {
           scheduleBackfill(Math.min(6000, Math.round(delay * 1.7)), attempt + 1)
         }
       })
@@ -476,28 +572,60 @@ export default function QAProgressPage() {
   }
 
   // ============ 새로고침 대응 — Redis 스냅샷으로 현재 단계 복구 (스펙 §14) ============
+  // 동시에 주기 폴링 안전망. WS 가 QA_EXECUTE_DONE/FAILED 를 누락하는 경우
+  // (네트워크 이슈 / publisher 일시 지연 등) 에도 완료 상태를 잡아낼 수 있도록.
+  // completed 가 true 가 되거나 cancel 되면 즉시 중지.
   useEffect(() => {
     if (!reportId) return
     let cancelled = false
-    qaApi
-      .getPipelineState(reportId)
-      .then((data) => {
-        if (cancelled) return
-        const createdMs = Date.parse(data.created_at)
-        if (Number.isFinite(createdMs)) startedAtRef.current = createdMs
-        if (data.status === 'COMPLETED') {
-          // 이미 끝난 작업에 다시 들어왔으면 곧장 결과 페이지로.
-          navigate(`/qa/result/${reportId}`, { replace: true })
-        } else if (data.status === 'FAILED' || data.status === 'CANCELLED') {
-          setExecuteError(data.failure_reason ?? 'QA 실행이 중단되었습니다.')
-          setCompleted(true)
-        }
-      })
-      .catch(() => {
-        // 스냅샷 없으면 WS 이벤트만으로 진행
-      })
+    let stopped = false
+
+    const apply = (data: PipelineStateResponse) => {
+      const createdMs = Date.parse(data.created_at)
+      if (Number.isFinite(createdMs)) startedAtRef.current = createdMs
+      if (data.status === 'COMPLETED') {
+        setExecuteError(null)
+        setCompleted(true)
+        setScenarios((prev) =>
+          prev.map((s) => (s.status === 'running' ? { ...s, status: 'pass' } : s)),
+        )
+        scheduleBackfill()
+        stopped = true
+      } else if (data.status === 'FAILED' || data.status === 'CANCELLED') {
+        setExecuteError(data.failure_reason ?? 'QA 실행이 중단되었습니다.')
+        setCompleted(true)
+        stopped = true
+      }
+    }
+
+    const fetchOnce = () => {
+      qaApi
+        .getPipelineState(reportId)
+        .then((data) => {
+          if (cancelled || !data) return
+          apply(data)
+        })
+        .catch(() => {
+          // 스냅샷 없으면 WS 이벤트만으로 진행
+        })
+    }
+
+    fetchOnce()
+    const pollId = window.setInterval(() => {
+      if (stopped) return
+      fetchOnce()
+    }, 6000)
+
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible' || stopped) return
+      fetchOnce()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
     return () => {
       cancelled = true
+      window.clearInterval(pollId)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [reportId, navigate])
 
@@ -577,8 +705,12 @@ export default function QAProgressPage() {
           const tryBackfill = (delay: number, attempt: number) => {
             const tid = window.setTimeout(() => {
               void backfillVideoUrls().then(() => {
-                const hasAnyVideo = scenariosRef.current.some((s) => !!s.videoUrl)
-                if (!hasAnyVideo && attempt < 3) {
+                const hasFinishedMissingVideo = scenariosRef.current.some(
+                  (s) =>
+                    (s.status === 'pass' || s.status === 'warn' || s.status === 'err') &&
+                    !s.videoUrl,
+                )
+                if (hasFinishedMissingVideo && attempt < 3) {
                   tryBackfill(delay * 2, attempt + 1)
                 }
               })
@@ -602,13 +734,16 @@ export default function QAProgressPage() {
     const handlePlaywrightEvent = (event: PlaywrightRealtimeEvent) => {
       if (event.stage !== 'execute') return
 
-      const sc = event.scenario
+      const sc = event.scenario as RuntimeScenarioLike | undefined
       const step = event.step
 
       // 시나리오 상태 갱신
-      if (sc?.scenarioId) {
-        const sid = String(sc.scenarioId)
-        const nextStatus = mapStatus(sc.status ?? event.status)
+      if (sc) {
+        const target = scenariosRef.current.find((s, index) =>
+          matchesRuntimeScenario(s, sc, index),
+        )
+        const sid = target?.scenarioId ?? runtimeScenarioId(sc)
+        const nextStatus = mapStatus(stringValue(sc.status) ?? event.status)
         const videoHit = extractVideoUrl(event)
         if (
           !videoHit &&
@@ -622,12 +757,15 @@ export default function QAProgressPage() {
           scheduleBackfill()
         }
         setScenarios((prev) => {
-          const next = prev.map((s) => {
-            if (s.scenarioId !== sid) return s
+          const next = prev.map((s, index) => {
+            const matched = target
+              ? s.scenarioId === target.scenarioId
+              : matchesRuntimeScenario(s, sc, index)
+            if (!matched) return s
             return {
               ...s,
               status: nextStatus ?? s.status,
-              durationMs: typeof sc.durationMs === 'number' ? sc.durationMs : s.durationMs,
+              durationMs: numberValue(sc.durationMs ?? sc.duration_ms) ?? s.durationMs,
               videoUrl: videoHit?.url ?? s.videoUrl,
               // 시나리오가 종료되면 모든 step 완료로 표시
               completedSteps:
@@ -641,15 +779,15 @@ export default function QAProgressPage() {
           return next
         })
 
-        if (nextStatus === 'running') {
+        if (sid && nextStatus === 'running') {
           setCurrentScenarioId(sid)
           if (!userSelectedRef.current) setSelectedScenarioId(sid)
           // 시나리오 그룹 펼치기
-          setScenarios((prev) => {
-            const target = prev.find((s) => s.scenarioId === sid)
-            if (target) setExpandedUrls((urls) => new Set([...urls, target.url]))
-            return prev
-          })
+          if (target) setExpandedUrls((urls) => new Set([...urls, target.url]))
+        }
+
+        if (sid && videoHit && !userSelectedRef.current) {
+          setSelectedScenarioId(sid)
         }
 
         // per-scenario REST 호출은 안 한다 — backend `/scenarios/:id` 는 숫자 DB ID
@@ -658,30 +796,34 @@ export default function QAProgressPage() {
       }
 
       // 스텝 상태 갱신
-      if (step && sc?.scenarioId != null) {
-        const sid = String(sc.scenarioId)
-        const stepStatus = (step.status ?? '').toUpperCase()
-        const idx = step.stepIndex
-        setScenarios((prev) =>
-          prev.map((s) => {
-            if (s.scenarioId !== sid) return s
-            if (stepStatus === 'RUNNING') {
-              return { ...s, currentStepIdx: idx }
-            }
-            if (
-              stepStatus === 'PASSED' ||
-              stepStatus === 'FAILED' ||
-              stepStatus === 'SKIPPED' ||
-              stepStatus === 'PARTIAL'
-            ) {
-              return {
-                ...s,
-                completedSteps: Math.max(s.completedSteps, idx + 1),
-              }
-            }
-            return s
-          }),
+      if (step && sc) {
+        const target = scenariosRef.current.find((s, index) =>
+          matchesRuntimeScenario(s, sc, index),
         )
+        if (target) {
+          const stepStatus = (step.status ?? '').toUpperCase()
+          const idx = step.stepIndex
+          setScenarios((prev) =>
+            prev.map((s) => {
+              if (s.scenarioId !== target.scenarioId) return s
+              if (stepStatus === 'RUNNING') {
+                return { ...s, currentStepIdx: idx }
+              }
+              if (
+                stepStatus === 'PASSED' ||
+                stepStatus === 'FAILED' ||
+                stepStatus === 'SKIPPED' ||
+                stepStatus === 'PARTIAL'
+              ) {
+                return {
+                  ...s,
+                  completedSteps: Math.max(s.completedSteps, idx + 1),
+                }
+              }
+              return s
+            }),
+          )
+        }
       }
 
       // 로그 한 줄 추가 (메시지 우선)
@@ -738,7 +880,6 @@ export default function QAProgressPage() {
     if (!completed) return
     if (typeof window === 'undefined') return
     if (executeError) return
-    sessionStorage.removeItem(REPORT_ID_KEY)
     if (reportId) {
       sessionStorage.removeItem(`autoqa.analysis.${reportId}`)
       sessionStorage.removeItem(`autoqa.graph.${reportId}`)
@@ -761,7 +902,7 @@ export default function QAProgressPage() {
       body,
       tag: `qa-complete-${reportId}`,
       onClick: () => {
-        if (!executeError) navigate(`/qa/result/${reportId ?? jobId ?? ''}`)
+        if (!executeError) navigate(`/qa/progress/${reportId ?? jobId ?? ''}`)
       },
     })
   }, [completed, executeError, executeSummary, reportId, jobId, navigate])
@@ -841,16 +982,31 @@ export default function QAProgressPage() {
     setSelectedScenarioId(sid)
   }
 
+  const goResult = () => {
+    const id = reportId ?? jobId ?? ''
+    if (typeof window !== 'undefined' && id) {
+      sessionStorage.removeItem(REPORT_ID_KEY)
+      sessionStorage.removeItem(`autoqa.analysis.${id}`)
+      sessionStorage.removeItem(`autoqa.graph.${id}`)
+    }
+    navigate(`/qa/result/${id}`)
+  }
+
   // ============ Render ============
   const currentLabel = completed
     ? `완료 · ${overallIdx.total} / ${overallIdx.total}`
     : currentStep
       ? `현재 단계 · ${pad2((currentScenario?.currentStepIdx ?? 0) + 1)} / ${pad2(currentScenario?.steps.length ?? 0)}`
       : `대기 중 · 0 / ${overallIdx.total}`
+  // 현재 step 의 자연어 설명도 GMS stepDescriptions 우선, 없으면 룰 폴백.
+  const currentStepAiDesc =
+    currentScenario && currentScenario.currentStepIdx != null
+      ? currentScenario.stepDescriptions?.[currentScenario.currentStepIdx] ?? null
+      : null
   const currentName = completed
     ? '시나리오 실행 완료'
     : currentStep
-      ? stepDescription(currentStep)
+      ? currentStepAiDesc || stepDescription(currentStep)
       : '실행을 준비하고 있어요'
 
   const selectedStepIndex = selectedScenario
@@ -1039,9 +1195,12 @@ export default function QAProgressPage() {
               <>
                 <div className="qalive-scenario-head">
                   <span className={`qa-page-status ${selectedScenario.status}`} />
-                  <div>
-                    <div className="qalive-scenario-title">
-                      {selectedScenario.title}
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    {/* GMS 자연어 요약을 우선 표시 — 리포트 페이지 시나리오 상세
+                        헤더가 scenarioName(=한국어 설명) 을 쓰는 것과 톤 통일.
+                        summary 가 없으면(가공 전) AI 가 박은 raw title 폴백. */}
+                    <div className="qalive-scenario-title" title={selectedScenario.summary ?? selectedScenario.title}>
+                      {selectedScenario.summary || selectedScenario.title}
                     </div>
                     <div className="qalive-scenario-meta">{cpMeta}</div>
                   </div>
@@ -1050,6 +1209,9 @@ export default function QAProgressPage() {
                   {selectedScenario.steps.map((step, index) => {
                     const runtimeStatus = stepRuntimeStatus(selectedScenario, index)
                     const active = index === selectedStepIndex
+                    // GMS 자연어 설명이 있으면 우선. 없으면 step.type 기반 룰 폴백.
+                    const aiDesc =
+                      selectedScenario.stepDescriptions?.[index] ?? null
                     return (
                       <div
                         key={`${selectedScenario.scenarioId}-${index}`}
@@ -1069,7 +1231,7 @@ export default function QAProgressPage() {
                           </span>
                         </div>
                         <div className="qalive-step-name">
-                          {stepDescription(step)}
+                          {aiDesc || stepDescription(step)}
                         </div>
                         <div className="qalive-step-meta">{stepMeta(step)}</div>
                       </div>
@@ -1167,7 +1329,7 @@ export default function QAProgressPage() {
                 fullWidth
                 disabled={!completed || !!executeError}
                 className="qalive-done"
-                onClick={() => navigate(`/qa/result/${reportId ?? jobId ?? ''}`)}
+                onClick={goResult}
               >
                 {executeSummary
                   ? `완료 → (${executeSummary.passed}/${executeSummary.totalScenarios})`

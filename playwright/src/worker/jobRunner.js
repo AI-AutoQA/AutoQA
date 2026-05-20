@@ -48,6 +48,7 @@ import {
   fetchFileArtifact,
   fetchJsonArtifact,
   isS3Configured,
+  uploadQaExecutionArtifactImmediate,
   uploadQaExecutionArtifacts,
   uploadJsonArtifact,
   uploadPageAnalysisArtifacts,
@@ -445,6 +446,14 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     },
   });
 
+  const artifactUploader = isS3Configured()
+    ? (artifact) => uploadQaExecutionArtifactImmediate({
+        jobId,
+        expiresIn: 3600,
+        ...artifact,
+      })
+    : null;
+
   let { suiteReport, runId, outputDir } = await runScenarioSuite({
     suite: effectiveSuite,
     analysisReport: effectiveAnalysisReport,
@@ -452,6 +461,7 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     storageStatePath: authSessionState?.storageStatePath ?? null,
     headless:    executionOptions?.headless ?? true,
     maxParallelScenarios: executionOptions?.maxParallelScenarios,
+    artifactUploader,
     onEvent:    emitRealtime,
   });
 

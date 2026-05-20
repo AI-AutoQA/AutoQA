@@ -110,7 +110,7 @@ const DETAIL_STAGE_PHASE: Record<string, PhaseSpec> = {
 const STATUS_PHASE: Record<string, PhaseSpec> = {
   PAGE_ANALYZING: { percent: 5, message: '페이지 분석 중' },
   SCENARIO_GENERATING: { percent: 45, message: '시나리오 생성 중' },
-  READY_TO_EXECUTE: { percent: 60, message: '시나리오 검토 대기 중' },
+  READY_TO_EXECUTE: { percent: 60, message: '시나리오 확인' },
   EXECUTING: { percent: 70, message: 'QA 실행 중' },
   COMPLETED: { percent: 100, message: '실행 완료' },
   FAILED: { percent: 100, message: '실패' },
@@ -205,7 +205,11 @@ export default function MainPage() {
     if (!activeReportId) return null
     return entries.find((e) => e.id === activeReportId) ?? null
   }, [entries, activeReportId])
-  const isRunning = !!activeReportId && (!activeEntry || activeEntry.total === 0)
+  // "진행 중" 의 단일 기준 = REPORT_ID_KEY 가 sessionStorage 에 살아있는지.
+  // 백엔드가 COMPLETED 로 끝났더라도 사용자가 명시적으로 "완료 →" 버튼을 누르거나
+  // /qa/result 에 진입할 때까지 진행 중 카드 유지. 그 시점에 REPORT_ID_KEY 가
+  // 클리어되므로 다음 mount 부터 자동으로 사라짐.
+  const isRunning = !!activeReportId
 
   useEffect(() => {
     if (!isRunning) return
@@ -270,7 +274,9 @@ export default function MainPage() {
       notification.onclick = () => {
         window.focus()
         notification.close()
-        navigate(`/qa/result/${activeReportId}`)
+        // 사용자가 "완료 →" 로 명시 마무리하게 — /qa/progress 로 보내서 거기서
+        // 결과 확인 + 마감 버튼 누르도록.
+        navigate(`/qa/progress/${activeReportId}`)
       }
     } catch {
       // ignore
@@ -368,16 +374,21 @@ export default function MainPage() {
           )
           return
         }
+        if (data.status === 'READY_TO_EXECUTE') {
+          // 시나리오 확인 — 사용자 액션 필요. detailMessage("검증 및 준비")보다 우선 표시.
+          advanceStage(
+            STATUS_PHASE.READY_TO_EXECUTE.percent,
+            STATUS_PHASE.READY_TO_EXECUTE.message,
+          )
+          analysisDoneNotifiedRef.current = true
+          setAnalysisDone(true)
+          return
+        }
         const spec = resolvePhase(data.status, data.detail_stage)
         if (spec) {
           advanceStage(spec.percent, data.detail_message || spec.message)
         } else if (data.detail_message) {
           setStageMessage(data.detail_message)
-        }
-        if (data.status === 'READY_TO_EXECUTE') {
-          // 시나리오 검토 대기 — 사용자 액션 필요. analysisDone 켜고 60% 고정.
-          analysisDoneNotifiedRef.current = true
-          setAnalysisDone(true)
         }
       })
       .catch(() => {
@@ -427,6 +438,14 @@ export default function MainPage() {
       // 공통으로 흐른다. 프론트 매핑이 있으면 사용, 없으면 detail_message 만 갱신.
       const detail = event.data as PipelineDetailStageData | null
       if (detail && typeof detail.detailStage === 'string') {
+        if (detail.status === 'READY_TO_EXECUTE') {
+          setAnalysisDone(true)
+          advanceStage(
+            STATUS_PHASE.READY_TO_EXECUTE.percent,
+            STATUS_PHASE.READY_TO_EXECUTE.message,
+          )
+          return
+        }
         const spec = DETAIL_STAGE_PHASE[detail.detailStage]
         if (spec) {
           advanceStage(spec.percent, detail.detailMessage || spec.message)
@@ -529,12 +548,15 @@ export default function MainPage() {
     const q = search.trim().toLowerCase()
     return entries
       .filter((e) => {
+        // 진행 중인 보고서(아직 사용자가 "완료 →" 안 누른) 는 history 에서 제외 —
+        // 위쪽 진행 카드와 중복 노출 방지.
+        if (activeReportId && e.id === activeReportId) return false
         const matchSearch = !q || e.url.toLowerCase().includes(q)
         const matchMonth = !monthFilter || e.isoMonth === monthFilter
         return matchSearch && matchMonth
       })
       .sort((a, b) => b.createdAtMs - a.createdAtMs)
-  }, [entries, search, monthFilter])
+  }, [entries, search, monthFilter, activeReportId])
 
   const counterText =
     search.trim() || monthFilter
@@ -646,50 +668,19 @@ export default function MainPage() {
   const curM = today.getMonth() + 1
 
   return (
-    <div className="page-container max-w-[1920px] !pt-4 !pb-8">
-      {/* HERO — 진행 중일 땐 진행 카드, 아니면 URL 입력 */}
-      {isRunning ? (
-        <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8">
-          <h1 className="mb-4 text-4xl font-bold leading-snug tracking-[-0.02em] text-white max-md:text-2xl">
-            <span className="text-accent">QA 진행 중</span>입니다
-          </h1>
-          <p className="mb-8 text-lg font-medium leading-relaxed tracking-[0.01em] text-ink-soft max-md:text-base">
-            대상 사이트를 분석하고 있습니다. 진행 상황은 실행 페이지에서 확인하세요.
-          </p>
+    <div className="main-home">
+      <section className={['main-google-hero', isRunning ? 'is-running' : ''].filter(Boolean).join(' ')}>
+        <div className="main-brand-word" aria-label="AutoQA">
+          <span>Auto</span>
+          <strong>QA</strong>
+        </div>
 
-          <div className="qa-running-box">
-            <div className="qa-running-status">
+        {isRunning ? (
+          <div className="main-run-card">
+            <div className="main-run-content">
               <div className="qa-running-pulse" aria-hidden />
-              <div className="qa-running-info">
-                <div className="qa-running-url">
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    aria-hidden
-                    style={{ width: 18, height: 18, color: 'rgba(180,220,255,0.7)' }}
-                  >
-                    <path
-                      d="M9.5 14.5C10.5 15.5 12.5 15.5 13.5 14.5L17 11C18.5 9.5 18.5 7.5 17 6C15.5 4.5 13.5 4.5 12 6L11 7"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <path
-                      d="M14.5 9.5C13.5 8.5 11.5 8.5 10.5 9.5L7 13C5.5 14.5 5.5 16.5 7 18C8.5 19.5 10.5 19.5 12 18L13 17"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                  <span
-                    className="qa-running-url-text"
-                    title={activeEntry?.url ?? fallbackUrl ?? ''}
-                  >
-                    {activeEntry?.url ?? fallbackUrl ?? '대상 주소 확인 중...'}
-                  </span>
-                </div>
+              <div className="main-run-copy">
+                <div className="main-run-title">QA 진행 중</div>
                 <div className="qa-running-progress">
                   <span className="qa-running-stage">{stageMessage}</span>
                   <span className="qa-running-sep">·</span>
@@ -704,18 +695,15 @@ export default function MainPage() {
                   <span>{stagePercent}%</span>
                 </div>
               </div>
-            </div>
-
-            <div className="qa-running-actions">
               <Button
                 variant="ghost"
+                className="main-run-button"
                 onClick={async () => {
                   if (!activeReportId) return
                   const stateArg = {
                     url: activeEntry?.url ?? '',
                     reportId: activeReportId,
                   }
-                  // pipeline status 에 따라 알맞은 단계 페이지로. 실패 시 /analysis fallback.
                   try {
                     const ps = await qaApi.getPipelineState(activeReportId)
                     if (ps.status === 'EXECUTING') {
@@ -723,14 +711,16 @@ export default function MainPage() {
                       return
                     }
                     if (ps.status === 'COMPLETED') {
-                      navigate(`/qa/result/${activeReportId}`)
+                      // 백엔드가 끝났어도 사용자가 "완료 →" 안 눌렀으면 /qa/progress 로
+                      // 보내서 직접 마무리하게 한다. /qa/result 로 바로 가버리면
+                      // "QA 진행 중" 카드가 사용자 인지 없이 사라져버림.
+                      navigate(`/qa/progress/${activeReportId}`)
                       return
                     }
                     if (ps.status === 'READY_TO_EXECUTE') {
                       navigate('/qa/scenario', { state: stateArg })
                       return
                     }
-                    // PAGE_ANALYZING / SCENARIO_GENERATING / FAILED / CANCELLED
                     navigate('/analysis', { state: stateArg })
                   } catch {
                     navigate('/analysis', { state: stateArg })
@@ -740,48 +730,28 @@ export default function MainPage() {
                 진행 상황 보기 →
               </Button>
             </div>
+            <div className="qa-running-bar">
+              <div
+                className="qa-running-bar-fill"
+                style={{ width: `${stagePercent}%` }}
+              />
+            </div>
           </div>
-
-          <div className="qa-running-bar">
-            <div
-              className="qa-running-bar-fill"
-              style={{ width: `${stagePercent}%`, transition: 'width 0.4s ease' }}
-            />
-          </div>
-        </Card>
-      ) : (
-        <Card padding="none" className="mb-5 px-12 py-12 max-md:px-6 max-md:py-8">
-          <h1 className="mb-4 text-4xl font-bold leading-snug tracking-[-0.02em] text-white max-md:text-2xl">
-            URL을 지정하면 <span className="text-accent">AutoQA</span>가 나머지를 맡습니다
-          </h1>
-          <p className="mb-8 text-lg font-medium leading-relaxed tracking-[0.01em] text-ink-soft max-md:text-base">
-            대상 주소를 입력하세요. 자율 시나리오가 생성되고, QA가 실행되며, 보고서가 반환됩니다.
-          </p>
-
-          <div
-            className={[
-              'flex items-stretch gap-2 rounded-2xl p-1.5 backdrop-blur-glass',
-              'shadow-[inset_0_0_0_1px_rgba(255,255,255,0.18),inset_0_2px_1px_-1px_rgba(255,255,255,0.55),inset_16px_0_30px_-16px_rgba(255,255,255,0.22),inset_-16px_0_30px_-16px_rgba(255,255,255,0.22),inset_0_-2px_1px_-1px_rgba(180,220,255,0.3)]',
-            ].join(' ')}
-          >
-            <div className="flex items-center gap-2 px-5 text-lg font-semibold tracking-[0.08em] text-accent max-md:text-base">
-              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" aria-hidden>
-                <path
-                  d="M9.5 14.5C10.5 15.5 12.5 15.5 13.5 14.5L17 11C18.5 9.5 18.5 7.5 17 6C15.5 4.5 13.5 4.5 12 6L11 7"
+        ) : (
+          <div className="main-search-shell">
+            <div className="main-search-icon" aria-hidden>
+              <svg viewBox="0 0 24 24" fill="none">
+                <circle cx="11" cy="11" r="7" stroke="currentColor" strokeWidth="2" />
+                <line
+                  x1="16.5"
+                  y1="16.5"
+                  x2="21"
+                  y2="21"
                   stroke="currentColor"
                   strokeWidth="2"
                   strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <path
-                  d="M14.5 9.5C13.5 8.5 11.5 8.5 10.5 9.5L7 13C5.5 14.5 5.5 16.5 7 18C8.5 19.5 10.5 19.5 12 18L13 17"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
                 />
               </svg>
-              <span>대상</span>
             </div>
             <input
               type="text"
@@ -790,8 +760,8 @@ export default function MainPage() {
                 setUrl(e.target.value)
                 if (startError) setStartError(null)
               }}
-              placeholder="https://your-service.com"
-              className="flex-1 bg-transparent px-3 py-4 text-xl font-medium tracking-[0.01em] text-white outline-none placeholder:font-normal placeholder:text-[rgba(200,225,255,0.4)] max-md:text-base"
+              placeholder="검증할 URL을 입력하세요"
+              className="main-search-input"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && url.trim()) onOpenAuthModal()
               }}
@@ -801,20 +771,21 @@ export default function MainPage() {
               variant="primary"
               onClick={onOpenAuthModal}
               disabled={!url.trim() || starting}
-              className="!px-8"
+              className="main-search-button"
             >
-              {starting ? '시작 중...' : '분석 시작'}
+              {starting ? '분석 시작 중' : '분석 시작'}
             </Button>
           </div>
-          {startError && (
-            <p className="mt-3 text-sm font-medium text-status-err">{startError}</p>
-          )}
-        </Card>
-      )}
+        )}
+
+        {startError && (
+          <p className="main-start-error">{startError}</p>
+        )}
+      </section>
 
       {/* HISTORY SECTION */}
-      <section className="mt-2">
-        <div className="mb-5 flex flex-wrap items-start justify-between gap-6">
+      <section className="main-history-section">
+        <div className="main-history-head">
           <div className="flex flex-col gap-1">
             <h2 className="text-2xl font-extrabold tracking-[-0.01em] text-white max-md:text-xl">
               QA 완료 내역
@@ -981,7 +952,7 @@ export default function MainPage() {
                 <Card
                   key={e.id}
                   padding="none"
-                  className="cursor-pointer px-7 py-6 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-glass-hover"
+                  className="cursor-pointer px-7 py-4 transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-glass-hover"
                   onClick={() => {
                     console.log('[MainPage] navigate to QA result, reportId =', e.id, 'entry =', e)
                     navigate(`/qa/result/${e.id}`)

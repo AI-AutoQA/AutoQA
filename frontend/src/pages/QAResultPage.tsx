@@ -15,6 +15,7 @@ import {
   type QaStep,
   type QaStepDetail,
 } from '@/api/qaApi'
+import { REPORT_ID_KEY } from '@/api/qaWs'
 
 // ============ Helpers ============
 function pad2(n: number): string {
@@ -258,6 +259,22 @@ export default function QAResultPage() {
   const [stepDetailError, setStepDetailError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [fetchError, setFetchError] = useState<string | null>(null)
+
+  // 결과 페이지에 보고 있는 reportId 가 "현재 진행 중 (REPORT_ID_KEY)" 과 같으면
+  // 그 진행 상태를 인지한 것으로 간주하고 키를 클리어. 다른 (과거) 리포트를
+  // 히스토리에서 클릭해서 들어온 경우엔 현재 진행 중인 다른 QA 의 상태를
+  // 건드리면 안 됨.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !reportId) return
+    try {
+      const active = sessionStorage.getItem(REPORT_ID_KEY)
+      if (active && active === reportId) {
+        sessionStorage.removeItem(REPORT_ID_KEY)
+      }
+    } catch {
+      // ignore
+    }
+  }, [reportId])
 
   // ---- Initial fetch ----
   useEffect(() => {

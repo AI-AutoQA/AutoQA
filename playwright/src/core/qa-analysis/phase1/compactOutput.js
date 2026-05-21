@@ -818,6 +818,7 @@ export function buildCompactReport({
         changedTriggerCount:      phase1Summary.changedTriggerCount,
         navigatedAwayCount:       phase1Summary.navigatedAwayCount,
         authDetectedTriggerCount: phase1Summary.authDetectedTriggerCount,
+        triggerMetrics:           phase1Summary.triggerMetrics ?? phase1Summary.triggerPerformance ?? null,
         analysisRetryAttempted,
         analysisRetrySucceeded,
         liteExtractionUsed,

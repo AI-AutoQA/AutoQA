@@ -26,7 +26,7 @@ function isInterceptError(msg) {
  *   1. dismissOverlay()로 닫기 시도 (ESC → 닫기버튼 → 배경 클릭)
  *   2. 닫기 성공 시 300ms 대기 후 클릭 재시도 1회
  */
-export async function executeClickStep(page, step, state, _elementMap, _policy, locator) {
+export async function executeClickStep(page, step, state, _elementMap, policy, locator) {
   if (!locator) {
     return noLocator('click');
   }
@@ -52,12 +52,13 @@ export async function executeClickStep(page, step, state, _elementMap, _policy, 
   // 클릭 전에 promise 를 등록하고 짧게 대기해서, 새 탭이 떴다면 캡처한다.
   // 새 탭은 닫고 URL 만 로그로 남긴다 (현재 시나리오 흐름은 원래 페이지에서 계속).
   const context = page.context();
+  const urlBefore = page.url();
   const popupPromise = context.waitForEvent('page', { timeout: 1500 }).catch(() => null);
   const fileOpenPromise = waitForDocumentFileOpen(page, context, timeout);
 
   try {
     await locator.click({ timeout: actionTimeout });
-    await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+    await settleAfterClickIfNeeded(page, step, policy, urlBefore);
 
     const popupResult = await _handlePopupIfAny(popupPromise, state, step, actionability);
     return { status: 'passed', logs: popupResult.logs, popupInfo: popupResult.popupInfo };
@@ -92,7 +93,7 @@ export async function executeClickStep(page, step, state, _elementMap, _policy, 
       if (dismissed) {
         try {
           await locator.click({ timeout: actionTimeout });
-          await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+          await settleAfterClickIfNeeded(page, step, policy, urlBefore);
           const popupResult = await _handlePopupIfAny(popupPromise, state, step, actionability);
           return {
             status: 'passed',
@@ -154,6 +155,33 @@ function waitForDocumentFileOpen(page, context, timeout) {
     .catch(() => null);
 
   return Promise.race([requestPromise, downloadPromise]);
+}
+
+async function settleAfterClickIfNeeded(page, step, policy, urlBefore) {
+  const profile = policy?.executionProfile === 'deep' ? 'deep' : 'fast';
+  if (profile === 'deep') {
+    await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+    return;
+  }
+
+  const hasNavigationSignal = (step.expectedSignals ?? []).some(signal => {
+    const type = String(signal?.type ?? '');
+    return type === 'urlChanged'
+      || type === 'urlChangedOptional'
+      || type === 'networkRequest'
+      || type === 'popupOpened'
+      || type === 'popupUrlContains';
+  });
+  const urlChanged = urlBefore && page.url() !== urlBefore;
+  if (!hasNavigationSignal && !urlChanged) return;
+
+  const timeout = Math.max(0, Number(policy?.clickPostNavSettleMs ?? 700) || 0);
+  if (timeout <= 0) return;
+  await Promise.race([
+    page.waitForLoadState('domcontentloaded', { timeout }).catch(() => null),
+    page.waitForURL(url => url.href !== urlBefore, { timeout }).catch(() => null),
+    page.waitForTimeout(timeout).then(() => null).catch(() => null),
+  ]).catch(() => {});
 }
 
 function buildDocumentFileOpenPartial(fileOpenResult, popupResult, rawMsg, state, step) {

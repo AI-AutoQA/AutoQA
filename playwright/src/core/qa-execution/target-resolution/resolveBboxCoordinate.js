@@ -21,6 +21,7 @@ export async function resolveBboxCoordinate(page, nodeId, bbox) {
   try {
     const hit = await page.evaluate(async ([px, py]) => {
       // 뷰포트 기준 좌표 계산
+      let didScroll = false;
       let vx = px - window.scrollX;
       let vy = py - window.scrollY;
 
@@ -31,6 +32,7 @@ export async function resolveBboxCoordinate(page, nodeId, bbox) {
           top:  Math.max(0, py - window.innerHeight / 2),
           behavior: 'instant',
         });
+        didScroll = true;
         await new Promise(r => setTimeout(r, 80));
         vx = px - window.scrollX;
         vy = py - window.scrollY;
@@ -124,6 +126,7 @@ export async function resolveBboxCoordinate(page, nodeId, bbox) {
         sourceTag: el.tagName.toLowerCase(),
         targetTag: target.tagName.toLowerCase(),
         targetText: (target.innerText || target.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+        didScroll,
       };
     }, [cx, cy]);
 
@@ -151,6 +154,7 @@ export async function resolveBboxCoordinate(page, nodeId, bbox) {
         bboxSourceTag:        hit.sourceTag,
         bboxTargetTag:        hit.targetTag,
         bboxTargetText:       hit.targetText,
+        scrollCausedBy:       hit.didScroll ? 'bboxResolution' : null,
       },
     };
   } catch {

@@ -269,6 +269,10 @@ export async function runJob(job, context = {}) {
       completedAt,
     }));
   }
+
+  if (typeof emitRealtime.waitForIdle === 'function') {
+    await emitRealtime.waitForIdle().catch(() => {});
+  }
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────

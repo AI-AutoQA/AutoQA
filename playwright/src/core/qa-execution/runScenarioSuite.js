@@ -82,6 +82,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     artifactSize:         artifactSize         ?? undefined,
     runType:              runType              ?? undefined,
   });
+  const hasExplicitParallel = hasExplicitParallelConfig(executableSuite, maxParallelScenarios, suiteDefaults.runType);
   // M3: scenarioIds 명시 → 그것만, 아니면 selection / runType 기반 필터
   let scenarios;
   if (Array.isArray(scenarioIds) && scenarioIds.length > 0) {
@@ -118,7 +119,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
   log(`브라우저: headless=${suiteDefaults.headless}  baseURL=${suiteDefaults.baseURL}`);
   if (storageStatePath) log('인증 세션: authMode=authenticated 시나리오에서만 분석 단계 storageState 재사용');
   const browser = await launchBrowser(suiteDefaults);
-  const parallelBudget = Math.max(1, Number(suiteDefaults.maxParallelScenarios) || 1);
+  const parallelBudget = resolveParallelBudget(suiteDefaults, { record, hasExplicitParallel });
   log(`브라우저 실행 완료  (record=${record}, 병렬 시나리오=${parallelBudget})`);
 
   const startedAt        = new Date().toISOString();
@@ -369,6 +370,27 @@ function scheduleScenarioVideoArtifact({ artifactUploader, scenarioId, scenarioI
     console.warn(`[qa] video upload enqueue failed (${scenarioId ?? 'scenario'}): ${message}`);
     return null;
   }
+}
+
+function resolveParallelBudget(defaults, { record, hasExplicitParallel }) {
+  const raw = Math.max(1, Number(defaults?.maxParallelScenarios) || 1);
+  if (hasExplicitParallel) return raw;
+  if (record && defaults?.captureOnSuccess === true) return Math.min(raw, 2);
+  return raw;
+}
+
+function hasExplicitParallelConfig(suite, runtimeMaxParallel, runType) {
+  if (runtimeMaxParallel != null) return true;
+  const suiteDefaults = suite?.defaults ?? {};
+  const policy = suiteDefaults.executionPolicy ?? suiteDefaults;
+  if (policy.maxParallelScenarios != null || suiteDefaults.maxParallelScenarios != null) return true;
+  if (process.env.QA_MAX_PARALLEL_SCENARIOS != null) return true;
+
+  const normalizedRunType = String(runType ?? '').toLowerCase();
+  if (normalizedRunType === 'smoke' && process.env.QA_PARALLEL_SMOKE != null) return true;
+  if (normalizedRunType === 'regression' && process.env.QA_PARALLEL_REGRESSION != null) return true;
+  if (normalizedRunType === 'full' && process.env.QA_PARALLEL_FULL != null) return true;
+  return false;
 }
 
 function percent(current, total) {

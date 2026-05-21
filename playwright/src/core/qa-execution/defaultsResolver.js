@@ -39,6 +39,12 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
 
   return {
     runType: runType,
+    executionProfile: normalizeExecutionProfile(
+      scenarioOverrides.executionProfile ??
+      policy.executionProfile ??
+      suiteDefaults.executionProfile ??
+      process.env.QA_EXECUTION_PROFILE,
+    ),
     timeoutMs:
       scenarioOverrides.timeoutMs ??
       policy.timeoutMs ??
@@ -80,12 +86,32 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
       scenarioOverrides.screenshotRetryCount ??
       policy.screenshotRetryCount ??
       suiteDefaults.screenshotRetryCount ??
-      parseInt(process.env.QA_SCREENSHOT_RETRY_COUNT || "2", 10),
+      parseInt(process.env.QA_SCREENSHOT_RETRY_COUNT || "0", 10),
     screenshotRetryDelayMs:
       scenarioOverrides.screenshotRetryDelayMs ??
       policy.screenshotRetryDelayMs ??
       suiteDefaults.screenshotRetryDelayMs ??
       parseInt(process.env.QA_SCREENSHOT_RETRY_DELAY_MS || "250", 10),
+    screenshotSlowMs:
+      scenarioOverrides.screenshotSlowMs ??
+      policy.screenshotSlowMs ??
+      suiteDefaults.screenshotSlowMs ??
+      parseInt(process.env.QA_SCREENSHOT_SLOW_MS || "1500", 10),
+    stepFocusOverlay:
+      scenarioOverrides.stepFocusOverlay ??
+      policy.stepFocusOverlay ??
+      suiteDefaults.stepFocusOverlay ??
+      process.env.QA_STEP_FOCUS_OVERLAY === "true",
+    clickPostNavSettleMs:
+      scenarioOverrides.clickPostNavSettleMs ??
+      policy.clickPostNavSettleMs ??
+      suiteDefaults.clickPostNavSettleMs ??
+      parseInt(process.env.QA_CLICK_POST_NAV_SETTLE_MS || "700", 10),
+    pageReadyNoIntroMaxWaitMs:
+      scenarioOverrides.pageReadyNoIntroMaxWaitMs ??
+      policy.pageReadyNoIntroMaxWaitMs ??
+      suiteDefaults.pageReadyNoIntroMaxWaitMs ??
+      parseInt(process.env.QA_PAGE_READY_NO_INTRO_MAX_WAIT_MS || "2500", 10),
     saveVideoOnFailure:
       scenarioOverrides.saveVideoOnFailure ??
       suiteDefaults.reporting?.saveVideoOnFailure ??
@@ -140,6 +166,11 @@ function resolveSize(value) {
     width: Math.floor(width),
     height: Math.floor(height),
   };
+}
+
+function normalizeExecutionProfile(value) {
+  const normalized = String(value ?? "fast").trim().toLowerCase();
+  return normalized === "deep" ? "deep" : "fast";
 }
 
 const _QA_PARALLEL_SMOKE = parseInt(process.env.QA_PARALLEL_SMOKE || "4", 10);

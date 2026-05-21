@@ -9,7 +9,7 @@ export async function executeScrollToElementStep(_page, step, _state, _elementMa
   const timeout = step.timeoutMs ?? 10000;
   try {
     await locator.scrollIntoViewIfNeeded({ timeout });
-    return { status: 'passed', logs: [] };
+    return { status: 'passed', logs: [], scrollCausedBy: 'scrollToElement' };
   } catch (e) {
     const { code, message } = normalizePlaywrightError(e);
     return { status: 'failed', errorCode: code, error: message, logs: [message] };

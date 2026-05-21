@@ -22,6 +22,20 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
   // scenarioOverrides 가 덮어쓰는 우선순위를 적용한다.
   const runType = scenarioOverrides.runType ?? suite?.runType ?? null;
   const profile = RUN_TYPE_PROFILES[runType] ?? {};
+  const artifactSize = resolveSize(
+    scenarioOverrides.artifactSize ??
+    scenarioOverrides.artifactResolution ??
+    policy.artifactSize ??
+    policy.artifactResolution ??
+    suiteDefaults.reporting?.artifactSize ??
+    suiteDefaults.reporting?.artifactResolution ??
+    suiteDefaults.artifactSize ??
+    suiteDefaults.artifactResolution ??
+    {
+      width: parseInt(process.env.QA_ARTIFACT_WIDTH || "1280", 10),
+      height: parseInt(process.env.QA_ARTIFACT_HEIGHT || "720", 10),
+    },
+  );
 
   return {
     runType: runType,
@@ -45,6 +59,7 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
     viewport: scenarioOverrides.viewport ??
       suite?.environment?.viewport ??
       suiteDefaults.viewport ?? { width: 1280, height: 800 },
+    artifactSize,
     locale:
       scenarioOverrides.locale ??
       suite?.environment?.locale ??
@@ -115,6 +130,18 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
 //   QA_PARALLEL_SMOKE       (기본 4)
 //   QA_PARALLEL_REGRESSION  (기본 2)
 //   QA_PARALLEL_FULL        (기본 2)
+function resolveSize(value) {
+  const width = Number(value?.width);
+  const height = Number(value?.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { width: 1280, height: 720 };
+  }
+  return {
+    width: Math.floor(width),
+    height: Math.floor(height),
+  };
+}
+
 const _QA_PARALLEL_SMOKE = parseInt(process.env.QA_PARALLEL_SMOKE || "4", 10);
 const _QA_PARALLEL_REGRESSION = parseInt(
   process.env.QA_PARALLEL_REGRESSION || "2",

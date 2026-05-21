@@ -83,7 +83,7 @@ export async function createScenarioContext(browser, defaults, opts = {}) {
   if (opts.videoDir) {
     contextOptions.recordVideo = {
       dir:  opts.videoDir,
-      size: defaults.viewport ?? { width: 1280, height: 800 },
+      size: defaults.artifactSize ?? { width: 1280, height: 720 },
     };
   }
 

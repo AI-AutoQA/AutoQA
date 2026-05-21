@@ -46,6 +46,8 @@ export async function launchBrowser() {
       '--enable-gpu',
       '--ignore-gpu-blocklist',
       '--use-gl=egl',
+      '--enable-gpu-rasterization',
+      '--enable-zero-copy',
       '--enable-accelerated-2d-canvas',
       '--no-sandbox',
       '--disable-setuid-sandbox',

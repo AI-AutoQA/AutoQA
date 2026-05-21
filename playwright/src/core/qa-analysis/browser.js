@@ -45,8 +45,6 @@ export async function launchBrowser() {
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
-      '--disable-gpu',
-      '--disable-gpu-sandbox',
       '--disable-dev-shm-usage',
       '--disable-background-networking',
       '--disable-background-timer-throttling',

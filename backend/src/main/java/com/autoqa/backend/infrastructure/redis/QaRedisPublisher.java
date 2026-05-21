@@ -6,6 +6,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+/**
+ * QA 파이프라인 이벤트 발행.
+ *
+ * 채널 규약: qa:report:{reportId}:{stage}
+ *   stage: page-discover, page-element-discover, scenario-generate, execute
+ *
+ * QaRedisSubscriber가 해당 채널을 구독하여 STOMP /topic/qa/report/{reportId}/{stage} 로 릴레이.
+ */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -22,12 +30,12 @@ public class QaRedisPublisher {
         publish("qa:report:" + reportId + ":page-element-discover", event);
     }
 
-    public void publishAnalyze(String jobId, Object event) {
-        publish("qa:" + jobId + ":analyze", event);
+    public void publishReportScenarioGenerate(String reportId, Object event) {
+        publish("qa:report:" + reportId + ":scenario-generate", event);
     }
 
-    public void publishExecute(String jobId, Object event) {
-        publish("qa:" + jobId + ":execute", event);
+    public void publishReportExecute(String reportId, Object event) {
+        publish("qa:report:" + reportId + ":execute", event);
     }
 
     private void publish(String channel, Object event) {

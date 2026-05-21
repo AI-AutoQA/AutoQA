@@ -1,0 +1,288 @@
+// ============================================================
+// AutoQA — Playwright Worker CI/CD Pipeline
+//
+// 트리거: GitLab Webhook (Push to release-* 브랜치)
+// 동작:   playwright/ 변경 감지 → Docker 빌드 → ECR 푸시 → ECS 서비스 업데이트
+//
+// 구조: ECR에 이미지 push 후 ECS 서비스의 task definition을 갱신
+//       ECS가 자동으로 롤링 업데이트 (다음 Scale Out 시 새 이미지 적용)
+//       AWS profile: autoqa-jenkins (ec2-jenkins IAM user)
+// ============================================================
+pipeline {
+    agent any
+
+    options {
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        AWS_REGION    = 'ap-northeast-2'
+        ECR_REGISTRY  = '592931548131.dkr.ecr.ap-northeast-2.amazonaws.com'
+        ECR_REPO      = 'autoqa/playwright'
+        IMAGE_TAG     = "${BUILD_NUMBER}"
+        ECS_CLUSTER   = 'autoqa-cluster'
+        ECS_SERVICE   = 'autoqa-worker'
+        ECS_TASK_FAMILY = 'autoqa-worker'
+        DOCKER_LOCK   = '/tmp/autoqa-host-docker-daemon.lock'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('변경사항 감지') {
+            steps {
+                script {
+                    def changedFiles = sh(
+                        script: '''
+                            set -eu
+
+                            # remote release 브랜치 전체 가져오기
+                            git fetch --all 2>/dev/null || true
+
+                            # origin/release-X.Y 패턴을 버전 순서로 정렬
+                            ALL_RELEASES=$(git branch -r \
+                                | grep -E 'origin/release-[0-9]+\\.[0-9]+$' \
+                                | sed 's|.*origin/||' \
+                                | sort -V)
+
+                            LATEST=$(echo "$ALL_RELEASES" | tail -1)
+                            PREV=$(echo "$ALL_RELEASES" | tail -2 | head -1)
+
+                            if [ -z "$LATEST" ] || [ -z "$PREV" ] || [ "$LATEST" = "$PREV" ]; then
+                                echo "release 브랜치 2개 이상 없음 — gitlabBefore 활용" >&2
+                                base_commit=""
+                                for candidate in \
+                                    "${gitlabBefore:-}" \
+                                    "${GITLAB_BEFORE:-}" \
+                                    "${GIT_PREVIOUS_COMMIT:-}" \
+                                    "${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}"
+                                do
+                                    if [ -n "$candidate" ] \
+                                        && ! echo "$candidate" | grep -Eq '^0+$' \
+                                        && git cat-file -e "${candidate}^{commit}" 2>/dev/null
+                                    then
+                                        base_commit="$candidate"
+                                        break
+                                    fi
+                                done
+                                if [ -n "$base_commit" ]; then
+                                    git diff --name-only "$base_commit" HEAD
+                                else
+                                    echo "playwright/"
+                                fi
+                            else
+                                echo "변경 감지: origin/$PREV → origin/$LATEST 비교" >&2
+                                git diff --name-only "origin/$PREV" "origin/$LATEST"
+                            fi
+                        ''',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "변경된 파일 목록:\n${changedFiles}"
+
+                    if (!changedFiles.split('\n').any { it.startsWith('playwright/') }) {
+                        currentBuild.result = 'NOT_BUILT'
+                        error('playwright/ 변경사항 없음 — 빌드 스킵')
+                    }
+                }
+            }
+        }
+
+        stage('ECR 로그인') {
+            steps {
+                sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
+                    aws ecr get-login-password \
+                        --region "${AWS_REGION}" \
+                        --profile autoqa-jenkins \
+                    | docker login \
+                        --username AWS \
+                        --password-stdin "${ECR_REGISTRY}"
+LOCKED
+                """
+            }
+        }
+
+        stage('Docker 빌드') {
+            steps {
+                sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
+                    docker build \
+                        -t "${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}" \
+                        -t "${ECR_REGISTRY}/${ECR_REPO}:latest" \
+                        ./playwright
+LOCKED
+                """
+            }
+        }
+
+        stage('ECR 푸시') {
+            steps {
+                sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
+                    docker push "${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}"
+                    docker push "${ECR_REGISTRY}/${ECR_REPO}:latest"
+LOCKED
+                """
+            }
+        }
+
+        stage('ECS Task Definition 갱신') {
+            steps {
+                // 현재 task definition을 가져와 새 이미지 태그로 교체 후 재등록
+                sh """
+                    TASK_DEF=\$(aws ecs describe-task-definition \
+                        --task-definition ${ECS_TASK_FAMILY} \
+                        --profile autoqa-jenkins \
+                        --region ${AWS_REGION} \
+                        --query 'taskDefinition' \
+                        --output json)
+
+                    NEW_TASK_DEF=\$(echo \$TASK_DEF | python3 -c "
+import json, sys
+td = json.load(sys.stdin)
+
+# ── 서버 전용 환경변수 (ECS Fargate 4 vCPU / 16 GB 기준) ──────────────────
+# 로컬 개발 환경에서는 이 값들이 적용되지 않습니다.
+SERVER_ENV = {
+    # ── crawlRunner.js: BFS 크롤 기본값 오버라이드 ───────────────────────────
+    # 환경변수 미설정 시 코드 기본값(20/3/8)을 대신 사용할 값.
+    # 서버 스펙(4 vCPU / 16 GB)에 맞게 처리량을 상향 조정합니다.
+
+    # BFS가 분석할 최대 페이지 수 (코드 기본값: 20)
+    'MAX_PAGES':                      '200',
+
+    # BFS 한 frontier 레벨에서 동시에 분석할 최대 페이지 수 (코드 기본값: 3)
+    # Chromium 인스턴스당 ~400 MB 이상 소모 → CPU-only 서버에서는 2개로 제한
+    'MAX_PARALLEL_PAGES':             '2',
+
+    # phase3 링크 유효성 검사(preflight)의 최대 동시 HTTP 요청 수 (코드 기본값: 8)
+    # 렌더링 없는 I/O-bound 작업이지만 QA 실행과 겹치므로 8개로 제한
+    'MAX_PARALLEL_PREFLIGHT_CHECKS':  '8',
+
+    # ── crawl.js: API 입력 validation 상한 오버라이드 ────────────────────────
+    # 클라이언트가 요청 본문에 전달할 수 있는 crawlOptions 최댓값.
+    # 코드 기본 상한(200/8/16)을 초과한 값을 허용하기 위해 환경변수로 확장합니다.
+
+    # maxPages 허용 상한 — 이 값을 초과하면 400 에러 반환 (코드 기본 상한: 200)
+    'CRAWL_MAX_PAGES_LIMIT':          '500',
+
+    # maxParallelPages 허용 상한 (코드 기본 상한: 8)
+    'CRAWL_MAX_PARALLEL_PAGES_LIMIT': '6',
+
+    # maxParallelPreflightChecks 허용 상한 (코드 기본 상한: 16)
+    'CRAWL_MAX_PREFLIGHT_LIMIT':      '16',
+
+    'CRAWL_REQUEST_DELAY_MS':         '1000',
+    'BLOCK_ANALYSIS_RESOURCES':       'false',
+
+    # robots.txt Disallow 규칙 무시 — 내부/소유 대상 사이트 크롤 시 불필요한 차단 방지
+    # (코드 기본값: true → 서버에서는 false로 오버라이드)
+    'RESPECT_ROBOTS_TXT':             'false',
+
+    # ── defaultsResolver.js: runType 프로파일 병렬 시나리오 수 오버라이드 ─────
+    # suite.runType 이 선언된 경우 적용될 maxParallelScenarios 기본값.
+    # suite.defaults 또는 API 요청의 maxParallelScenarios 가 명시되면 그것이 우선입니다.
+
+    # runType 미지정 시 기본 최대 병렬 시나리오 수 (코드 기본값: 1)
+    'QA_MAX_PARALLEL_SCENARIOS':      '2',
+
+    # smoke — 핵심 흐름만 빠르게, 첫 실패 시 중단 (코드 기본값: 4)
+    'QA_PARALLEL_SMOKE':              '3',
+
+    # regression — 변경 영향 범위 검증, 실패해도 계속 (코드 기본값: 2)
+    'QA_PARALLEL_REGRESSION':         '2',
+
+    # full — 전체 스위트 실행, 2회 재시도 포함 (코드 기본값: 2)
+    'QA_PARALLEL_FULL':               '1',
+    'QA_SCREENSHOT_RETRY_COUNT':      '2',
+    'QA_SCREENSHOT_RETRY_DELAY_MS':   '250',
+    # e2e는 단일 흐름을 순서대로 실행해야 하므로 항상 1 (환경변수 미지원)
+}
+
+for c in td['containerDefinitions']:
+    if c['name'] == 'playwright-worker':
+        c['image'] = '${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}'
+        env_map = {e['name']: e for e in c.get('environment', [])}
+        env_map.update({k: {'name': k, 'value': v} for k, v in SERVER_ENV.items()})
+        c['environment'] = list(env_map.values())
+for key in ['taskDefinitionArn','revision','status','requiresAttributes',
+            'compatibilities','registeredAt','registeredBy']:
+    td.pop(key, None)
+print(json.dumps(td))
+")
+
+                    NEW_TASK_ARN=\$(aws ecs register-task-definition \
+                        --cli-input-json "\$NEW_TASK_DEF" \
+                        --profile autoqa-jenkins \
+                        --region ${AWS_REGION} \
+                        --query 'taskDefinition.taskDefinitionArn' \
+                        --output text)
+
+                    echo "새 Task Definition: \$NEW_TASK_ARN"
+
+                    # 현재 실행 중인 태스크가 있으면 즉시 롤링 업데이트, 없으면 등록만
+                    DESIRED=\$(aws ecs describe-services \
+                        --cluster ${ECS_CLUSTER} \
+                        --services ${ECS_SERVICE} \
+                        --profile autoqa-jenkins \
+                        --region ${AWS_REGION} \
+                        --query 'services[0].desiredCount' \
+                        --output text)
+
+                    aws ecs update-service \
+                        --cluster ${ECS_CLUSTER} \
+                        --service ${ECS_SERVICE} \
+                        --task-definition \$NEW_TASK_ARN \
+                        --profile autoqa-jenkins \
+                        --region ${AWS_REGION}
+
+                    echo "ECS 서비스 업데이트 완료 (desired: \$DESIRED) — 다음 Scale Out 시 새 이미지 적용"
+                """
+            }
+        }
+
+        stage('이미지 정리') {
+            steps {
+                sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
+                    # ECR 푸시 완료 후 로컬 이미지 전부 삭제 (빌드 번호 태그 + latest)
+                    docker rmi "${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}" || true
+                    docker rmi "${ECR_REGISTRY}/${ECR_REPO}:latest" || true
+                    # dangling 이미지(태그 없는 레이어) 추가 정리
+                    docker image prune -f
+LOCKED
+                """
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ Playwright Worker 배포 완료 — Build #${BUILD_NUMBER}"
+        }
+        failure {
+            echo "❌ Playwright Worker 배포 실패 — Build #${BUILD_NUMBER}"
+        }
+        aborted {
+            echo "⏭ Playwright 변경사항 없음 — 스킵"
+        }
+    }
+}

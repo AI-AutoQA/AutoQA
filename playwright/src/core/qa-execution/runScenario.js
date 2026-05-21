@@ -15,11 +15,14 @@ function log(msg) { console.log(`[qa] ${msg}`); }
  * @param {object} params
  * @param {string} [params.outputDir]  – per-scenario output directory for screenshots
  */
-export async function runScenario({ suite, scenario, analysisReport, defaults, credentials, page, validationWarnings = [], outputDir }) {
+export async function runScenario({ suite, scenario, analysisReport, defaults, credentials, page, validationWarnings = [], outputDir, telemetry = null, onEvent = null, scenarioIndex = null, artifactUploader = null }) {
   const startedAt    = new Date().toISOString();
   const elementMap   = buildAnalysisElementMap(analysisReport);
   const state        = new RuntimeState({ data: scenario.data ?? {}, credentials: credentials ?? {} });
   const policy       = defaults;
+  const preconditions = scenario.preconditions ?? [];
+  const steps = scenario.steps ?? [];
+  const totalSteps = preconditions.length + steps.length;
 
   log(`\n┏━━ Scenario: [${scenario.scenarioId}] ${scenario.title ?? scenario.name ?? ''}`);
   if (Object.keys(scenario.data ?? {}).length) {
@@ -38,8 +41,24 @@ export async function runScenario({ suite, scenario, analysisReport, defaults, c
 
   let preconditionResults, stepResults;
   try {
-    preconditionResults = await runSteps(page, scenario.preconditions ?? [], state, elementMap, policy, defaults, 'pre', outputDir);
-    stepResults         = await runSteps(page, scenario.steps ?? [],         state, elementMap, policy, defaults, 'step', outputDir);
+    preconditionResults = await runSteps(page, preconditions, state, elementMap, policy, defaults, 'pre', outputDir, {
+      onEvent,
+      telemetry,
+      scenario,
+      scenarioIndex,
+      artifactUploader,
+      totalSteps,
+      stepOffset: 0,
+    });
+    stepResults = await runSteps(page, steps, state, elementMap, policy, defaults, 'step', outputDir, {
+      onEvent,
+      telemetry,
+      scenario,
+      scenarioIndex,
+      artifactUploader,
+      totalSteps,
+      stepOffset: preconditions.length,
+    });
   } finally {
     try { uninstallPopupCloser(); } catch { /* ignore */ }
     try { await clearStepFocus(page); } catch { /* ignore */ }
@@ -64,27 +83,42 @@ export async function runScenario({ suite, scenario, analysisReport, defaults, c
 
 // ── Private helpers ───────────────────────────────────────────────────────────
 
-async function runSteps(page, steps, state, elementMap, policy, defaults, phase = 'step', outputDir) {
+async function runSteps(page, steps, state, elementMap, policy, defaults, phase = 'step', outputDir, realtime = {}) {
   const results = [];
   let blocked   = false;
-  let ssIndex   = 0;
 
-  for (const step of steps) {
+  for (const [localIndex, step] of steps.entries()) {
+    const absoluteStepIndex = (realtime.stepOffset ?? 0) + localIndex + 1;
     if (blocked) {
     log(`┃  ⏭ [스텝] ${step.stepId ?? step.type}  →  건너떄 (이전 실패로 차단)`);
-      results.push(skippedResult(step));
+      const skipped = skippedResult(step);
+      results.push(skipped);
+      await emitStepRealtime(realtime, {
+        eventType: 'EXECUTION_STEP_FINISHED',
+        phase,
+        step,
+        result: skipped,
+        absoluteStepIndex,
+      });
       continue;
     }
 
     const t0 = Date.now();
     log(`┃  ▶ [${phase === 'pre' ? '사전조건' : '스텝'}] ${step.stepId ?? step.type}  (${step.type})`);
+    await emitStepRealtime(realtime, {
+      eventType: 'EXECUTION_STEP_STARTED',
+      phase,
+      step,
+      absoluteStepIndex,
+    });
 
     // Best-effort: clear any blocking modal that appeared since the previous
     // step (welcome coupon, cookie banner, app-install prompt, …).
     // This is bounded to ~250ms and never throws.
     try { await quickDismissPopups(page, { silent: true }); } catch { /* ignore */ }
 
-    let result = await executeStep(page, step, state, elementMap, policy, { outputDir });
+    const telemetryMark = realtime.telemetry?.snapshot?.() ?? null;
+    let result = await executeStep(page, step, state, elementMap, policy, { outputDir, telemetry: realtime.telemetry ?? null, scenario: realtime.scenario ?? null });
 
     // ── Retry logic ──────────────────────────────────────────────────────────
     // If the step failed and the policy allows retries, attempt the step again
@@ -96,9 +130,18 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     if (result.status === 'failed' && maxRetries > 0) {
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
         log(`┃  🔄 재시도 ${attempt}/${maxRetries} — [${step.stepId ?? step.type}]`);
-        await new Promise(r => setTimeout(r, 600));
+        await emitStepRealtime(realtime, {
+          eventType: 'EXECUTION_STEP_RETRY',
+          phase,
+          step,
+          result,
+          retryCount: attempt,
+          maxRetries,
+          absoluteStepIndex,
+        });
+        await waitBeforeRetry(page);
         try { await quickDismissPopups(page, { silent: true }); } catch { /* ignore */ }
-        const retried = await executeStep(page, step, state, elementMap, policy, { outputDir });
+        const retried = await executeStep(page, step, state, elementMap, policy, { outputDir, telemetry: realtime.telemetry ?? null, scenario: realtime.scenario ?? null });
         stepRetryCount = attempt;
         result = retried;
         if (retried.status !== 'failed') break;
@@ -107,6 +150,12 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     if (stepRetryCount > 0) {
       result = { ...result, retryCount: stepRetryCount };
       if (result.status === 'passed') result.status = 'retried_then_passed';
+    }
+    if (realtime.telemetry && telemetryMark != null) {
+      result = {
+        ...result,
+        ...realtime.telemetry.since(telemetryMark, { limit: 5 }),
+      };
     }
     const ms = Date.now() - t0;
     const icon = result.status === 'passed' ? '✔' : result.status === 'retried_then_passed' ? '↺' : result.status === 'failed' ? '✘' : '⏭';
@@ -140,118 +189,42 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
       }
     }
 
-    // Screenshot on failure
-    if (result.status === 'failed' && defaults.captureOnFailure !== false && outputDir) {
-      try {
-        ssIndex++;
-        const ssName = `fail-${String(ssIndex).padStart(2, '0')}-${(step.stepId ?? step.type).replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
-        const ssPath = join(outputDir, ssName);
+    const screenshotArtifact = await captureStepScreenshot({
+      page,
+      step,
+      result,
+      defaults,
+      outputDir,
+      phase,
+      stepIndex: absoluteStepIndex,
+    });
+    let screenshotUrl = null;
+    if (screenshotArtifact) {
+      const uploaded = await uploadRealtimeArtifact(realtime, {
+        filePath: screenshotArtifact.path,
+        type: screenshotArtifact.type,
+        label: screenshotArtifact.label,
+        isFailureArtifact: isFailureLikeStatus(result.status),
+      }, result);
+      if (uploaded?.s3Url) screenshotArtifact.s3Url = uploaded.s3Url;
+      if (uploaded?.contentType) screenshotArtifact.contentType = uploaded.contentType;
+      screenshotUrl = uploaded?.presignedUrl ?? null;
 
-        // Build a Korean explanation of what failed.
-        const failNotes = buildFailureExplanationKo(step, result);
-
-        // Compute a target bbox (page-coordinate rect) we can highlight in red.
-        // Priority: resolutionResult.bboxCenter → live locator.boundingBox().
-        const bbox = await resolveFailureBbox(page, result.resolutionResult, step, result);
-
-        try {
-          await page.evaluate(({ msg, lines, rect }) => {
-            const ID_BANNER  = '__qa_fail_banner__';
-            const ID_HIGHLIGHT = '__qa_fail_highlight__';
-            const ID_LABEL   = '__qa_fail_label__';
-            document.getElementById(ID_BANNER)?.remove();
-            document.getElementById(ID_HIGHLIGHT)?.remove();
-            document.getElementById(ID_LABEL)?.remove();
-
-            // Highlight box around the target element (page coordinates).
-            if (rect && rect.w > 0 && rect.h > 0) {
-              const hl = document.createElement('div');
-              hl.id = ID_HIGHLIGHT;
-              hl.style.cssText = [
-                'position:absolute',
-                `left:${rect.x}px`,
-                `top:${rect.y}px`,
-                `width:${rect.w}px`,
-                `height:${rect.h}px`,
-                'border:4px solid #ef4444',
-                'box-shadow:0 0 0 3px rgba(239,68,68,0.35), 0 0 24px 4px rgba(239,68,68,0.55)',
-                'background:rgba(239,68,68,0.10)',
-                'border-radius:4px',
-                'z-index:2147483646',
-                'pointer-events:none',
-              ].join(';');
-              document.documentElement.appendChild(hl);
-
-              const lbl = document.createElement('div');
-              lbl.id = ID_LABEL;
-              const labelTop = Math.max(0, rect.y - 28);
-              lbl.style.cssText = [
-                'position:absolute',
-                `left:${rect.x}px`,
-                `top:${labelTop}px`,
-                'background:#ef4444',
-                'color:#fff',
-                'font:bold 12px/1 system-ui,Segoe UI,Arial,sans-serif',
-                'padding:4px 8px',
-                'border-radius:3px',
-                'z-index:2147483647',
-                'pointer-events:none',
-                'white-space:nowrap',
-              ].join(';');
-              lbl.textContent = '⛔ 검증 실패 대상';
-              document.documentElement.appendChild(lbl);
-            }
-
-            // Top banner with structured Korean explanation.
-            const n = document.createElement('div');
-            n.id = ID_BANNER;
-            n.style.cssText = [
-              'position:fixed',
-              'left:0', 'top:0', 'right:0',
-              'z-index:2147483647',
-              'background:rgba(127,29,29,0.96)',
-              'color:#fff',
-              'font:14px/1.5 system-ui,Segoe UI,Arial,sans-serif',
-              'padding:10px 16px',
-              'pointer-events:none',
-              'border-bottom:3px solid #ef4444',
-              'box-shadow:0 4px 16px rgba(0,0,0,0.4)',
-            ].join(';');
-            const titleHtml = `<div style="font-weight:800;font-size:15px;margin-bottom:4px">❌ ${msg}</div>`;
-            const linesHtml = (lines || []).map(l =>
-              `<div style="font-size:12.5px;opacity:0.95;margin-top:2px">• ${l}</div>`
-            ).join('');
-            n.innerHTML = titleHtml + linesHtml;
-            document.documentElement.appendChild(n);
-          }, {
-            msg: `검증 실패: ${step.stepId ?? step.type} (${step.type})`,
-            lines: failNotes,
-            rect: bbox,
-          }).catch(() => {});
-        } catch {}
-
-        await page.screenshot({ path: ssPath, fullPage: false }).catch(() => {});
-
-        try {
-          await page.evaluate(() => {
-            document.getElementById('__qa_fail_banner__')?.remove();
-            document.getElementById('__qa_fail_highlight__')?.remove();
-            document.getElementById('__qa_fail_label__')?.remove();
-          }).catch(() => {});
-        } catch {}
-
-        result.artifacts = result.artifacts ?? [];
-        result.artifacts.push({
-          type: 'screenshot',
-          path: ssPath.replace(/\\/g, '/'),
-          label: `failure: ${step.stepId ?? step.type}`,
-          explanation: failNotes,
-        });
-        log(`┃     📷 스크린샷 저장 → ${ssName}`);
-      } catch { /* non-critical */ }
+      result.artifacts = result.artifacts ?? [];
+      result.artifacts.push(screenshotArtifact);
+      log(`┃     📷 스크린샷 저장 → ${screenshotArtifact.fileName}`);
     }
 
     results.push(result);
+    await emitStepRealtime(realtime, {
+      eventType: 'EXECUTION_STEP_FINISHED',
+      phase,
+      step,
+      result,
+      retryCount: stepRetryCount,
+      absoluteStepIndex,
+      screenshotUrl,
+    });
 
     if (result.status === 'failed' && (result.required ?? true) && defaults.stopOnFailure) {
       log(`┃  ⛔ stopOnFailure 조건 충족 — [${step.stepId ?? step.type}] 실패 후 스키폄마캐요 중단`);
@@ -260,6 +233,154 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
   }
 
   return results;
+}
+
+async function emitStepRealtime(realtime, { eventType, phase, step, result = null, retryCount = 0, maxRetries = null, absoluteStepIndex, screenshotUrl = null }) {
+  if (typeof realtime.onEvent !== 'function') return;
+  const totalSteps = realtime.totalSteps ?? null;
+  const current = eventType === 'EXECUTION_STEP_STARTED'
+    ? Math.max(absoluteStepIndex - 1, 0)
+    : absoluteStepIndex;
+  const stepSummary = summarizeStepForRealtime(step, result, {
+    phase,
+    stepIndex: absoluteStepIndex,
+    retryCount: retryCount ?? result?.retryCount ?? 0,
+    maxRetries,
+    screenshotUrl,
+  });
+  const log = buildStepLog(eventType, realtime.scenario, stepSummary);
+
+  await realtime.onEvent({
+    eventType,
+    stage: 'execute',
+    status: result ? normalizeRealtimeStatus(result.status) : 'RUNNING',
+    log,
+    message: log,
+    progress: {
+      scope: 'scenario',
+      unit: 'step',
+      current,
+      total: totalSteps,
+      percent: percent(current, totalSteps),
+    },
+    scenario: {
+      scenarioId: realtime.scenario?.scenarioId ?? null,
+      scenarioIndex: realtime.scenarioIndex,
+    },
+    step: stepSummary,
+  }).catch(() => {});
+}
+
+function summarizeStepForRealtime(step, result, { phase, stepIndex, retryCount, maxRetries, screenshotUrl }) {
+  const status = result?.status ?? 'running';
+  const failure = buildFailureForRealtime(step, result);
+  const effectiveRetryCount = result?.retryCount ?? retryCount ?? 0;
+  return compactObject({
+    phase: phase === 'pre' ? phase : null,
+    stepIndex,
+    stepId: step?.stepId ?? null,
+    name: step?.name ?? step?.type ?? null,
+    status,
+    durationMs: result?.durationMs ?? null,
+    retryCount: effectiveRetryCount > 0 ? effectiveRetryCount : null,
+    maxRetries,
+    screenshotUrl,
+    failure,
+  });
+}
+
+async function uploadRealtimeArtifact(realtime, artifact, result) {
+  if (typeof realtime.artifactUploader !== 'function') return null;
+
+  try {
+    return await realtime.artifactUploader({
+      scenarioId: realtime.scenario?.scenarioId ?? null,
+      ...artifact,
+    });
+  } catch (err) {
+    const message = String(err?.message ?? err ?? 'unknown artifact upload error');
+    result.logs = Array.isArray(result.logs) ? result.logs : [];
+    result.logs.push(`artifact upload failed: ${message}`);
+    console.warn(`[qa] artifact upload failed (${artifact?.label ?? artifact?.filePath ?? 'artifact'}): ${message}`);
+    return null;
+  }
+}
+
+function buildFailureForRealtime(step, result) {
+  if (!result || !(result.status === 'failed' || result.status === 'blocked')) return null;
+  const screenshot = (result.artifacts ?? []).find((artifact) => artifact?.type === 'screenshot');
+  return {
+    reason: result.error ?? result.assertionResult?.message ?? '스텝 실행에 실패했습니다.',
+    errorCode: result.errorCode ?? null,
+    screenshotAvailable: Boolean(screenshot),
+    screenshotFailure: result.screenshotFailure ?? null,
+  };
+}
+
+function buildStepLog(eventType, scenario, step) {
+  const scenarioName = scenario?.name ?? scenario?.title ?? scenario?.scenarioId ?? '시나리오';
+  const stepName = step.name ?? step.stepId ?? step.type ?? '스텝';
+  if (eventType === 'EXECUTION_STEP_STARTED') {
+    return `${scenarioName} - ${step.stepIndex}번 스텝 시작: ${stepName}`;
+  }
+  if (eventType === 'EXECUTION_STEP_RETRY') {
+    return `${scenarioName} - ${step.stepIndex}번 스텝 재시도 ${step.retryCount}/${step.maxRetries ?? '-'}: ${stepName}`;
+  }
+  if (step.failure) {
+    const screenshot = step.failure.screenshotAvailable ? ' 실패 화면을 저장했습니다.' : '';
+    return `${scenarioName} - ${step.stepIndex}번 스텝 실패: ${stepName}. 이유: ${step.failure.reason}.${screenshot}`;
+  }
+  return `${scenarioName} - ${step.stepIndex}번 스텝 ${stepStatusLabel(step.status)}: ${stepName}`;
+}
+
+function stepStatusLabel(status) {
+  switch (String(status ?? '').toLowerCase()) {
+    case 'running':
+      return '진행 중';
+    case 'passed':
+      return '통과';
+    case 'retried_then_passed':
+      return '재시도 후 통과';
+    case 'failed':
+      return '실패';
+    case 'skipped':
+      return '건너뜀';
+    case 'blocked':
+      return '차단됨';
+    default:
+      return status ? String(status) : '알 수 없음';
+  }
+}
+
+function normalizeRealtimeStatus(status) {
+  switch (String(status ?? '').toLowerCase()) {
+    case 'passed':
+    case 'retried_then_passed':
+      return 'PASSED';
+    case 'skipped':
+      return 'SKIPPED';
+    case 'blocked':
+      return 'BLOCKED';
+    case 'failed':
+      return 'FAILED';
+    default:
+      return 'RUNNING';
+  }
+}
+
+function percent(current, total) {
+  if (!total || total <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((current / total) * 100)));
+}
+
+function compactObject(value) {
+  if (!value || typeof value !== 'object') return {};
+  return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
+}
+
+async function waitBeforeRetry(page) {
+  await page.waitForLoadState('domcontentloaded', { timeout: 1_000 }).catch(() => {});
+  await page.waitForLoadState('networkidle', { timeout: 1_000 }).catch(() => {});
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────
@@ -284,6 +405,226 @@ function skippedResult(step) {
     expectedSignalResults: [],
     artifacts:            [],
   };
+}
+
+// ── Step screenshot helpers ──────────────────────────────────────────────────
+
+async function captureStepScreenshot({ page, step, result, defaults, outputDir, phase, stepIndex }) {
+  if (!outputDir || result.status === 'skipped') return null;
+  const failureLike = isFailureLikeStatus(result.status);
+  if (failureLike) {
+    if (defaults.captureOnFailure === false) return null;
+  } else if (defaults.captureOnSuccess === false) {
+    return null;
+  }
+
+  const status = normalizeStatusForFileName(result.status);
+  const stepKey = sanitizeFileName(step.stepId ?? step.type ?? 'step');
+  const ssName = `${phase}-${String(stepIndex).padStart(2, '0')}-${status}-${stepKey}.png`;
+  const ssPath = join(outputDir, ssName);
+
+  try {
+    let failNotes = null;
+
+    if (failureLike) {
+      failNotes = buildFailureExplanationKo(step, result);
+      const bbox = await resolveFailureBbox(page, result.resolutionResult, step, result);
+      await installFailureScreenshotOverlay(page, step, result, failNotes, bbox);
+    }
+
+    const screenshotCapture = await capturePageScreenshotWithRetry(page, {
+      path: ssPath,
+      fullPage: false,
+    }, {
+      retryCount: defaults.screenshotRetryCount,
+      retryDelayMs: defaults.screenshotRetryDelayMs,
+    });
+
+    if (failureLike) {
+      await removeFailureScreenshotOverlay(page).catch(() => {});
+    }
+
+    const labelPrefix = failureLike ? 'failure' : 'step';
+    const artifact = {
+      type: 'screenshot',
+      path: ssPath.replace(/\\/g, '/'),
+      label: `${labelPrefix}: ${step.stepId ?? step.type}`,
+      status: result.status,
+      phase,
+      stepIndex,
+      fileName: ssName,
+    };
+    if (failNotes) artifact.explanation = failNotes;
+    if (screenshotCapture.retryCount > 0) {
+      artifact.screenshotRetryCount = screenshotCapture.retryCount;
+      result.logs = Array.isArray(result.logs) ? result.logs : [];
+      result.logs.push(`screenshot captured after ${screenshotCapture.retryCount} retry attempt(s)`);
+    }
+    return artifact;
+  } catch (err) {
+    await removeFailureScreenshotOverlay(page).catch(() => {});
+    recordStepScreenshotFailure(result, {
+      err,
+      phase,
+      stepIndex,
+      fileName: ssName,
+      status: result.status,
+      stepId: step.stepId ?? step.type ?? null,
+      attempts: resolveScreenshotAttempts(defaults.screenshotRetryCount),
+    });
+    return null;
+  }
+}
+
+async function capturePageScreenshotWithRetry(page, screenshotOptions, { retryCount, retryDelayMs } = {}) {
+  const attempts = resolveScreenshotAttempts(retryCount);
+  const baseDelayMs = Math.max(0, parseInt(retryDelayMs ?? 250, 10) || 0);
+  let lastError;
+
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await page.screenshot(screenshotOptions);
+      return { attempts, retryCount: attempt - 1 };
+    } catch (err) {
+      lastError = err;
+      if (attempt >= attempts) break;
+      await page.waitForLoadState('domcontentloaded', { timeout: 500 }).catch(() => {});
+      if (baseDelayMs > 0) await page.waitForTimeout(baseDelayMs * attempt).catch(() => {});
+    }
+  }
+
+  throw lastError;
+}
+
+function resolveScreenshotAttempts(retryCount) {
+  const retries = Math.max(0, parseInt(retryCount ?? 2, 10) || 0);
+  return retries + 1;
+}
+
+function recordStepScreenshotFailure(result, { err, phase, stepIndex, fileName, status, stepId, attempts }) {
+  const message = normalizeErrorMessage(err);
+  const failure = {
+    phase,
+    stepIndex,
+    stepId,
+    status,
+    fileName,
+    attempts,
+    errorName: err?.name ?? null,
+    message,
+    capturedAt: new Date().toISOString(),
+  };
+
+  result.screenshotFailure = failure;
+  result.logs = Array.isArray(result.logs) ? result.logs : [];
+  result.logs.push(`screenshot capture failed: ${message}`);
+  result.artifacts = result.artifacts ?? [];
+  result.artifacts.push({
+    type: 'screenshot_error',
+    label: `screenshot failed: ${stepId ?? 'step'}`,
+    status,
+    phase,
+    stepIndex,
+    fileName,
+    attempts,
+    error: message,
+  });
+  console.warn(`[qa] screenshot capture failed (${phase}-${stepIndex} ${stepId ?? 'step'}): ${message}`);
+}
+
+function normalizeErrorMessage(err) {
+  return String(err?.message ?? err ?? 'unknown screenshot error').split('\n')[0].slice(0, 500);
+}
+
+async function installFailureScreenshotOverlay(page, step, result, lines, rect) {
+  const msg = `${result.status === 'blocked' ? '실행 차단' : '검증 실패'}: ${step.stepId ?? step.type} (${step.type})`;
+  await page.evaluate(({ msg, lines, rect }) => {
+    const ID_BANNER  = '__qa_fail_banner__';
+    const ID_HIGHLIGHT = '__qa_fail_highlight__';
+    const ID_LABEL   = '__qa_fail_label__';
+    document.getElementById(ID_BANNER)?.remove();
+    document.getElementById(ID_HIGHLIGHT)?.remove();
+    document.getElementById(ID_LABEL)?.remove();
+
+    if (rect && rect.w > 0 && rect.h > 0) {
+      const hl = document.createElement('div');
+      hl.id = ID_HIGHLIGHT;
+      hl.style.cssText = [
+        'position:absolute',
+        `left:${rect.x}px`,
+        `top:${rect.y}px`,
+        `width:${rect.w}px`,
+        `height:${rect.h}px`,
+        'border:4px solid #ef4444',
+        'box-shadow:0 0 0 3px rgba(239,68,68,0.35), 0 0 24px 4px rgba(239,68,68,0.55)',
+        'background:rgba(239,68,68,0.10)',
+        'border-radius:4px',
+        'z-index:2147483646',
+        'pointer-events:none',
+      ].join(';');
+      document.documentElement.appendChild(hl);
+
+      const lbl = document.createElement('div');
+      lbl.id = ID_LABEL;
+      const labelTop = Math.max(0, rect.y - 28);
+      lbl.style.cssText = [
+        'position:absolute',
+        `left:${rect.x}px`,
+        `top:${labelTop}px`,
+        'background:#ef4444',
+        'color:#fff',
+        'font:bold 12px/1 system-ui,Segoe UI,Arial,sans-serif',
+        'padding:4px 8px',
+        'border-radius:3px',
+        'z-index:2147483647',
+        'pointer-events:none',
+        'white-space:nowrap',
+      ].join(';');
+      lbl.textContent = '⛔ 검증 실패 대상';
+      document.documentElement.appendChild(lbl);
+    }
+
+    const n = document.createElement('div');
+    n.id = ID_BANNER;
+    n.style.cssText = [
+      'position:fixed',
+      'left:0', 'top:0', 'right:0',
+      'z-index:2147483647',
+      'background:rgba(127,29,29,0.96)',
+      'color:#fff',
+      'font:14px/1.5 system-ui,Segoe UI,Arial,sans-serif',
+      'padding:10px 16px',
+      'pointer-events:none',
+      'border-bottom:3px solid #ef4444',
+      'box-shadow:0 4px 16px rgba(0,0,0,0.4)',
+    ].join(';');
+    const titleHtml = `<div style="font-weight:800;font-size:15px;margin-bottom:4px">❌ ${msg}</div>`;
+    const linesHtml = (lines || []).map(l =>
+      `<div style="font-size:12.5px;opacity:0.95;margin-top:2px">• ${l}</div>`
+    ).join('');
+    n.innerHTML = titleHtml + linesHtml;
+    document.documentElement.appendChild(n);
+  }, { msg, lines, rect }).catch(() => {});
+}
+
+async function removeFailureScreenshotOverlay(page) {
+  await page.evaluate(() => {
+    document.getElementById('__qa_fail_banner__')?.remove();
+    document.getElementById('__qa_fail_highlight__')?.remove();
+    document.getElementById('__qa_fail_label__')?.remove();
+  }).catch(() => {});
+}
+
+function isFailureLikeStatus(status) {
+  return status === 'failed' || status === 'blocked';
+}
+
+function normalizeStatusForFileName(status) {
+  return sanitizeFileName(status || 'unknown');
+}
+
+function sanitizeFileName(value) {
+  return String(value ?? 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 // ── Failure visualization helpers ────────────────────────────────────────────

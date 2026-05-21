@@ -2,6 +2,8 @@ import { HTMLAttributes } from 'react'
 
 interface CardProps extends HTMLAttributes<HTMLDivElement> {
   padding?: 'none' | 'sm' | 'md' | 'lg'
+  /** Add iridescent HUD corner brackets (4 small L-shapes) */
+  hudCorners?: boolean
 }
 
 interface CardHeaderProps extends HTMLAttributes<HTMLDivElement> {}
@@ -15,18 +17,27 @@ const paddingClasses = {
   lg: 'p-8',
 }
 
-function Card({ padding = 'md', className = '', children, ...props }: CardProps) {
+/**
+ * Liquid-glass card. Pairs `.glass` from global.css (multi-layer inset
+ * shadows + top sparkle) with optional HUD corners.
+ */
+function Card({
+  padding = 'md',
+  hudCorners = false,
+  className = '',
+  children,
+  ...props
+}: CardProps) {
   return (
-    <div
-      className={[
-        'bg-white rounded-xl border border-slate-200 shadow-sm',
-        paddingClasses[padding],
-        className,
-      ]
-        .filter(Boolean)
-        .join(' ')}
-      {...props}
-    >
+    <div className={['glass', paddingClasses[padding], className].filter(Boolean).join(' ')} {...props}>
+      {hudCorners && (
+        <>
+          <span className="hud-corner tl" aria-hidden />
+          <span className="hud-corner tr" aria-hidden />
+          <span className="hud-corner bl" aria-hidden />
+          <span className="hud-corner br" aria-hidden />
+        </>
+      )}
       {children}
     </div>
   )
@@ -35,7 +46,7 @@ function Card({ padding = 'md', className = '', children, ...props }: CardProps)
 function CardHeader({ className = '', children, ...props }: CardHeaderProps) {
   return (
     <div
-      className={['pb-4 border-b border-slate-100', className].filter(Boolean).join(' ')}
+      className={['pb-4 border-b border-white/10', className].filter(Boolean).join(' ')}
       {...props}
     >
       {children}
@@ -54,7 +65,7 @@ function CardBody({ className = '', children, ...props }: CardBodyProps) {
 function CardFooter({ className = '', children, ...props }: CardFooterProps) {
   return (
     <div
-      className={['pt-4 border-t border-slate-100', className].filter(Boolean).join(' ')}
+      className={['pt-4 border-t border-white/10', className].filter(Boolean).join(' ')}
       {...props}
     >
       {children}

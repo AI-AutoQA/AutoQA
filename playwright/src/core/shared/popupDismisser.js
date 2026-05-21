@@ -39,18 +39,39 @@ export async function dismissPopups(page, opts = {}) {
  * Lightweight dismissal pass for use inside QA scenarios.
  *
  * Differs from `stabilizePage` in that it:
- *   - Skips the autoplay-media pause stage (irrelevant during QA).
+ *   - Skips the autoplay-media pause stage (irrelevant during QA — and
+ *     ACTIVELY HARMFUL on sites like kakaocorp where UI hydration is gated
+ *     on the loading <video> playing through to its 'ended' event).
  *   - Skips the secondary readiness re-scan.
  *   - Returns silently when no blocker is detected (no console spam).
  *   - Limits processing to the top 2 blockers to keep latency < 250 ms.
+ *   - Remembers selectors recently dismissed (per-page, 5s TTL) and skips
+ *     them so we don't fire ESC at the same site header 16 times in a row.
  *
  * Safe to call between every QA step.
  *
  * @param {import('playwright').Page} page
  * @param {object} [opts]
- * @param {boolean} [opts.silent=true]   – suppress console output unless a popup was actually dismissed
+ * @param {boolean} [opts.silent=true]
  * @returns {Promise<{ dismissed: number, hidden: number }>}
  */
+const RECENT_DISMISS_TTL_MS = 5_000;
+const _recentDismissedByPage = new WeakMap(); // page -> Map<selector, expiresAtMs>
+
+function _recentSelectorsFor(page) {
+  let m = _recentDismissedByPage.get(page);
+  if (!m) {
+    m = new Map();
+    _recentDismissedByPage.set(page, m);
+  }
+  // prune
+  const now = Date.now();
+  for (const [sel, exp] of m) {
+    if (exp <= now) m.delete(sel);
+  }
+  return m;
+}
+
 export async function quickDismissPopups(page, opts = {}) {
   const { silent = true } = opts;
   if (!page || page.isClosed?.()) return { dismissed: 0, hidden: 0 };
@@ -83,17 +104,34 @@ export async function quickDismissPopups(page, opts = {}) {
   } catch { /* ignore */ }
 
   try {
+    const recent = _recentSelectorsFor(page);
+    const skipSelectors = Array.from(recent.keys());
+
     const report = await stabilizePage(page, {
       enabled:           true,
       coverageThreshold: 0.30,
       minZIndex:         50,
       maxBlockers:       2,
+      pauseMedia:        false,   // ← QA 실행 중에는 비디오 pause 금지 (kakao hydration 보존)
+      skipSelectors,              // ← 최근 dismiss 한 selector 는 5초 동안 재시도 안 함
     });
 
     const result = {
       dismissed: report.dismissedCount ?? 0,
       hidden:    report.hiddenCount    ?? 0,
     };
+
+    // Remember which selectors we just dismissed so we don't keep re-firing
+    // ESC at the same site header on every step (kakaocorp pc_header issue).
+    if (Array.isArray(report.actions)) {
+      const expiresAt = Date.now() + RECENT_DISMISS_TTL_MS;
+      for (const a of report.actions) {
+        const sel = a?.targetSelector || a?.selector;
+        if (typeof sel === 'string' && sel.length > 0) {
+          recent.set(sel, expiresAt);
+        }
+      }
+    }
 
     if (!silent || result.dismissed > 0 || result.hidden > 0) {
       if (result.dismissed > 0 || result.hidden > 0) {

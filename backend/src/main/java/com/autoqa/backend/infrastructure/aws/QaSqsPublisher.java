@@ -16,25 +16,26 @@ public class QaSqsPublisher {
     private final SqsClient sqsClient;
     private final ObjectMapper objectMapper;
 
-    // qa-execute-queue: Node 실행 서버 consume
-    @Value("${aws.sqs.queue-url}")
+    // 페이지 탐색 + 요소 분석 통합 작업 큐
+    @Value("${aws.sqs.page-analysis-queue-url}")
+    private String pageAnalysisQueueUrl;
+
+    // 시나리오 생성 작업 큐
+    @Value("${aws.sqs.scenario-queue-url}")
+    private String scenarioQueueUrl;
+
+    // QA 실행 작업 큐
+    @Value("${aws.sqs.execute-queue-url}")
     private String executeQueueUrl;
 
-    // qa-analysis-queue: 요소 탐색 서버 consume
-    @Value("${aws.sqs.analysis-queue-url}")
-    private String analysisQueueUrl;
-
-    // PAGE_DISCOVER: 페이지 탐색 서버 consume
-    public void publishPageDiscover(Object message) {
-        publish(analysisQueueUrl, message);
+    public void publishPageAnalysis(Object message) {
+        publish(pageAnalysisQueueUrl, message);
     }
 
-    // PAGE_ELEMENT_DISCOVER: 요소 탐색 서버 consume
-    public void publishElementDiscover(Object message) {
-        publish(analysisQueueUrl, message);
+    public void publishAnalyze(Object message) {
+        publish(scenarioQueueUrl, message);
     }
 
-    // QA_EXECUTE: Node 실행 서버 consume
     public void publishExecute(Object message) {
         publish(executeQueueUrl, message);
     }

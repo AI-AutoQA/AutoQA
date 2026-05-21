@@ -10,18 +10,28 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   fullWidth?: boolean
 }
 
+/**
+ * Liquid-glass button. Visual identity = multi-layer inset shadows + faint
+ * tinted fill. Background colors are tints over the cosmic backdrop, so the
+ * starfield/nebula shows through.
+ */
 const variantClasses: Record<ButtonVariant, string> = {
-  primary: 'bg-brand-600 hover:bg-brand-700 text-white border-transparent shadow-sm',
-  secondary: 'bg-slate-600 hover:bg-slate-700 text-white border-transparent shadow-sm',
-  outline: 'bg-transparent hover:bg-brand-50 text-brand-600 border-brand-600',
-  ghost: 'bg-transparent hover:bg-slate-100 text-slate-600 border-transparent',
-  danger: 'bg-red-600 hover:bg-red-700 text-white border-transparent shadow-sm',
+  primary:
+    'text-white bg-[rgba(140,205,255,0.12)] hover:bg-[rgba(140,205,255,0.2)] shadow-btn-primary hover:shadow-btn-primary-hover',
+  secondary:
+    'text-white bg-transparent hover:bg-white/[0.04] shadow-btn hover:shadow-btn-hover',
+  outline:
+    'text-white bg-transparent hover:bg-[rgba(140,205,255,0.08)] shadow-[inset_0_0_0_1px_rgba(180,220,255,0.4),inset_0_2px_1px_-1px_rgba(255,255,255,0.55),inset_10px_0_20px_-10px_rgba(180,220,255,0.25),inset_-10px_0_20px_-10px_rgba(180,220,255,0.25),inset_0_-2px_1px_-1px_rgba(180,220,255,0.4)] hover:shadow-[inset_0_0_0_1px_rgba(200,230,255,0.7),inset_0_2px_1px_-1px_rgba(255,255,255,0.85),inset_12px_0_24px_-12px_rgba(200,230,255,0.4),inset_-12px_0_24px_-12px_rgba(200,230,255,0.4),inset_0_-2px_1px_-1px_rgba(200,230,255,0.55),0_0_24px_rgba(140,205,255,0.25)]',
+  ghost:
+    'text-white bg-transparent hover:bg-white/[0.04] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.15),inset_0_1px_0_rgba(255,255,255,0.3)] hover:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.28),inset_0_1px_0_rgba(255,255,255,0.45),inset_10px_0_20px_-10px_rgba(255,255,255,0.2),inset_-10px_0_20px_-10px_rgba(255,255,255,0.2)]',
+  danger:
+    'text-white bg-[rgba(255,134,153,0.1)] hover:bg-[rgba(255,134,153,0.18)] shadow-[inset_0_0_0_1px_rgba(255,180,195,0.4),inset_0_2px_1px_-1px_rgba(255,255,255,0.7),inset_16px_0_32px_-16px_rgba(255,180,195,0.3),inset_-16px_0_32px_-16px_rgba(255,180,195,0.3),inset_0_-2px_1px_-1px_rgba(255,160,180,0.4),0_0_28px_rgba(244,63,94,0.25)]',
 }
 
 const sizeClasses: Record<ButtonSize, string> = {
-  sm: 'px-3 py-1.5 text-sm gap-1.5',
-  md: 'px-4 py-2 text-sm gap-2',
-  lg: 'px-6 py-3 text-base gap-2',
+  sm: 'px-4 py-2 text-sm gap-1.5',
+  md: 'px-6 py-3 text-base gap-2',
+  lg: 'px-9 py-3 text-lg gap-2.5',
 }
 
 const Button = forwardRef<HTMLButtonElement, ButtonProps>(
@@ -43,10 +53,12 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         disabled={disabled || loading}
         className={[
-          'inline-flex items-center justify-center font-medium rounded-lg border',
-          'transition-all duration-200',
-          'focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2',
-          'disabled:opacity-50 disabled:cursor-not-allowed',
+          'relative inline-flex items-center justify-center font-bold tracking-[0.01em]',
+          'rounded-2xl border-0 overflow-hidden',
+          'backdrop-blur-glass',
+          'transition-[background-color,box-shadow,filter] duration-200',
+          'focus:outline-none focus-visible:ring-2 focus-visible:ring-[rgba(200,230,255,0.55)] focus-visible:ring-offset-2 focus-visible:ring-offset-space-900',
+          'disabled:opacity-40 disabled:cursor-not-allowed disabled:grayscale-[0.5]',
           variantClasses[variant],
           sizeClasses[size],
           fullWidth ? 'w-full' : '',

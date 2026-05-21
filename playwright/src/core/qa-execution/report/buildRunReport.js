@@ -1,5 +1,6 @@
 import { buildSummary }  from './buildSummary.js';
 import { buildNotes }    from './buildHumanReadableNotes.js';
+import { buildMetrics }  from './buildMetrics.js';
 import { randomUUID }    from 'node:crypto';
 
 const REPORT_VERSION = '2.0';
@@ -28,6 +29,7 @@ export function buildScenarioReport({
     scenarioName:      scenario.name ?? scenario.title ?? '',
     description:       scenario.description ?? '',
     tags:              scenario.tags ?? [],
+    dataDriven:        scenario.dataDriven ?? null,
     status,
     startedAt,
     finishedAt,
@@ -57,6 +59,7 @@ export function buildSuiteReport(suite, scenarioReports, startedAt) {
 
   // Suite-level status: failed > partial > blocked > passed
   const suiteStatus = failed > 0 ? 'failed' : partial > 0 ? 'partial' : blocked > 0 ? 'blocked' : 'passed';
+  const flakeAnalytics = buildSuiteFlakeAnalytics(scenarioReports);
 
   return {
     reportVersion:   REPORT_VERSION,
@@ -65,6 +68,7 @@ export function buildSuiteReport(suite, scenarioReports, startedAt) {
     suiteName:       suite?.name ?? suite?.title ?? '',
     baseURL:         suite?.environment?.baseURL ?? suite?.baseURL ?? '',
     analysisJobId:   suite?.analysisJobId ?? suite?.analysisContext?.analysisJobId ?? null,
+    executionPlan:   suite?.executionPlan ?? null,
     status:          suiteStatus,
     startedAt,
     finishedAt,
@@ -77,8 +81,65 @@ export function buildSuiteReport(suite, scenarioReports, startedAt) {
       skipped,
       blocked,
     },
+    flakeAnalytics,
+    metrics:        buildMetrics(scenarioReports),
     scenarioReports,
   };
+}
+
+function buildSuiteFlakeAnalytics(scenarioReports) {
+  const analytics = scenarioReports
+    .map(report => ({
+      scenarioId: report.scenarioId,
+      scenarioName: report.scenarioName,
+      status: report.status,
+      ...(report.summary?.flakeAnalytics ?? {}),
+    }))
+    .filter(item => Number.isFinite(item.flakeScore));
+
+  if (analytics.length === 0) {
+    return {
+      flakeScore: 0,
+      riskLevel: 'stable',
+      retriedScenarioCount: 0,
+      locatorInstabilityScenarioCount: 0,
+      transientErrorScenarioCount: 0,
+      highRiskScenarios: [],
+    };
+  }
+
+  const weightedScore = Math.round(
+    analytics.reduce((sum, item) => sum + item.flakeScore, 0) / analytics.length,
+  );
+
+  const highRiskScenarios = analytics
+    .filter(item => item.riskLevel === 'high' || item.riskLevel === 'medium')
+    .sort((a, b) => b.flakeScore - a.flakeScore)
+    .slice(0, 5)
+    .map(item => ({
+      scenarioId: item.scenarioId,
+      scenarioName: item.scenarioName,
+      status: item.status,
+      flakeScore: item.flakeScore,
+      riskLevel: item.riskLevel,
+      signals: item.signals ?? {},
+    }));
+
+  return {
+    flakeScore: weightedScore,
+    riskLevel: riskLevel(weightedScore),
+    retriedScenarioCount: analytics.filter(item => (item.signals?.retriedStepCount ?? 0) > 0).length,
+    locatorInstabilityScenarioCount: analytics.filter(item => item.locatorInstabilityRate > 0).length,
+    transientErrorScenarioCount: analytics.filter(item => (item.signals?.transientErrorCount ?? 0) > 0).length,
+    highRiskScenarios,
+  };
+}
+
+function riskLevel(score) {
+  if (score >= 70) return 'high';
+  if (score >= 35) return 'medium';
+  if (score > 0) return 'low';
+  return 'stable';
 }
 
 // ── Status derivation ─────────────────────────────────────────────────────────

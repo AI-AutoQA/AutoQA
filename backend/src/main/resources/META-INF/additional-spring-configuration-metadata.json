@@ -1,14 +1,34 @@
 {
   "properties": [
     {
-      "name": "aws.sqs.analysis-queue-url",
+      "name": "aws.sqs.page-analysis-queue-url",
       "type": "java.lang.String",
-      "description": "SQS URL for qa-analysis-queue (PAGE_ELEMENT_DISCOVER messages consumed by element discover server)."
+      "description": "SQS work queue for PAGE_ANALYSIS messages (Backend → Playwright Worker)."
     },
     {
-      "name": "qa.scenario-generator.url",
+      "name": "aws.sqs.page-analysis-result-queue-url",
       "type": "java.lang.String",
-      "description": "Base URL of external scenario generator server. Leave empty to use mock response in dev."
+      "description": "SQS result queue for PAGE_ANALYSIS_DONE/FAILED messages (Playwright Worker → Backend)."
+    },
+    {
+      "name": "aws.sqs.scenario-queue-url",
+      "type": "java.lang.String",
+      "description": "SQS work queue for SCENARIO_GENERATE messages (Backend → AI Worker)."
+    },
+    {
+      "name": "aws.sqs.scenario-result-queue-url",
+      "type": "java.lang.String",
+      "description": "SQS result queue for SCENARIO_GENERATE_DONE/FAILED messages (AI Worker → Backend)."
+    },
+    {
+      "name": "aws.sqs.execute-queue-url",
+      "type": "java.lang.String",
+      "description": "SQS work queue for QA_EXECUTE messages (Backend → Playwright Worker)."
+    },
+    {
+      "name": "aws.sqs.execute-result-queue-url",
+      "type": "java.lang.String",
+      "description": "SQS result queue for QA_EXECUTE_DONE/FAILED messages (Playwright Worker → Backend)."
     }
   ]
 }

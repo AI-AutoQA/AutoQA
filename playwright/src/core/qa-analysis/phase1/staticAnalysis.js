@@ -905,3 +905,401 @@ export async function extractStaticNodesLite(page) {
     };
   }
 }
+
+/**
+ * Last-resort extraction path for authenticated or SPA-heavy pages where large
+ * page.evaluate() calls repeatedly lose their execution context.
+ *
+ * This uses Playwright locator operations in small chunks and also scans child
+ * frames. It is slower than extractStaticNodesLite, but each element is read in
+ * isolation so one destroyed context does not zero out the whole page report.
+ *
+ * @param {import('playwright').Page} page
+ * @param {{ maxNodes?: number, perElementTimeoutMs?: number }} [opts]
+ * @returns {Promise<{ nodes: object[], droppedNodes: object[], visibilityMismatches: object[], extractedVia: string, locatorErrors: number }>}
+ */
+export async function extractStaticNodesLocatorFallback(page, opts = {}) {
+  const maxNodes = Math.max(1, Number(opts.maxNodes) || 300);
+  const timeout = Math.max(250, Number(opts.perElementTimeoutMs) || 750);
+  const selector = [
+    'a[href]',
+    'button',
+    'input:not([type="hidden"])',
+    'select',
+    'textarea',
+    'form',
+    'nav',
+    'main',
+    'header',
+    'footer',
+    'section',
+    'article',
+    'aside',
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'img[src]',
+    'label',
+    'summary',
+    '[onclick]',
+    '[tabindex]:not([tabindex="-1"])',
+    '[role="button"]',
+    '[role="link"]',
+    '[role="navigation"]',
+    '[role="main"]',
+    '[role="search"]',
+    '[role="tab"]',
+    '[role="menuitem"]',
+    '[role="dialog"]',
+    '[role="alertdialog"]',
+    '[role="banner"]',
+    '[role="contentinfo"]',
+  ].join(',');
+
+  const nodes = [];
+  const seen = new Set();
+  let locatorErrors = 0;
+  let counter = 0;
+
+  const frames = typeof page.frames === 'function' ? page.frames() : [];
+  for (const frame of frames) {
+    if (nodes.length >= maxNodes) break;
+
+    let count = 0;
+    try {
+      count = await frame.locator(selector).count();
+    } catch {
+      locatorErrors++;
+      continue;
+    }
+
+    const frameUrl = safeFrameUrl(frame);
+    const frameLocator = frame.locator(selector);
+    for (let i = 0; i < count && nodes.length < maxNodes; i++) {
+      try {
+        const locator = frameLocator.nth(i);
+        const visible = await locator.isVisible({ timeout }).catch(() => false);
+        if (!visible) continue;
+
+        const bbox = await locator.boundingBox({ timeout }).catch(() => null);
+        if (!bbox || bbox.width < 2 || bbox.height < 2) continue;
+
+        const meta = await locator.evaluate((el) => {
+          const text = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+          let selectorHint = el.tagName.toLowerCase();
+          try {
+            if (el.id) selectorHint = `#${CSS.escape(el.id)}`;
+            else {
+              const cls = Array.from(el.classList).slice(0, 2);
+              if (cls.length) selectorHint = `${el.tagName.toLowerCase()}.${cls.map((c) => CSS.escape(c)).join('.')}`;
+            }
+          } catch (_) {}
+          return {
+            tagName:   el.tagName.toLowerCase(),
+            text,
+            role:      el.getAttribute('role') || null,
+            id:        el.id || null,
+            classList: Array.from(el.classList || []).slice(0, 5),
+            href:      el.getAttribute('href') || null,
+            src:       el.getAttribute('src') || null,
+            type:      el.getAttribute('type') || null,
+            selectorHint,
+          };
+        }, undefined, { timeout }).catch(() => null);
+        if (!meta) {
+          locatorErrors++;
+          continue;
+        }
+
+        const key = [
+          frameUrl,
+          Math.round(bbox.x), Math.round(bbox.y), Math.round(bbox.width), Math.round(bbox.height),
+          meta.tagName, meta.text, meta.href || meta.src || '',
+        ].join('|');
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        nodes.push({
+          nodeId:        `locator-${++counter}`,
+          tagName:       meta.tagName,
+          text:          meta.text,
+          role:          meta.role,
+          id:            meta.id,
+          classList:     meta.classList,
+          href:          meta.href,
+          src:           meta.src,
+          type:          meta.type,
+          bbox: {
+            x:      Math.round(bbox.x),
+            y:      Math.round(bbox.y),
+            width:  Math.round(bbox.width),
+            height: Math.round(bbox.height),
+          },
+          isVisible:     true,
+          selectorHint:  meta.selectorHint,
+          group:         'unknown',
+          qualityScore:  null,
+          qualityReasons: [],
+          focusScore:    0,
+          focusReasons:  ['locator_fallback'],
+          extractedVia:  'locator_fallback',
+          frameUrl:      frameUrl && frameUrl !== page.url() ? frameUrl : null,
+          visibility: {
+            visuallyVisible:      true,
+            accessibilityVisible: true,
+            interactiveVisible:   true,
+            visibilityReasons:    [],
+          },
+        });
+      } catch {
+        locatorErrors++;
+      }
+    }
+  }
+
+  return {
+    nodes,
+    droppedNodes: [],
+    visibilityMismatches: [],
+    extractedVia: nodes.length > 0 ? 'locator_fallback' : 'locator_fallback_empty',
+    locatorErrors,
+  };
+}
+
+function safeFrameUrl(frame) {
+  try { return frame.url(); } catch { return null; }
+}
+
+/**
+ * Chrome DevTools Protocol fallback that reads DOMSnapshot data without using
+ * page.evaluate() or Playwright Locator serialization.
+ *
+ * This is intended for pages that render visually but repeatedly break the
+ * Playwright utility execution context (`refs.set is not a function`). CDP's
+ * DOMSnapshot domain can still read the browser's DOM/layout tree in that case.
+ *
+ * @param {import('playwright').Page} page
+ * @param {{ maxNodes?: number }} [opts]
+ * @returns {Promise<{ nodes: object[], droppedNodes: object[], visibilityMismatches: object[], extractedVia: string, cdpSnapshotStats?: object, cdpError?: string }>}
+ */
+export async function extractStaticNodesCdpSnapshotFallback(page, opts = {}) {
+  const maxNodes = Math.max(1, Number(opts.maxNodes) || 500);
+  let client = null;
+
+  try {
+    client = await page.context().newCDPSession(page);
+    const snapshot = await client.send('DOMSnapshot.captureSnapshot', {
+      computedStyles: ['display', 'visibility', 'opacity'],
+      includeDOMRects: true,
+      includePaintOrder: true,
+    });
+
+    const nodes = [];
+    const documents = Array.isArray(snapshot.documents) ? snapshot.documents : [];
+    let counter = 0;
+
+    for (const [docIndex, doc] of documents.entries()) {
+      if (!doc?.nodes?.nodeName || !doc?.layout?.nodeIndex) continue;
+
+      const layoutByNode = buildCdpLayoutMap(doc, snapshot.strings);
+      const textByNode = buildCdpTextMap(doc, snapshot.strings);
+      const nodeCount = doc.nodes.nodeName.length;
+
+      for (let nodeIndex = 0; nodeIndex < nodeCount && nodes.length < maxNodes; nodeIndex++) {
+        const rawName = decodeCdpString(snapshot.strings, doc.nodes.nodeName[nodeIndex]);
+        const tagName = rawName.toLowerCase();
+        if (!shouldKeepCdpNode(tagName, doc, nodeIndex, snapshot.strings)) continue;
+
+        const layout = layoutByNode.get(nodeIndex);
+        if (!layout || !isUsableBounds(layout.bounds)) continue;
+
+        const attrs = readCdpAttributes(doc, nodeIndex, snapshot.strings);
+        const text = cleanCdpText(
+          textByNode.get(nodeIndex) ||
+          layout.text ||
+          attrs['aria-label'] ||
+          attrs.alt ||
+          attrs.title ||
+          readRareString(doc.nodes.inputValue, nodeIndex, snapshot.strings) ||
+          ''
+        );
+
+        if (isLowValueCdpContainer(tagName, attrs, text, layout.bounds)) continue;
+
+        nodes.push({
+          nodeId:        `cdp-${docIndex + 1}-${++counter}`,
+          tagName,
+          text,
+          role:          attrs.role || null,
+          id:            attrs.id || null,
+          classList:     splitClassList(attrs.class),
+          href:          attrs.href || null,
+          src:           attrs.src || null,
+          type:          attrs.type || null,
+          bbox: {
+            x:      Math.round(layout.bounds[0]),
+            y:      Math.round(layout.bounds[1]),
+            width:  Math.round(layout.bounds[2]),
+            height: Math.round(layout.bounds[3]),
+          },
+          isVisible:     true,
+          selectorHint:  buildCdpSelectorHint(tagName, attrs),
+          group:         'unknown',
+          qualityScore:  null,
+          qualityReasons: [],
+          focusScore:    0,
+          focusReasons:  ['cdp_snapshot'],
+          extractedVia:  'cdp_snapshot',
+          visibility: {
+            visuallyVisible:      true,
+            accessibilityVisible: true,
+            interactiveVisible:   true,
+            visibilityReasons:    [],
+          },
+        });
+      }
+    }
+
+    return {
+      nodes,
+      droppedNodes: [],
+      visibilityMismatches: [],
+      extractedVia: nodes.length > 0 ? 'cdp_snapshot' : 'cdp_snapshot_empty',
+      cdpSnapshotStats: {
+        documentCount: documents.length,
+        nodeCount: documents.reduce((sum, doc) => sum + (doc?.nodes?.nodeName?.length ?? 0), 0),
+        layoutCount: documents.reduce((sum, doc) => sum + (doc?.layout?.nodeIndex?.length ?? 0), 0),
+      },
+    };
+  } catch (err) {
+    return {
+      nodes: [],
+      droppedNodes: [],
+      visibilityMismatches: [],
+      extractedVia: 'cdp_snapshot_failed',
+      cdpError: err.message?.slice(0, 160) ?? 'unknown',
+    };
+  } finally {
+    if (client) await client.detach().catch(() => {});
+  }
+}
+
+function buildCdpLayoutMap(doc, strings) {
+  const map = new Map();
+  const nodeIndexes = doc.layout.nodeIndex ?? [];
+  for (const [layoutIndex, nodeIndex] of nodeIndexes.entries()) {
+    const bounds = doc.layout.bounds?.[layoutIndex] ?? null;
+    const text = decodeCdpString(strings, doc.layout.text?.[layoutIndex]);
+    if (!map.has(nodeIndex)) map.set(nodeIndex, { bounds, text });
+  }
+  return map;
+}
+
+function buildCdpTextMap(doc, strings) {
+  const textByNode = new Map();
+  const names = doc.nodes.nodeName ?? [];
+  const values = doc.nodes.nodeValue ?? [];
+  const parents = doc.nodes.parentIndex ?? [];
+
+  for (let nodeIndex = 0; nodeIndex < names.length; nodeIndex++) {
+    const name = decodeCdpString(strings, names[nodeIndex]);
+    if (name !== '#text') continue;
+    const text = cleanCdpText(decodeCdpString(strings, values[nodeIndex]));
+    if (!text || isScriptLikeText(text)) continue;
+
+    let parent = parents[nodeIndex];
+    let depth = 0;
+    while (parent != null && parent >= 0 && depth < 8) {
+      const parentName = decodeCdpString(strings, names[parent]).toLowerCase();
+      if (['script', 'style', 'noscript', 'template'].includes(parentName)) break;
+      appendCdpText(textByNode, parent, text);
+      parent = parents[parent];
+      depth++;
+    }
+  }
+
+  return textByNode;
+}
+
+function appendCdpText(map, nodeIndex, text) {
+  const current = map.get(nodeIndex) ?? '';
+  if (current.includes(text)) return;
+  const next = cleanCdpText(`${current} ${text}`);
+  map.set(nodeIndex, next.slice(0, 240));
+}
+
+function shouldKeepCdpNode(tagName, doc, nodeIndex, strings) {
+  if (!tagName || tagName.startsWith('#')) return false;
+  if (['html', 'head', 'body', 'title', 'meta', 'link', 'script', 'style', 'noscript', 'template'].includes(tagName)) return false;
+
+  const attrs = readCdpAttributes(doc, nodeIndex, strings);
+  const role = (attrs.role || '').toLowerCase();
+  const classAndId = `${attrs.class || ''} ${attrs.id || ''}`;
+  const clickable = readRareBoolean(doc.nodes.isClickable, nodeIndex);
+
+  if (['a', 'button', 'input', 'select', 'textarea', 'label', 'summary'].includes(tagName)) return true;
+  if (['form', 'nav', 'main', 'header', 'footer', 'section', 'article', 'aside', 'ul', 'ol', 'li', 'table'].includes(tagName)) return true;
+  if (/^h[1-6]$/.test(tagName) || ['img', 'svg', 'canvas', 'video', 'picture'].includes(tagName)) return true;
+  if (/^(button|link|menuitem|tab|checkbox|radio|switch|combobox|search|searchbox|dialog|alertdialog|navigation|main|banner|contentinfo)$/.test(role)) return true;
+  if (clickable) return true;
+  return /\b(header|gnb|lnb|nav|menu|board|notice|quest|profile|learning|course|curriculum|schedule|alarm|alert|tab|panel|card|list|item|article|section|content|footer|btn|button|link)\b/i.test(classAndId);
+}
+
+function isLowValueCdpContainer(tagName, attrs, text, bounds) {
+  if (!['div', 'span', 'section', 'article', 'li'].includes(tagName)) return false;
+  if (attrs.role || attrs.href || attrs.onclick) return false;
+  const classAndId = `${attrs.class || ''} ${attrs.id || ''}`;
+  if (/\b(header|gnb|lnb|nav|menu|board|notice|quest|profile|learning|course|curriculum|schedule|alarm|alert|tab|panel|card|list|item|article|section|content|footer|btn|button|link)\b/i.test(classAndId)) return false;
+  const area = (bounds?.[2] ?? 0) * (bounds?.[3] ?? 0);
+  return !text && area < 5_000;
+}
+
+function isUsableBounds(bounds) {
+  return Array.isArray(bounds) && bounds.length >= 4 && bounds[2] >= 2 && bounds[3] >= 2;
+}
+
+function readCdpAttributes(doc, nodeIndex, strings) {
+  const raw = doc.nodes.attributes?.[nodeIndex] ?? [];
+  const attrs = {};
+  for (let i = 0; i < raw.length; i += 2) {
+    const key = decodeCdpString(strings, raw[i]);
+    const value = decodeCdpString(strings, raw[i + 1]);
+    if (key) attrs[key] = value;
+  }
+  return attrs;
+}
+
+function readRareBoolean(data, nodeIndex) {
+  if (!data) return false;
+  if (Array.isArray(data)) return Boolean(data[nodeIndex]);
+  if (Array.isArray(data.index)) return data.index.includes(nodeIndex);
+  return false;
+}
+
+function readRareString(data, nodeIndex, strings) {
+  if (!data || !Array.isArray(data.index) || !Array.isArray(data.value)) return '';
+  const pos = data.index.indexOf(nodeIndex);
+  if (pos === -1) return '';
+  return decodeCdpString(strings, data.value[pos]);
+}
+
+function decodeCdpString(strings, value) {
+  if (typeof value === 'number') return strings?.[value] ?? '';
+  return typeof value === 'string' ? value : '';
+}
+
+function cleanCdpText(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+function isScriptLikeText(text) {
+  return /^(\/\/|var\s+|let\s+|const\s+|function\s+|\$\(|jQuery\(|if\s*\(|for\s*\()/i.test(text);
+}
+
+function splitClassList(className) {
+  return String(className || '').split(/\s+/).filter(Boolean).slice(0, 5);
+}
+
+function buildCdpSelectorHint(tagName, attrs) {
+  if (attrs.id) return `#${attrs.id}`;
+  const classes = splitClassList(attrs.class).slice(0, 2);
+  return classes.length ? `${tagName}.${classes.join('.')}` : tagName;
+}

@@ -1,6 +1,8 @@
 spring:
   application:
     name: autoqa-backend
+  config:
+    import: optional:file:.env[.properties]
   profiles:
     active: local
   datasource:
@@ -10,6 +12,24 @@ spring:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
         format_sql: false
+
+  mail:
+    host: smtp.gmail.com
+    port: 587
+    username: ${MAIL_USERNAME}
+    password: ${MAIL_PASSWORD}
+    default-encoding: UTF-8
+    properties:
+      mail:
+        smtp:
+          auth: true
+          timeout: 5000
+          connectiontimeout: 5000
+          writetimeout: 5000
+          starttls:
+            enable: true
+            required: true
+        debug: true
 
 server:
   port: 8080
@@ -23,11 +43,19 @@ management:
     health:
       show-details: always
 
+autoqa:
+  swagger:
+    enabled: true              # 단일 토글. application-prod.yml 에서 false 로 덮음.
+  user-jira:
+    secret-prefix: ${AUTOQA_USER_JIRA_SECRET_PREFIX:autoqa/prod/user-jira/}
+
 springdoc:
   api-docs:
-    path: /api-docs
+    enabled: ${autoqa.swagger.enabled}
+    path: /api/api-docs
   swagger-ui:
-    path: /swagger-ui
+    enabled: ${autoqa.swagger.enabled}
+    path: /api/swagger-ui
     operations-sorter: alpha   # 엔드포인트를 알파벳 순서로 정렬
     tags-sorter: alpha
   default-consumes-media-type: application/json
@@ -37,3 +65,27 @@ minio:
   access-key: ${MINIO_ACCESS_KEY:minioadmin}
   secret-key: ${MINIO_SECRET_KEY:minioadmin1234}
   bucket: ${MINIO_BUCKET:autoqa-results}
+
+#  이메일 설정
+email:
+  code:
+    expired-time: 300000   # 5분(ms) - 인증 코드 유효 시간
+  token:
+    expired-time: 1800000  # 30분(ms) - 이메일 인증 토큰 유효 시간
+
+# cookie 설정
+cookie:
+  delete-age: 0
+  max-age: 1209600
+
+# GMS (SSAFY GMS — OpenAI 호환 chat completions 프록시)
+# 모든 값은 .env 에서 관리. 빈 default 는 .env 누락 시 부팅 실패 방지용이며,
+# 실제 호출 시점에 GmsClient 가 빈 값을 명시적으로 거부한다.
+gms:
+  api-key: ${GMS_KEY:}
+  base-url: ${GMS_BASE_URL:}
+  model: ${GMS_MODEL:}
+  fix-model: ${GMS_FIX_MODEL:}
+  timeout-ms: ${GMS_TIMEOUT_MS:60000}
+
+# Jira 연결 — autoqa.user-jira.secret-prefix 위쪽 autoqa: 블록으로 통합 (YAML duplicate key 방지)

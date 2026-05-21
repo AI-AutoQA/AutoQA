@@ -1,0 +1,35 @@
+# ============================================================
+# Jenkins Configuration as Code (CasC)
+#
+# 이 파일은 Jenkins 시작 시 자동으로 적용됩니다.
+# 민감한 값은 환경변수로 주입됩니다 (${VAR_NAME} 문법).
+#
+# 배포 방법:
+#   cp casc.yaml /opt/autoqa/jenkins-home/casc.yaml
+#   .env 파일에 JENKINS_ADMIN_ID, JENKINS_ADMIN_PASSWORD 설정 후
+#   docker compose restart jenkins
+# ============================================================
+
+jenkins:
+  # ── 보안: 로그인 필수 (익명 접근 완전 차단) ──────────────
+  securityRealm:
+    local:
+      allowsSignup: false       # 외부 회원가입 금지
+      users:
+        - id: "${JENKINS_ADMIN_ID}"
+          password: "${JENKINS_ADMIN_PASSWORD}"
+
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false  # 비로그인 접근 완전 차단
+
+  # ── 기본 설정 ─────────────────────────────────────────────
+  numExecutors: 2
+  mode: NORMAL
+
+  # ── CSRF 보호 (기본 활성화) ───────────────────────────────
+  crumbIssuer:
+    standard:
+      excludeClientIPFromCrumb: false
+
+

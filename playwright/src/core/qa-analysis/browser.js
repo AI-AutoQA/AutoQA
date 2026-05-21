@@ -43,6 +43,10 @@ export async function launchBrowser() {
     headless: true,
     executablePath,
     args: [
+      '--enable-gpu',
+      '--ignore-gpu-blocklist',
+      '--use-gl=egl',
+      '--enable-accelerated-2d-canvas',
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',

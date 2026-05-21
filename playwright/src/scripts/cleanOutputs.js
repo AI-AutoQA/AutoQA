@@ -108,32 +108,22 @@ async function cleanPageDir(pageDir) {
     if (freed > 0) { removed++; freedBytes += freed; }
   }
 
-  // 2. trigger-results/ directory
+  // 2. trigger-results/ — legacy directory (no longer produced).
+  //    이전 출력물에서 남아있다면 통째로 제거한다.
   const trigDir = path.join(pageDir, 'trigger-results');
-  if (!await fileExists(trigDir)) return { removed, freedBytes };
-
-  let entries;
-  try {
-    entries = await fs.readdir(trigDir);
-  } catch {
-    return { removed, freedBytes };
-  }
-
-  for (const entry of entries) {
-    // Delete trigger-N.json (raw result files, not screenshots)
-    if (/^trigger-\d+\.json$/.test(entry)) {
-      const freed = await removeFile(path.join(trigDir, entry));
-      if (freed > 0) { removed++; freedBytes += freed; }
-      continue;
-    }
-    // Delete diff-debug and before-screenshots
-    for (const suffix of TRIGGER_DELETE_SUFFIXES) {
-      if (entry.endsWith(suffix)) {
-        const freed = await removeFile(path.join(trigDir, entry));
-        if (freed > 0) { removed++; freedBytes += freed; }
-        break;
+  if (await fileExists(trigDir)) {
+    try {
+      let trigBytes = 0;
+      const entries = await fs.readdir(trigDir);
+      for (const entry of entries) {
+        const stat = await fs.stat(path.join(trigDir, entry)).catch(() => null);
+        if (stat) trigBytes += stat.size;
       }
-    }
+      await fs.rm(trigDir, { recursive: true, force: true });
+      console.log(`  del ${path.relative(process.cwd(), trigDir)}/ (${(trigBytes / 1024).toFixed(1)} KB)`);
+      removed++;
+      freedBytes += trigBytes;
+    } catch { /* ignore */ }
   }
 
   return { removed, freedBytes };

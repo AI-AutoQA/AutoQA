@@ -50,10 +50,34 @@ export function normalizePlaywrightError(err) {
     };
   }
 
-  if (msg.includes('context was destroyed') || msg.includes('Target closed')) {
+  if (msg.includes('context was destroyed') || msg.includes('Target closed') || msg.includes('Browser has been closed')) {
     return {
       code: ERROR_CODES.CONTEXT_DESTROYED,
       message: '💥 브라우저 컨텍스트가 예기치 않게 종료되었습니다.',
+    };
+  }
+
+  // 인증 필요 (로그인 게이트, 401/403 응답 등)
+  if (msg.includes('401') || msg.includes('403') || /requires.*(login|sign.?in|auth)/i.test(msg)) {
+    return {
+      code: ERROR_CODES.AUTH_REQUIRED,
+      message: '🔐 인증이 필요한 리소스에 접근했습니다 (로그인 필요).',
+    };
+  }
+
+  // 렌더 불안정 (hydration 미완, mutation polling 실패)
+  if (/(unstable|hydrat|still mutating|did not settle)/i.test(msg)) {
+    return {
+      code: ERROR_CODES.RENDER_UNSTABLE,
+      message: '🌀 페이지 렌더가 안정화되지 않아 상호작용할 수 없습니다.',
+    };
+  }
+
+  // 범위 밖 이동 (cross-origin, 외부 도메인 리다이렉트)
+  if (/(cross-origin|out.of.scope|external host|denied by scope)/i.test(msg)) {
+    return {
+      code: ERROR_CODES.OUT_OF_SCOPE,
+      message: '🚷 분석/QA 범위(exact host)를 벗어난 리소스에 접근했습니다.',
     };
   }
 

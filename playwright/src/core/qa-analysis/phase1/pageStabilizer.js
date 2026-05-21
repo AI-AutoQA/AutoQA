@@ -116,6 +116,8 @@ export async function stabilizePage(page, opts = {}) {
     coverageThreshold = 0.30,
     minZIndex         = 50,
     maxBlockers       = 6,
+    pauseMedia        = true,   // QA 실행 중에는 false 로 넘겨서 인트로 비디오가 hydration 트리거를 잃지 않게 해야 함
+    skipSelectors     = [],     // dismiss 을 건너뛸 selector 목록 (예: QA 자체 배너)
   } = opts;
 
   const report = {
@@ -159,16 +161,22 @@ export async function stabilizePage(page, opts = {}) {
     // Run before overlay detection so video controls do not appear as dismiss
     // buttons and so continuous playback does not cause mutation noise during
     // the subsequent auto-dynamic observation window.
-    const mediaPaused = await _pauseMedia(page);
-    report.pausedMediaCount = mediaPaused;
-    if (mediaPaused > 0) {
-      console.log(`[stabilize]  paused ${mediaPaused} autoplay media element(s)`);
-      report.actions.push({
-        stage:     3,
-        type:      'pause_media',
-        count:     mediaPaused,
-        succeeded: true,
-      });
+    //
+    // CAVEAT — some sites (e.g. kakaocorp) gate UI hydration on the loading
+    // <video> playing through to its 'ended' event. Pausing it then freezes
+    // the page in pre-hydration state. Disable via `pauseMedia: false`.
+    if (pauseMedia) {
+      const mediaPaused = await _pauseMedia(page);
+      report.pausedMediaCount = mediaPaused;
+      if (mediaPaused > 0) {
+        console.log(`[stabilize]  paused ${mediaPaused} autoplay media element(s)`);
+        report.actions.push({
+          stage:     3,
+          type:      'pause_media',
+          count:     mediaPaused,
+          succeeded: true,
+        });
+      }
     }
 
     // ── Detection: find blocking overlays ───────────────────────────────────
@@ -179,6 +187,7 @@ export async function stabilizePage(page, opts = {}) {
       BLOCKER_KW_SRC,
       DISMISS_CONTAINS_SRC,
       RISKY_TEXT_SRC,
+      skipSelectors,
     };
     
     // Initial detection
@@ -340,6 +349,7 @@ async function _detectBlockersAndButtons(page, params) {
     BLOCKER_KW_SRC,
     DISMISS_CONTAINS_SRC,
     RISKY_TEXT_SRC,
+    skipSelectors,
   }) => {
     const BLOCKER_KW_RE       = new RegExp(BLOCKER_KW_SRC,       'i');
     const DISMISS_CONTAINS_RE = new RegExp(DISMISS_CONTAINS_SRC, 'i');
@@ -435,6 +445,20 @@ async function _detectBlockersAndButtons(page, params) {
       if (el === document.body || el === document.documentElement) continue;
       if (processedEls.has(el)) continue;
 
+      // Skip QA's own injected UI (focus banner, overlays we created).
+      const idAttr = el.id || '';
+      if (idAttr.startsWith('__qa_')) continue;
+
+      // Honor caller-provided skip selectors (e.g. previously dismissed
+      // elements that keep coming back). Best-effort matches() check.
+      if (skipSelectors && skipSelectors.length > 0) {
+        let skip = false;
+        for (const sel of skipSelectors) {
+          try { if (el.matches(sel)) { skip = true; break; } } catch { /* ignore */ }
+        }
+        if (skip) continue;
+      }
+
       const style = window.getComputedStyle(el);
       const pos   = style.position;
       if (pos !== 'fixed' && pos !== 'sticky') continue;
@@ -444,6 +468,8 @@ async function _detectBlockersAndButtons(page, params) {
       if (style.visibility  === 'hidden')  continue;
       if (style.visibility  === 'collapse') continue;
       if (parseFloat(style.opacity) < 0.05) continue;
+      if (style.pointerEvents === 'none') continue;
+      if ((el.getAttribute('aria-hidden') || '').toLowerCase() === 'true') continue;
 
       // Skip elements we already hid in a previous stabilization run
       if (el.getAttribute('data-stabilizer-hidden')) continue;
@@ -456,6 +482,7 @@ async function _detectBlockersAndButtons(page, params) {
       const coverW = rect.width  / vw;
       const coverH = rect.height / vh;
       const zIndex = parseInt(style.zIndex) || 0;
+      if (zIndex < 0) continue;
 
       // ── Composite scoring ──────────────────────────────────────────────
       const reasons = [];
@@ -668,6 +695,8 @@ async function _checkPageReady(page, { coverageThreshold, minZIndex }) {
       if (style.display    === 'none')    continue;
       if (style.visibility === 'hidden')  continue;
       if (parseFloat(style.opacity) < 0.05) continue;
+      if (style.pointerEvents === 'none') continue;
+      if ((el.getAttribute('aria-hidden') || '').toLowerCase() === 'true') continue;
       // Skip elements already neutralized by Stage 4
       if (el.getAttribute('data-stabilizer-hidden')) continue;
 
@@ -675,6 +704,7 @@ async function _checkPageReady(page, { coverageThreshold, minZIndex }) {
       const coverW = rect.width  / vw;
       const coverH = rect.height / vh;
       const zIndex = parseInt(style.zIndex) || 0;
+      if (zIndex < 0) continue;
 
       if (coverW > threshold && coverH > threshold && zIndex >= minZIndex) {
         const tag  = el.tagName.toLowerCase();

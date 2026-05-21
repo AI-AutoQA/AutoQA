@@ -71,6 +71,27 @@
       "playwrightExecution": "locator.isVisible()",
       "requiredFields": [],
       "optionalFields": []
+    },
+    "localStorage": {
+      "description": "Value of a localStorage entry by key. Returns null if the key does not exist.",
+      "scope": "page",
+      "playwrightExecution": "page.evaluate((k) => localStorage.getItem(k), storageKey)",
+      "requiredFields": ["storageKey"],
+      "optionalFields": []
+    },
+    "sessionStorage": {
+      "description": "Value of a sessionStorage entry by key. Returns null if the key does not exist.",
+      "scope": "page",
+      "playwrightExecution": "page.evaluate((k) => sessionStorage.getItem(k), storageKey)",
+      "requiredFields": ["storageKey"],
+      "optionalFields": []
+    },
+    "cookie": {
+      "description": "Value of a browser cookie by name. Returns null if the cookie does not exist.",
+      "scope": "page",
+      "playwrightExecution": "page.context().cookies() filtered by cookieName",
+      "requiredFields": ["cookieName"],
+      "optionalFields": []
     }
   }
 }

@@ -1,0 +1,159 @@
+// ============================================================
+// AutoQA — Backend CI/CD Pipeline
+//
+// 트리거: GitLab Webhook (Push to release-* 브랜치)
+// 동작:   backend/ 변경 감지 → EC2에서 직접 Docker 빌드 → docker compose up
+//
+// ※ ECR 미사용 — Jenkins가 실행 중인 EC2에서 로컬 빌드 후 바로 실행
+// ============================================================
+pipeline {
+    agent any
+
+    options {
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        booleanParam(
+            name: 'FORCE_BACKEND_BUILD',
+            defaultValue: false,
+            description: 'backend/ 변경 감지 결과와 무관하게 백엔드 이미지를 빌드/배포합니다.'
+        )
+    }
+
+    environment {
+        IMAGE_NAME       = 'autoqa/backend'
+        IMAGE_TAG        = "${BUILD_NUMBER}"
+        COMPOSE_FILE     = '/opt/autoqa/docker-compose.yml'
+        COMPOSE_ENV_FILE = '/opt/autoqa/.env'
+        DOCKER_LOCK      = '/tmp/autoqa-host-docker-daemon.lock'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('변경사항 감지') {
+            steps {
+                script {
+                    if (params.FORCE_BACKEND_BUILD) {
+                        echo 'FORCE_BACKEND_BUILD=true — Backend 빌드/배포를 강제로 진행합니다.'
+                        return
+                    }
+
+                    def changedFiles = sh(
+                        script: '''
+                            set -eu
+
+                            # remote release 브랜치 전체 가져오기
+                            git fetch --all 2>/dev/null || true
+
+                            # origin/release-X.Y 패턴을 버전 순서로 정렬
+                            ALL_RELEASES=$(git branch -r \
+                                | grep -E 'origin/release-[0-9]+\\.[0-9]+$' \
+                                | sed 's|.*origin/||' \
+                                | sort -V)
+
+                            LATEST=$(echo "$ALL_RELEASES" | tail -1)
+                            PREV=$(echo "$ALL_RELEASES" | tail -2 | head -1)
+
+                            if [ -z "$LATEST" ] || [ -z "$PREV" ] || [ "$LATEST" = "$PREV" ]; then
+                                echo "release 브랜치 2개 이상 없음 — gitlabBefore 활용" >&2
+                                base_commit=""
+                                for candidate in \
+                                    "${gitlabBefore:-}" \
+                                    "${GITLAB_BEFORE:-}" \
+                                    "${GIT_PREVIOUS_COMMIT:-}" \
+                                    "${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}"
+                                do
+                                    if [ -n "$candidate" ] \
+                                        && ! echo "$candidate" | grep -Eq '^0+$' \
+                                        && git cat-file -e "${candidate}^{commit}" 2>/dev/null
+                                    then
+                                        base_commit="$candidate"
+                                        break
+                                    fi
+                                done
+                                if [ -n "$base_commit" ]; then
+                                    git diff --name-only "$base_commit" HEAD
+                                else
+                                    echo "backend/"
+                                fi
+                            else
+                                echo "변경 감지: origin/$PREV → origin/$LATEST 비교" >&2
+                                git diff --name-only "origin/$PREV" "origin/$LATEST"
+                            fi
+                        ''',
+                        returnStdout: true
+                    ).trim()
+
+                    echo "변경된 파일 목록:\n${changedFiles}"
+
+                    if (!changedFiles.split('\n').any { it.startsWith('backend/') }) {
+                        currentBuild.result = 'NOT_BUILT'
+                        error('backend/ 변경사항 없음 — 빌드 스킵')
+                    }
+                }
+            }
+        }
+
+        stage('Docker 빌드') {
+            steps {
+                sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
+                    docker build \
+                        -t "${IMAGE_NAME}:${IMAGE_TAG}" \
+                        -t "${IMAGE_NAME}:latest" \
+                        ./backend
+LOCKED
+                """
+            }
+        }
+
+        stage('배포') {
+            steps {
+                sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
+                    docker compose \
+                        --env-file "${COMPOSE_ENV_FILE}" \
+                        -f "${COMPOSE_FILE}" \
+                        up -d --no-deps --force-recreate backend
+LOCKED
+                """
+            }
+        }
+
+        stage('이미지 정리') {
+            steps {
+                // latest 태그 외 이전 빌드 이미지 삭제
+                sh """
+                    set -eu
+                    command -v flock >/dev/null
+                    flock "${DOCKER_LOCK}" sh -eu <<'LOCKED'
+                    echo "[docker-lock] acquired: ${DOCKER_LOCK}"
+                    docker image prune -f
+LOCKED
+                """
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "✅ Backend 배포 완료 — Build #${BUILD_NUMBER}"
+        }
+        failure {
+            echo "❌ Backend 배포 실패 — Build #${BUILD_NUMBER}"
+        }
+    }
+}

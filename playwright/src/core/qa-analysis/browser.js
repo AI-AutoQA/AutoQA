@@ -42,7 +42,17 @@ export async function launchBrowser() {
   return chromium.launch({
     headless: true,
     executablePath,
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-background-networking',
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      '--mute-audio',
+      '--autoplay-policy=no-user-gesture-required',
+    ],
   });
 }
 
@@ -51,9 +61,11 @@ export async function launchBrowser() {
  * Use one context per page/task so state never bleeds across analyses.
  *
  * @param {import('playwright').Browser} browser
- * @param {{ storageState?: string }} [opts]  - Optional Playwright context options.
+ * @param {{ storageState?: string, blockResources?: boolean }} [opts]  - Optional Playwright context options.
  *   storageState: path to a saved storageState file (cookies + localStorage) for
  *   authenticated sessions.  When omitted the context starts with a clean slate.
+ *   blockResources: when true, aborts heavy non-structural resources for faster
+ *   non-visual crawls. Defaults to BLOCK_ANALYSIS_RESOURCES=true.
  */
 export async function createFreshContext(browser, opts = {}) {
   const contextOpts = {
@@ -67,6 +79,19 @@ export async function createFreshContext(browser, opts = {}) {
     contextOpts.storageState = opts.storageState;
   }
   const context = await browser.newContext(contextOpts);
+
+  const blockResources = opts.blockResources ?? process.env.BLOCK_ANALYSIS_RESOURCES === 'true';
+  if (blockResources) {
+    try {
+      await context.route('**/*', (route) => {
+        const type = route.request().resourceType();
+        if (['image', 'font', 'media'].includes(type)) return route.abort();
+        return typeof route.fallback === 'function' ? route.fallback() : route.continue();
+      });
+    } catch (err) {
+      console.log('[browser] warning: failed to install resource-block route', err.message || err);
+    }
+  }
 
   // Block common cookie-consent CDN requests that inject blocking modals.
   // This prevents 3rd-party cookie libraries from interfering with analysis.
@@ -87,17 +112,80 @@ export async function createFreshContext(browser, opts = {}) {
  * Wait strategy:
  *   1. `load`       — primary gate: HTML + subresources loaded (reliable on all sites)
  *   2. `networkidle`— best-effort: silently skipped if heavy pages keep polling
- *   3. 600 ms buffer for deferred JS renders / hydration
+ *   3. DOM stability sampling — bounded conditional wait for deferred renders
  *
  * Heavy portals (e.g. naver.com) never reach networkidle because of persistent
  * ad/analytics requests, so using networkidle as the primary gate causes a
  * 30-second timeout.  Using `load` as the primary avoids this.
  */
-export async function navigateTo(page, url) {
-  await page.goto(url, { waitUntil: 'load', timeout: 60_000 });
-  // Best-effort: wait a bit longer for deferred XHR batches to settle.
-  // Silently ignored on pages that never reach networkidle.
-  await page.waitForLoadState('networkidle', { timeout: 8_000 }).catch(() => {});
-  // Extra buffer for deferred rendering (animations, lazy hydration, etc.)
-  await page.waitForTimeout(600);
+const TRANSIENT_NAVIGATION_ERROR_RE = /net::ERR_(CERT_VERIFIER_CHANGED|NETWORK_CHANGED|CONNECTION_RESET|CONNECTION_CLOSED|TIMED_OUT)/i;
+
+export async function navigateTo(page, url, { maxAttempts = 3, baseDelayMs = 500 } = {}) {
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await page.goto(url, { waitUntil: 'load', timeout: 60_000 });
+      await waitForPageSettled(page, { networkIdleTimeoutMs: 8_000, stabilityTimeoutMs: 2_000 });
+      return;
+    } catch (err) {
+      lastError = err;
+      const retryable = TRANSIENT_NAVIGATION_ERROR_RE.test(String(err?.message ?? err));
+      if (!retryable || attempt >= maxAttempts) throw err;
+
+      const delayMs = baseDelayMs * 2 ** (attempt - 1);
+      console.log(`[browser] navigation retry ${attempt}/${maxAttempts} for ${url}: ${String(err.message).split('\n')[0]}; retrying in ${delayMs}ms`);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  throw lastError;
+}
+
+/**
+ * Bounded conditional settle wait used instead of fixed sleeps.
+ * It samples cheap DOM metrics until they stop changing, but treats evaluate
+ * failures as non-fatal so problematic pages can still continue to analysis.
+ *
+ * @param {import('playwright').Page} page
+ * @param {{ networkIdleTimeoutMs?: number, stabilityTimeoutMs?: number, sampleIntervalMs?: number }} [opts]
+ */
+export async function waitForPageSettled(page, opts = {}) {
+  const networkIdleTimeoutMs = Math.max(0, Number(opts.networkIdleTimeoutMs) || 0);
+  const stabilityTimeoutMs = Math.max(0, Number(opts.stabilityTimeoutMs) || 0);
+  const sampleIntervalMs = Math.max(100, Number(opts.sampleIntervalMs) || 250);
+
+  if (networkIdleTimeoutMs > 0) {
+    await page.waitForLoadState('networkidle', { timeout: networkIdleTimeoutMs }).catch(() => {});
+  }
+  if (stabilityTimeoutMs <= 0) return;
+
+  const deadline = Date.now() + stabilityTimeoutMs;
+  let previous = null;
+  let stableSamples = 0;
+
+  while (Date.now() < deadline) {
+    const sample = await sampleDomState(page).catch(() => null);
+    if (!sample) return;
+
+    if (previous &&
+      Math.abs(sample.height - previous.height) < 30 &&
+      Math.abs(sample.count - previous.count) < 5 &&
+      sample.url === previous.url) {
+      stableSamples++;
+      if (stableSamples >= 2) return;
+    } else {
+      stableSamples = 0;
+    }
+
+    previous = sample;
+    await page.waitForTimeout(Math.min(sampleIntervalMs, Math.max(0, deadline - Date.now()))).catch(() => {});
+  }
+}
+
+async function sampleDomState(page) {
+  return page.evaluate(() => ({
+    url:    location.href,
+    height: document.documentElement?.scrollHeight ?? document.body?.scrollHeight ?? 0,
+    count:  document.body ? document.body.querySelectorAll('*').length : 0,
+  }));
 }

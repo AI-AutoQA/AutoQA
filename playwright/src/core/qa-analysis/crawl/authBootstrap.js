@@ -26,9 +26,6 @@
  * heavily JS-customised gates.
  */
 
-import path from 'path';
-import fsp  from 'fs/promises';
-
 import { createFreshContext, navigateTo } from '../browser.js';
 import { attemptLoginOnPage }             from './authFlow.js';
 
@@ -70,7 +67,7 @@ const AUTH_TITLE_KEYWORDS = [
 const AUTH_BODY_KEYWORDS = [
   '로그인', '아이디', '비밀번호', '이메일로 로그인', '소셜 로그인',
   'sign in', 'log in', 'login with', 'continue with', 'sign in with',
-  'forgot password', '계정이 없으신가요', 'create account',
+  'forgot password', '계정이 없으신가요', '이미 계정', 'create account', 'already have an account',
   '본인 인증', 'otp', 'verification code', '인증번호',
 ];
 
@@ -248,6 +245,8 @@ async function _isAuthRequired(page, rootHost) {
  *   authenticatedSessionEstablished: boolean,
  *   storageStateGenerated:        boolean,
  *   storageStatePath:             string|null,
+ *   postAuthUrl:                  string|null,
+ *   authenticatedStartUrl:        string|null,
  *   crawlStartedAfterAuth:        boolean,
  *   stopReason:                   string|null,  - set only when crawl should NOT start
  * }>}
@@ -271,6 +270,8 @@ export async function runPreAuthBootstrap({
     authenticatedSessionEstablished: false,
     storageStateGenerated:         false,
     storageStatePath:              null,
+    postAuthUrl:                   null,
+    authenticatedStartUrl:         null,
     crawlStartedAfterAuth:         false,
     stopReason:                    null,
   };
@@ -301,12 +302,27 @@ export async function runPreAuthBootstrap({
     result.preAuthLoginUrl  = detection.loginUrl;
 
     if (!detection.required) {
-      console.log('[authBootstrap] no auth required — proceeding to BFS');
-      result.stopReason = null;
-      return result;
-    }
+      if (!credentials?.username || !credentials?.password) {
+        console.log('[authBootstrap] no auth required — proceeding to BFS');
+        result.stopReason = null;
+        return result;
+      }
 
-    console.log(`[authBootstrap] auth required detected: ${detection.reason}  loginUrl=${detection.loginUrl}`);
+      console.log('[authBootstrap] no auth wall detected — looking for a login entrypoint because credentials are available');
+      const entryResolved = await _resolveLoginEntryPoint(page, rootHost, credentials, authHints);
+      if (!entryResolved) {
+        console.log('[authBootstrap] no login entrypoint found — proceeding to BFS unauthenticated');
+        result.stopReason = null;
+        return result;
+      }
+
+      result.preAuthRequired = true;
+      result.preAuthReason   = 'auth_entrypoint_detected';
+      result.preAuthLoginUrl = page.url();
+      console.log(`[authBootstrap] login entrypoint reached: ${result.preAuthLoginUrl}`);
+    } else {
+      console.log(`[authBootstrap] auth required detected: ${detection.reason}  loginUrl=${detection.loginUrl}`);
+    }
 
     // ── Step 3: No credentials → stop gracefully ─────────────────────────────
     if (!credentials?.username || !credentials?.password) {
@@ -317,26 +333,22 @@ export async function runPreAuthBootstrap({
 
     // ── Step 4: Resolve actual login page ────────────────────────────────────
     // If the landing page has no login form (e.g. portal homepage detected by
-    // keyword signal), try to navigate to a login link before attempting login.
+    // keyword signal), navigate to the login page before attempting login.
+    //
+    // Priority:
+    //   1. credentials.loginUrl  — explicitly provided by the user (highest priority)
+    //   2. authHints.loginUrlPattern — hint-based nav-link search on the current page
+    //
     // This handles sites like Naver where the login form lives on a sub-host
-    // (nid.naver.com) reachable via a nav link.
+    // (nid.naver.com) reachable via a nav link, as well as sites where the
+    // user already knows the exact login URL.
     const hasLoginForm = await _hasLoginForm(page);
     if (!hasLoginForm) {
-      console.log('[authBootstrap] no login form on landing page — searching for login link …');
-      const loginLink = await _findLoginNavLink(page, authHints?.loginUrlPattern ?? null);
-      if (loginLink) {
-        console.log(`[authBootstrap] navigating to login link: ${loginLink}`);
-        try {
-          await page.goto(loginLink, { waitUntil: 'load', timeout: 15_000 });
-          await _stabilize(page, 5_000);
-          const newUrl = page.url();
-          console.log(`[authBootstrap] login page loaded: ${newUrl}`);
-          result.preAuthLoginUrl = newUrl;
-        } catch (navErr) {
-          console.log(`[authBootstrap] login link navigation failed: ${navErr.message}`);
-        }
+      const entryResolved = await _resolveLoginEntryPoint(page, rootHost, credentials, authHints);
+      if (entryResolved) {
+        result.preAuthLoginUrl = page.url();
       } else {
-        console.log('[authBootstrap] no login link found — login attempt may fail');
+        console.log('[authBootstrap] no login form or login entrypoint found — login attempt may fail');
       }
     }
 
@@ -360,6 +372,8 @@ export async function runPreAuthBootstrap({
       result.authenticatedSessionEstablished = true;
       result.storageStateGenerated         = true;
       result.storageStatePath              = loginResult.storageStatePath;
+      result.postAuthUrl                   = page.url();
+      result.authenticatedStartUrl         = page.url();
       result.crawlStartedAfterAuth         = true;
       result.stopReason                    = null;
       console.log(`[authBootstrap] ✓ login succeeded on ${authHostForLog} — session saved`);
@@ -391,6 +405,131 @@ export async function runPreAuthBootstrap({
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
+async function _resolveLoginEntryPoint(page, rootHost, credentials, authHints) {
+  if (await _hasLoginForm(page)) return true;
+
+  const directLoginUrl = _toAbsoluteHttpUrl(credentials?.loginUrl, page.url());
+  if (directLoginUrl) {
+    console.log(`[authBootstrap] navigating to credentials.loginUrl: ${directLoginUrl}`);
+    if (await _navigateToLoginSurface(page, directLoginUrl, rootHost, 'credentials.loginUrl')) return true;
+  }
+
+  console.log('[authBootstrap] searching for login link …');
+  const loginLink = await _findLoginNavLink(page, authHints?.loginUrlPattern ?? null);
+  if (loginLink) {
+    console.log(`[authBootstrap] navigating to login link: ${loginLink}`);
+    if (await _navigateToLoginSurface(page, loginLink, rootHost, 'login link')) return true;
+  }
+
+  console.log('[authBootstrap] searching for login button …');
+  return _clickLoginEntryControl(page, rootHost);
+}
+
+async function _navigateToLoginSurface(page, url, rootHost, label, { requireLoginForm = false } = {}) {
+  try {
+    await page.goto(url, { waitUntil: 'load', timeout: 15_000 });
+    const newUrl = page.url();
+    console.log(`[authBootstrap] ${label} loaded: ${newUrl}`);
+
+    // waitForSelector is more reliable than networkidle for SPAs.
+    // SPAs hydrate from the bundled JS (no new HTTP requests), so networkidle
+    // fires before form elements are rendered into the DOM — especially on
+    // resource-constrained Fargate tasks where JS execution is slower.
+    const LOGIN_FORM_SELECTOR =
+      'input[type="password"], input[type="email"], ' +
+      'input[autocomplete="email"], input[autocomplete="username"], ' +
+      'input[name="email"], input[name="username"], input[name="id"], input[name="loginId"]';
+    const hasLoginForm = await page
+      .waitForSelector(LOGIN_FORM_SELECTOR, { timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+
+    return hasLoginForm || (!requireLoginForm && _urlLooksAuth(newUrl, rootHost));
+  } catch (navErr) {
+    console.log(`[authBootstrap] ${label} navigation failed: ${navErr.message}`);
+    return false;
+  }
+}
+
+function _toAbsoluteHttpUrl(value, baseUrl) {
+  if (!value || typeof value !== 'string') return null;
+  try {
+    const url = new URL(value.trim(), baseUrl);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function _urlLooksAuth(url, rootHost) {
+  try {
+    const parsed = new URL(url);
+    if (AUTH_PATH_PATTERNS.some((p) => p.test(parsed.pathname))) return true;
+    return parsed.hostname !== rootHost && AUTH_HOST_PATTERNS.some((p) => p.test(parsed.hostname));
+  } catch {
+    return false;
+  }
+}
+
+async function _clickLoginEntryControl(page, rootHost) {
+  const selectors = [
+    'button:has-text("이미 계정")',
+    '[role="button"]:has-text("이미 계정")',
+    'a:has-text("이미 계정")',
+    'button:has-text("로그인")',
+    '[role="button"]:has-text("로그인")',
+    'a:has-text("로그인")',
+    'button:has-text("Sign in")',
+    'button:has-text("Sign In")',
+    'button:has-text("Log in")',
+    'button:has-text("Login")',
+    '[role="button"]:has-text("Sign in")',
+    '[role="button"]:has-text("Login")',
+    'a:has-text("Sign in")',
+    'a:has-text("Login")',
+    'button:has-text("Already have")',
+    '[role="button"]:has-text("Already have")',
+    'a:has-text("Already have")',
+  ];
+
+  for (const selector of selectors) {
+    try {
+      const target = page.locator(selector).first();
+      if ((await target.count()) === 0 || !(await target.isVisible())) continue;
+
+      const beforeUrl = page.url();
+      console.log(`[authBootstrap] clicking login entrypoint: ${selector}`);
+      await target.click({ timeout: 8_000 });
+      await Promise.race([
+        page.waitForURL((url) => _stripHash(url.href) !== _stripHash(beforeUrl), { timeout: 5_000 }).catch(() => null),
+        page.waitForSelector('input[type="password"]', { timeout: 5_000 }).catch(() => null),
+        page.waitForTimeout(1_200),
+      ]);
+      await _stabilize(page, 3_000);
+
+      const currentUrl = page.url();
+      if ((await _hasLoginForm(page)) || _urlLooksAuth(currentUrl, rootHost) || _stripHash(currentUrl) !== _stripHash(beforeUrl)) {
+        console.log(`[authBootstrap] login entrypoint click reached: ${currentUrl}`);
+        return true;
+      }
+    } catch (err) {
+      console.log(`[authBootstrap] login entrypoint click failed (${selector}): ${err.message}`);
+    }
+  }
+
+  return false;
+}
+
+function _stripHash(url) {
+  try {
+    const parsed = new URL(url);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
+}
+
 /**
  * Returns true if the current page has a visible login form
  * (password input OR common username/email input).
@@ -419,6 +558,11 @@ async function _hasLoginForm(page) {
  * @param {string|null} hintPattern  - optional substring from authHints.loginUrlPattern
  */
 async function _findLoginNavLink(page, hintPattern) {
+  // Wait for anchor links to be rendered by the SPA before reading the DOM.
+  // networkidle alone is not sufficient: SPAs can hydrate from cached JS
+  // without any new HTTP requests, so networkidle fires before nav links appear.
+  await page.waitForSelector('a[href]', { timeout: 5_000 }).catch(() => {});
+
   return page.evaluate((hint) => {
     const LOGIN_PATTERNS = [
       /\/login/i, /\/signin/i, /\/sign[-_]in/i,
@@ -427,6 +571,9 @@ async function _findLoginNavLink(page, hintPattern) {
       // Common Korean auth sub-hosts
       /nid\./i, /accounts\./i, /id\./i, /passport\./i,
     ];
+    const LOGIN_TEXT_PATTERNS = [
+      /로그인/i, /이미\s*계정/i, /sign\s*in/i, /log\s*in/i, /login/i, /already\s+have/i,
+    ];
 
     const anchors = Array.from(document.querySelectorAll('a[href]'));
     const candidates = [];
@@ -434,11 +581,12 @@ async function _findLoginNavLink(page, hintPattern) {
     for (const a of anchors) {
       const href = a.href || '';
       if (!href.startsWith('http')) continue;
+      const text = (a.textContent || '').trim();
 
       // Prefer hint pattern when provided
       if (hint && href.includes(hint)) return href;
 
-      if (LOGIN_PATTERNS.some((p) => p.test(href))) {
+      if (LOGIN_PATTERNS.some((p) => p.test(href)) || LOGIN_TEXT_PATTERNS.some((p) => p.test(text))) {
         candidates.push(href);
       }
     }

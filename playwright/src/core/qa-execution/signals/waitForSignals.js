@@ -2,6 +2,7 @@ import { observeUrlChanged }    from './observeUrlChanged.js';
 import { observeDomChanged }    from './observeDomChanged.js';
 import { observeNetworkRequest } from './observeNetworkRequest.js';
 import { observeScrollChanged }  from './observeScrollChanged.js';
+import { observePopup }          from './observePopup.js';
 
 const DEFAULT_TIMEOUTS = {
   urlChanged:         8000,
@@ -9,6 +10,8 @@ const DEFAULT_TIMEOUTS = {
   domChanged:         5000,
   domChangedOptional: 5000,
   networkRequest:     8000,
+  popupOpened:        8000,
+  popupUrlContains:   8000,
   scrollChanged:      3000,
   elementVisible:     5000,
 };
@@ -56,7 +59,7 @@ export async function collectSignals(observations) {
     observations.map(async ({ type, required, promise }) => {
       const detail  = await promise;
       const observed = detail?.observed ?? false;
-      const passed   = !required || observed;
+      const passed   = !required || (observed && detail?.passed !== false);
       return { type, required, observed, passed, detail };
     }),
   );
@@ -78,6 +81,10 @@ function buildObservationPromise(page, signal, urlBefore, timeout) {
 
     case 'networkRequest':
       return observeNetworkRequest(page, signal.urlContains ?? null, timeout);
+
+    case 'popupOpened':
+    case 'popupUrlContains':
+      return observePopup(page, signal, timeout);
 
     case 'scrollChanged':
       return observeScrollChanged(page, timeout);

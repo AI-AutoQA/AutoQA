@@ -2,10 +2,14 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import Button from '@/components/common/Button'
 import Input from '@/components/common/Input'
+import { authApi } from '@/api/authApi'
+import { useAuthStore } from '@/store/authStore'
 
 export default function LoginPage() {
   const navigate = useNavigate()
-  const [form, setForm] = useState({ email: '', password: '' })
+  const setAccessToken = useAuthStore((s) => s.setAccessToken)
+  const setUsername = useAuthStore((s) => s.setUsername)
+  const [form, setForm] = useState({ username: '', password: '' })
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -14,39 +18,43 @@ export default function LoginPage() {
     setError('')
     setLoading(true)
     try {
-      // TODO: 로그인 API 연동
+      const data = await authApi.login(form.username, form.password)
+      setAccessToken(data.accessToken)
+      setUsername(form.username)
       navigate('/main')
-    } catch {
-      setError('이메일 또는 비밀번호가 올바르지 않습니다.')
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : '아이디 또는 비밀번호가 올바르지 않습니다.',
+      )
     } finally {
       setLoading(false)
     }
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex flex-col gap-5">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">로그인</h2>
-        <p className="text-sm text-slate-500 mt-1">계정에 로그인하세요</p>
-      </div>
+    <form onSubmit={handleSubmit} className="flex flex-col">
+      <h1 className="mb-3 text-center text-4xl font-extrabold tracking-tight text-white">
+        로그인
+      </h1>
 
       {error && (
-        <div className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+        <div className="mb-3 rounded-xl bg-[rgba(255,134,153,0.08)] px-4 py-3 text-sm text-status-err shadow-[inset_0_0_0_1px_rgba(255,134,153,0.3)]">
           {error}
         </div>
       )}
 
-      <Input
-        label="이메일"
-        type="email"
-        placeholder="name@example.com"
-        value={form.email}
-        onChange={(e) => setForm({ ...form, email: e.target.value })}
-        required
-        autoComplete="email"
-      />
-
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-2.5">
+        <Input
+          label="아이디"
+          type="text"
+          placeholder="tony_stark"
+          value={form.username}
+          onChange={(e) => setForm({ ...form, username: e.target.value })}
+          required
+          autoComplete="username"
+        />
         <Input
           label="비밀번호"
           type="password"
@@ -56,33 +64,28 @@ export default function LoginPage() {
           required
           autoComplete="current-password"
         />
-        <div className="flex justify-end gap-3">
-          <Link
-            to="/forgot-id"
-            className="text-xs text-slate-500 hover:text-slate-700 hover:underline"
-          >
-            아이디 찾기
-          </Link>
-          <span className="text-xs text-slate-300">|</span>
-          <Link
-            to="/forgot-password"
-            className="text-xs text-brand-600 hover:text-brand-700 hover:underline"
-          >
-            비밀번호를 잊으셨나요?
-          </Link>
-        </div>
       </div>
 
-      <Button type="submit" fullWidth loading={loading}>
-        로그인
-      </Button>
+      <div className="mt-3">
+        <Button type="submit" fullWidth size="lg" loading={loading}>
+          로그인
+        </Button>
+      </div>
 
-      <p className="text-center text-sm text-slate-500">
-        계정이 없으신가요?{' '}
-        <Link to="/signup" className="text-brand-600 font-medium hover:underline">
-          회원가입
+      <div className="mt-2.5 flex justify-between text-sm font-semibold">
+        <Link
+          to="/forgot-id"
+          className="text-ink-soft transition-colors hover:text-white"
+        >
+          ID · PW 찾기
         </Link>
-      </p>
+        <Link
+          to="/signup"
+          className="text-ink-soft transition-colors hover:text-white"
+        >
+          회원가입 →
+        </Link>
+      </div>
     </form>
   )
 }

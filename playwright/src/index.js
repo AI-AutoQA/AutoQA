@@ -4,7 +4,8 @@
  * Unified entry point for the AutoQA Playwright service.
  * Starts:
  *   1. The Express HTTP API on PORT (default 3001).
- *   2. (Optional) The SQS poller — only when SQS_QUEUE_URL is set.
+ *   2. (Optional) SQS pollers for SQS_QUEUE_URL, ANALYZE_QUEUE_URL,
+ *      and EXECUTE_QUEUE_URL when configured.
  *
  * Graceful shutdown stops the SQS loop and closes the HTTP server.
  */
@@ -41,15 +42,35 @@ httpServer.on('error', (err) => {
 // ── Optional: SQS worker ────────────────────────────────────────────────────
 let stopWorker = () => {};
 
-if (process.env.SQS_QUEUE_URL) {
+const queueConfigs = resolveQueueConfigs();
+
+if (queueConfigs.length > 0) {
   const { poll, stopPolling } = await import('./worker/sqsConsumer.js');
   stopWorker = stopPolling;
-  poll().catch((err) => {
-    console.error('[WORKER] 폴링 치명적 오류:', err.message);
-    process.exit(1);
-  });
+
+  for (const config of queueConfigs) {
+    poll(config).catch((err) => {
+      console.error(`[WORKER:${config.queueName}] 폴링 치명적 오류:`, err.message);
+      process.exit(1);
+    });
+  }
 } else {
-  console.log('[WORKER] SQS_QUEUE_URL 미설정 — SQS 폴러는 비활성화됩니다 (HTTP 서버만 실행).');
+  console.log('[WORKER] SQS_QUEUE_URL/ANALYZE_QUEUE_URL/EXECUTE_QUEUE_URL 미설정 — SQS 폴러는 비활성화됩니다 (HTTP 서버만 실행).');
+}
+
+function resolveQueueConfigs() {
+  const candidates = [
+    { queueName: 'legacy', queueUrl: process.env.SQS_QUEUE_URL },
+    { queueName: 'analyze', queueUrl: process.env.ANALYZE_QUEUE_URL || process.env.SQS_ANALYZE_QUEUE_URL },
+    { queueName: 'execute', queueUrl: process.env.EXECUTE_QUEUE_URL || process.env.SQS_EXECUTE_QUEUE_URL },
+  ];
+
+  const seen = new Set();
+  return candidates.filter(({ queueUrl }) => {
+    if (!queueUrl || seen.has(queueUrl)) return false;
+    seen.add(queueUrl);
+    return true;
+  });
 }
 
 // ── Graceful shutdown ───────────────────────────────────────────────────────

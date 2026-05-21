@@ -9,6 +9,7 @@
  *   POST /qa/run        — execute a QA scenario suite (qa-execution)
  *   POST /qa/validate   — validate a QA scenario suite
  *   GET  /qa/runs       — list past QA runs
+ *   GET  /artifacts/:id — list local analysis artifacts
  *   GET  /health        — health probe
  *
  * The `app.listen()` call lives in src/index.js so the factory can be
@@ -20,6 +21,7 @@ import { fileURLToPath } from 'url';
 import path from 'path';
 
 import analyzeRouter from './routes/analyze.js';
+import artifactsRouter from './routes/artifacts.js';
 import auditRouter   from './routes/audit.js';
 import crawlRouter   from './routes/crawl.js';
 import qaRouter      from './routes/qa.js';
@@ -42,6 +44,7 @@ export function createApp() {
   });
 
   app.use('/', analyzeRouter);
+  app.use('/', artifactsRouter);
   app.use('/', auditRouter);
   app.use('/', crawlRouter);
   app.use('/', qaRouter);

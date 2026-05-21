@@ -63,6 +63,33 @@ npx playwright install chromium
 npm start
 ```
 
+#### Playwright 디버깅 도구 활용
+
+| 도구 | 우리 서비스 활용 | 주의점 |
+|---|---|---|
+| Playwright Inspector | QA 실행 실패 시 locator, actionability, timeout 원인 확인 | 운영 Worker에서는 사용하지 않고 로컬 재현에서만 사용 |
+| Playwright Codegen | 대상 사이트의 안정적인 locator 후보(`getByRole`, `getByLabel`, `data-testid`)를 빠르게 확인 | 생성 코드를 그대로 커밋하지 말고 시나리오/selector 개선 참고 자료로 사용 |
+| Chrome DevTools | 네트워크/렌더링/CSP/iframe/CAPTCHA 챌린지 원인 분석 | CAPTCHA나 봇 방지 우회 목적이 아니라 진단/수동 검증 판단에만 사용 |
+
+예시:
+
+```bash
+cd playwright
+npx playwright codegen https://www.google.com
+```
+
+분석 Worker의 관련 안전 옵션:
+
+| 옵션 | 기본값 | 설명 |
+|---|---|---|
+| `RESPECT_ROBOTS_TXT` | `true` | 크롤 시 `robots.txt` Disallow URL을 탐색하지 않음 |
+| `CRAWL_REQUEST_DELAY_MS` | `750` | 같은 frontier 안에서 페이지 분석 시작 시점 분산 |
+| `BLOCK_ANALYSIS_RESOURCES` | `false` | 비시각 대량 점검에서만 이미지/폰트/미디어 차단 |
+| `STOP_ON_AUTOMATION_CHALLENGE` | `true` | CAPTCHA/Turnstile/브라우저 검증 감지 시 자동화를 중단하고 수동 확인 필요로 기록 |
+| `QA_STOP_ON_AUTOMATION_CHALLENGE` | `true` | QA 시나리오 실행 중 챌린지 감지 시 해당 step을 실패 처리 |
+
+작업 단위로는 `crawlOptions.respectRobotsTxt`, `crawlOptions.requestDelayMs`, `crawlOptions.blockResources`를 함께 내려 환경변수 기본값을 조정할 수 있습니다.
+
 ### AI 서버
 
 ```bash
@@ -90,15 +117,20 @@ uvicorn app.main:app --reload --port 8000
 
 ---
 
-## LocalStack SQS/SNS 확인
+## LocalStack SQS 확인
 
 ```bash
 # 큐 목록 확인
 aws --endpoint-url=http://localhost:4566 sqs list-queues --region ap-northeast-2
 
-# 메시지 수신 테스트
+# 분석 요청 큐 테스트
 aws --endpoint-url=http://localhost:4566 sqs receive-message \
-  --queue-url http://localhost:4566/000000000000/autoqa-jobs \
+  --queue-url http://localhost:4566/000000000000/qa-analysis-queue \
+  --region ap-northeast-2
+
+# 실행 요청 큐 테스트
+aws --endpoint-url=http://localhost:4566 sqs receive-message \
+  --queue-url http://localhost:4566/000000000000/qa-execute-queue \
   --region ap-northeast-2
 ```
 

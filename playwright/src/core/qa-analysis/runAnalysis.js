@@ -2,7 +2,7 @@
  * core/runAnalysis.js
  *
  * Orchestrates a single-page analysis: Phase 1 (DOM extraction + trigger
- * exploration) → graph update → Phase 3 (URL extraction + pre-flight).
+      if (result.newNodes?.length > 0 || result.mutationCount > 0 || result.domChanged || result.modalOpened || result.dropdownOpened || result.tabChanged) changedCount++;
  *
  * One URL in → artifacts + graph update out.
  * Does NOT recurse into discovered URLs — that is crawlRunner's job.
@@ -11,22 +11,21 @@
 import fs   from 'fs/promises';
 import path from 'path';
 
-import { launchBrowser, createFreshContext, navigateTo } from './browser.js';
+import { launchBrowser, createFreshContext, navigateTo, waitForPageSettled } from './browser.js';
 
-import { MUTATION_TRACKER_SCRIPT,
-         installMutationTracker,
-         resetMutations }                                from './phase1/mutationTracker.js';
 import { stabilizePage }                                 from './phase1/pageStabilizer.js';
+import { detectIntroOverlayForAnalysis,
+         dismissIntroOverlayForAnalysis }                from './phase1/introOverlayDetector.js';
 import { installPopupAutoCloser }                        from '../shared/popupDismisser.js';
 import { checkRenderReadiness,
+         detectAutomationChallenge,
          inspectFrames }                                 from './phase1/renderReadinessChecker.js';
 import { extractStaticNodes,
          getPageMeta,
          getPageLinks,
-         extractStaticNodesLite }                        from './phase1/staticAnalysis.js';
-import { findTriggerCandidates, assignProbeTiers, groupAndSampleCandidates } from './phase1/triggerDiscovery.js';
-import { runTriggersParallel }                           from './phase1/parallelTriggerRunner.js';
-import { detectAutoDynamicRegions }                      from './phase1/autoDynamicDetector.js';
+         extractStaticNodesLite,
+         extractStaticNodesLocatorFallback,
+         extractStaticNodesCdpSnapshotFallback }         from './phase1/staticAnalysis.js';
 import { installNavigationDefense,
          lockNavigationDefense,
          getDefenseState,
@@ -35,7 +34,7 @@ import { installNavigationDefense,
 import { computePhase1Quality,
          buildHumanReadableNotes,
          selectAnnotationNodes }                         from './phase1/analysisQuality.js';
-import { buildCompactReport }                            from './phase1/compactOutput.js';
+import { buildAnalysisSummary, buildCompactReport }                          from './phase1/compactOutput.js';
 
 import { annotateScreenshot }                            from './annotate.js';
 import { classifyNodes, buildLegend }                    from './functionalClassifier.js';
@@ -60,18 +59,9 @@ import { findNode, upsertNode, upsertEdge,
 import { request as playwrightRequest }                  from 'playwright';
 
 const CONFIG = {
-  MAX_TRIGGERS:                   parseInt(process.env.MAX_TRIGGERS        || '10',  10),
   ANNOTATION_LIMIT:               parseInt(process.env.ANNOTATION_LIMIT    || '400', 10),
   MAX_URLS:                       parseInt(process.env.MAX_URLS            || '50',  10),
   MAX_REACHABILITY_CHECKS:        parseInt(process.env.MAX_CHECKS          || '20',  10),
-  MAX_PARALLEL_TRIGGER_WORKERS:   parseInt(process.env.MAX_PARALLEL_WORKERS || '4',   10),
-  // 'changedRegion' (default) clips the trigger screenshot to the mutated area only
-  TRIGGER_SCREENSHOT_MODE:        process.env.TRIGGER_SCREENSHOT_MODE      || 'changedRegion',
-  DETECT_AUTO_DYNAMIC:            process.env.DETECT_AUTO_DYNAMIC          !== 'false',
-  AUTO_DYNAMIC_OBSERVATION_MS:    parseInt(process.env.AUTO_DYNAMIC_OBSERVATION_MS  || '3000', 10),
-  AUTO_DYNAMIC_OVERLAP_THRESHOLD: parseFloat(process.env.AUTO_DYNAMIC_OVERLAP_THRESHOLD || '0.3'),
-  // Pauses CSS animations during trigger execution to reduce mutation noise
-  FREEZE_CSS_DURING_TRIGGERS:     process.env.FREEZE_CSS_TRIGGERS          === 'true',
   AUTH_DETECTION_ENABLED:         process.env.AUTH_DETECTION_ENABLED       !== 'false',
   AUTH_SCORE_THRESHOLD:           parseInt(process.env.AUTH_SCORE_THRESHOLD || '5', 10),
   AUTH_MAYBE_THRESHOLD:           parseInt(process.env.AUTH_MAYBE_THRESHOLD || '3', 10),
@@ -94,12 +84,6 @@ const CONFIG = {
     debugFilter:                              process.env.DEBUG_LABEL_FILTER     === 'true',
   },
   MAX_PARALLEL_PREFLIGHT_CHECKS:  parseInt(process.env.MAX_PARALLEL_PREFLIGHT_CHECKS || '8', 10),
-  // Trigger grouping: candidates are de-duped by structural signature before execution
-  MAX_TRIGGER_GROUPS_PER_PAGE:    parseInt(process.env.MAX_TRIGGER_GROUPS  || '12', 10),
-  MAX_TRIGGER_REPS_PER_GROUP:     parseInt(process.env.MAX_TRIGGER_REPS    || '3',  10),
-  // 'on_delta' (default) only screenshots triggers that produce meaningful DOM changes
-  TRIGGER_SCREENSHOT_POLICY:      process.env.TRIGGER_SCREENSHOT_POLICY    || 'on_delta',
-  TRIGGER_MIN_DELTA_SCORE:        parseInt(process.env.TRIGGER_MIN_DELTA   || '1',  10),
   // addInitScript-based nav defense — patches pushState/location.assign/etc. to
   // block SPA navigation after the analysis lock is activated
   NAV_DEFENSE_ENABLED:            process.env.NAV_DEFENSE_ENABLED          !== 'false',
@@ -113,6 +97,12 @@ const CONFIG = {
   POST_AUTH_READY_QUIET_WINDOW_MS:        parseInt(process.env.POST_AUTH_READY_QUIET_WINDOW || '600',   10),
   MIN_EVALUATE_SUCCESSES_BEFORE_ANALYSIS: parseInt(process.env.MIN_EVALUATE_SUCCESSES       || '2',     10),
   MAX_POST_AUTH_READINESS_WAIT_MS:        parseInt(process.env.MAX_POST_AUTH_READINESS_WAIT  || '12000', 10),
+  POST_AUTH_MAX_EVALUATE_FAILURES:        parseInt(process.env.POST_AUTH_MAX_EVALUATE_FAILURES || '5',   10),
+  AUTOMATION_CHALLENGE_DETECTION_ENABLED: process.env.AUTOMATION_CHALLENGE_DETECTION !== 'false',
+  STOP_ON_AUTOMATION_CHALLENGE: process.env.STOP_ON_AUTOMATION_CHALLENGE !== 'false',
+  NAV_TRIGGER_DISCOVERY_ENABLED: process.env.NAV_TRIGGER_DISCOVERY !== 'false',
+  MAX_NAV_TRIGGER_PROBES:        parseInt(process.env.MAX_NAV_TRIGGER_PROBES || '6', 10),
+  NAV_TRIGGER_TIMEOUT_MS:        parseInt(process.env.NAV_TRIGGER_TIMEOUT_MS || '8000', 10),
   // Attempt one fresh-context retry when DOM extraction returns 0 nodes
   ANALYSIS_RETRY_ON_EMPTY_DOM:    process.env.ANALYSIS_RETRY_ON_EMPTY_DOM !== 'false',
   // Output mode: 'compact' (default, QA-oriented) | 'debug' (full extraction detail)
@@ -127,7 +117,7 @@ const CONFIG = {
  * @param {{ jobId: string, originalUrl: string, requestUrl: string }} params
  *   originalUrl — defines the root exploration scope (rootHost)
  *   requestUrl  — the specific page being analyzed in this execution
- * @returns {Promise<{ outputPath: string, currentPageStatus: string, summary: object }>}
+ * @returns {Promise<{ outputPath: string, currentPageStatus: string, finalReport?: object, summary: object }>}
  */
 export async function runAnalysis({
   jobId,
@@ -143,21 +133,17 @@ export async function runAnalysis({
   sharedGraph      = null,
   pageOutDir       = null,
   storageStatePath = null,
+  blockResources   = null,
   // ── Async worker count overrides (null → fall back to CONFIG / env defaults) ─
-  // maxParallelTriggers:       concurrent trigger workers for this page
   // maxParallelPreflightChecks: concurrent preflight HTTP checks for this page
-  maxParallelTriggers       = null,
   maxParallelPreflightChecks = null,
 }) {
   // Resolve effective worker counts: request-level override > env default
-  const effectiveMaxTriggerWorkers  = maxParallelTriggers       ?? CONFIG.MAX_PARALLEL_TRIGGER_WORKERS;
   const effectiveMaxPreflightChecks = maxParallelPreflightChecks ?? CONFIG.MAX_PARALLEL_PREFLIGHT_CHECKS;
   const outDir        = pageOutDir ?? jobOutputDir(jobId);
-  const trigResultDir = path.join(outDir, 'trigger-results');
   const startedAt     = new Date().toISOString();
 
-  await fs.mkdir(outDir,        { recursive: true });
-  await fs.mkdir(trigResultDir, { recursive: true });
+  await fs.mkdir(outDir, { recursive: true });
 
   const rootHost    = new URL(originalUrl).hostname;
   const requestHost = new URL(requestUrl).hostname;
@@ -166,7 +152,7 @@ export async function runAnalysis({
 
   // Scope guard — requestHost must match rootHost exactly (no subdomain expansion)
   if (requestHost !== rootHost) {
-    const stopReason = `request host ${requestHost} does not match root host ${rootHost}`;
+    const stopReason = `요청 호스트 ${requestHost}가 루트 호스트 ${rootHost}와 일치하지 않습니다`;
     console.log(`[scope] STOP — ${stopReason}`);
 
     const stoppedReport = {
@@ -200,6 +186,7 @@ export async function runAnalysis({
       rootHost,
       requestHost,
       reason:            stopReason,
+      offendingUrl:      requestUrl,
       summary:           { phase1: null, phase3: null, graphUpdate: null },
     };
   }
@@ -266,6 +253,8 @@ export async function runAnalysis({
   // In crawl mode (sharedBrowser provided) we must NOT close it when we are done.
   let browser      = sharedBrowser ?? null;
   let _ownsBrowser = !sharedBrowser;
+  let baseCtx      = null;
+  let baseCtxClosed = false;
   if (!browser) {
     browser      = await launchBrowser();
     _ownsBrowser = true;
@@ -290,15 +279,14 @@ export async function runAnalysis({
     let linksExtractedAtUrl       = null;
     let linksExtractedAtTime      = null;
     let postAuthDomProbeResult    = null;
+    let preferCdpSnapshotExtraction = false;
 
-    const baseCtx  = await createFreshContext(browser, { storageState: storageStatePath });
-    await baseCtx.addInitScript(MUTATION_TRACKER_SCRIPT);
+    baseCtx = await createFreshContext(browser, { storageState: storageStatePath, blockResources });
     // Nav defense starts in ALLOW mode — SPA can redirect freely during initial load
     if (navDefenseEnabled) await installNavigationDefense(baseCtx);
 
     const basePage = await baseCtx.newPage();
     await navigateTo(basePage, requestUrl);
-    await installMutationTracker(basePage);
 
     if (postAuthMode) {
       console.log('[post-auth] storageState active — waiting for URL to stabilize before analysis …');
@@ -325,14 +313,10 @@ export async function runAnalysis({
         console.log(`[post-auth] second-pass re-entry → ${reentryUrl}`);
         try {
           await basePage.goto(reentryUrl, { waitUntil: 'load', timeout: 35_000 });
-          await basePage.waitForLoadState('networkidle', { timeout: 6_000 }).catch(() => {});
-          await basePage.waitForTimeout(800);
+          await waitForPageSettled(basePage, { networkIdleTimeoutMs: 6_000, stabilityTimeoutMs: 2_000 });
           analysisContextReused = true;
           finalEffectiveAnalysisUrl = basePage.url();
           console.log(`[post-auth] re-entry complete — final URL: ${finalEffectiveAnalysisUrl}`);
-          await installMutationTracker(basePage).catch((err) => {
-            console.log(`[post-auth] mutation tracker re-install failed (${err.message})`);
-          });
         } catch (reentryErr) {
           console.log(`[post-auth] second-pass re-entry failed (${reentryErr.message}) — continuing with current page`);
         }
@@ -351,26 +335,96 @@ export async function runAnalysis({
           maxWaitMs:            CONFIG.MAX_POST_AUTH_READINESS_WAIT_MS,
           quietWindowMs:        CONFIG.POST_AUTH_READY_QUIET_WINDOW_MS,
           expectedUrl:          finalEffectiveAnalysisUrl,
+          maxEvaluateFailuresBeforeFallback: CONFIG.POST_AUTH_MAX_EVALUATE_FAILURES,
         });
         if (!postAuthDomProbeResult.ready) {
           console.log(`[post-auth-readiness] WARNING — DOM not ready: ${postAuthDomProbeResult.reason}`);
           if (!analysisQualityNote) {
-            analysisQualityNote =
-              `post-auth DOM readiness probe failed (${postAuthDomProbeResult.reason}); ` +
-              `evaluate failures=${postAuthDomProbeResult.evaluateFailures} — extraction may be empty`;
+            analysisQualityNote = postAuthDomProbeResult.preferCdpSnapshot
+              ? `post-auth evaluate context unstable (${postAuthDomProbeResult.reason}); CDP snapshot extraction preferred`
+              : `post-auth DOM readiness probe failed (${postAuthDomProbeResult.reason}); ` +
+                `evaluate failures=${postAuthDomProbeResult.evaluateFailures} — extraction may be empty`;
           }
         } else {
           console.log(`[post-auth-readiness] ready — score=${postAuthDomProbeResult.score} waited=${postAuthDomProbeResult.waitedMs}ms`);
         }
+        preferCdpSnapshotExtraction = postAuthDomProbeResult.preferCdpSnapshot === true;
       }
     }
 
     // Render readiness check — gates Phase 1 until the page has settled sufficiently
-    console.log('[render-readiness] checking …');
-    const readinessResult = await checkRenderReadiness(basePage);
+    let readinessResult;
+    if (preferCdpSnapshotExtraction) {
+      console.log('[render-readiness] skipped — post-auth evaluate context is unstable; CDP snapshot fallback preferred');
+      readinessResult = {
+        degradedMode: true,
+        readinessScore: 0,
+        passedSignals: 0,
+        totalSignals: 0,
+        message: 'skipped because post-auth evaluate context is unstable; CDP snapshot fallback preferred',
+        warnings: [postAuthDomProbeResult?.reason ?? 'post-auth evaluate context unstable'],
+      };
+    } else {
+      console.log('[render-readiness] checking …');
+      readinessResult = await checkRenderReadiness(basePage);
+    }
     if (CONFIG.OUTPUT_MODE !== 'compact') {
       await writeJson(path.join(outDir, 'render-readiness.json'), readinessResult);
     }
+
+    let automationChallenge = null;
+    if (CONFIG.AUTOMATION_CHALLENGE_DETECTION_ENABLED) {
+      automationChallenge = await detectAutomationChallenge(basePage);
+      if (automationChallenge.present) {
+        console.log(`[challenge] detected ${automationChallenge.challengeTypes.join(', ') || 'automation challenge'} — manual verification required`);
+        await writeJson(path.join(outDir, 'automation-challenge.json'), automationChallenge).catch(() => {});
+
+        if (CONFIG.STOP_ON_AUTOMATION_CHALLENGE) {
+          const jobDirName = path.basename(outDir);
+          const challengeScreenshot = path.join(outDir, 'challenge.png');
+          const challengeFinalUrl = (() => { try { return basePage.url(); } catch { return requestUrl; } })();
+          await basePage.screenshot({ path: challengeScreenshot, fullPage: false, animations: 'disabled' }).catch(() => {});
+          await baseCtx.close().catch(() => {});
+          baseCtxClosed = true;
+
+          const challengeReport = buildManualVerificationReport({
+            jobId,
+            startedAt,
+            originalUrl,
+            requestUrl,
+            rootHost,
+            requestHost,
+            finalUrl: challengeFinalUrl,
+            readinessResult,
+            automationChallenge,
+            jobDirName,
+          });
+          await writeJson(path.join(outDir, 'final-report.json'), challengeReport);
+          console.log(`[challenge] stopped → ${outDir}`);
+
+          return {
+            outputPath:              outDir,
+            finalReport:             challengeReport,
+            currentPageStatus:       'manual_verification_required',
+            originalUrl,
+            requestUrl,
+            rootHost,
+            requestHost,
+            reason:                  `자동화 차단 감지: ${automationChallenge.challengeTypes.join(', ') || '알 수 없는 유형'}`,
+            challengeScreenshotPath: challengeScreenshot,
+            nextQueueUrls:           [],
+            authGatedUrls:           [],
+            inputPage:               null,
+            summary: {
+              phase1: { automationChallenge, rawNodeCount: 0, finalLabeledNodeCount: 0 },
+              phase3: { discoveredUrlCount: 0, filteredUrlCount: 0, queueReadyCount: 0, holdCount: 0 },
+              graphUpdate: { inputNodeCreated: false, candidateNodeCreated: 0, graphEdgeCreatedCount: 0 },
+            },
+          };
+        }
+      }
+    }
+
     if (readinessResult.degradedMode) {
       console.log(`[render-readiness] DEGRADED — proceeding anyway: ${readinessResult.message}`);
       // In post-auth mode we have already performed the second-pass re-entry above,
@@ -379,19 +433,15 @@ export async function runAnalysis({
       if (!postAuthMode) {
         console.log('[render-readiness] waiting for current navigation to settle …');
         await basePage.waitForLoadState('domcontentloaded', { timeout: 12_000 }).catch(() => {});
-        await basePage.waitForTimeout(1_000).catch(() => {});
+        await waitForPageSettled(basePage, { networkIdleTimeoutMs: 3_000, stabilityTimeoutMs: 2_000 });
 
         console.log(`[render-readiness] re-navigating to ${requestUrl} for stable context …`);
         try {
           await basePage.goto(requestUrl, { waitUntil: 'load', timeout: 30_000 });
-          await basePage.waitForLoadState('networkidle', { timeout: 6_000 }).catch(() => {});
-          await basePage.waitForTimeout(1_000);
+          await waitForPageSettled(basePage, { networkIdleTimeoutMs: 6_000, stabilityTimeoutMs: 2_000 });
         } catch (navErr) {
           console.log(`[render-readiness] re-navigate failed (${navErr.message}) — continuing`);
         }
-        await installMutationTracker(basePage).catch((err) => {
-          console.log(`[render-readiness] tracker re-install failed (${err.message})`);
-        });
         console.log(`[render-readiness] stable context at: ${basePage.url()}`);
       } else {
         console.log('[render-readiness] skipping re-navigate (post-auth second-pass already performed)');
@@ -416,6 +466,45 @@ export async function runAnalysis({
       ` mediaPaused=${stabResult.pausedMediaCount} ok=${stabResult.stabilizationSucceeded}`
     );
 
+    // Intro overlay detection — 어떠한 side-effect 도 없는 1회 스냅샷.
+    // 이 메타는 compact report 의 pageReadiness.introOverlay 로 나가고
+    // AI 시나리오 생성기/실행기가 이를 참고해 첫 step 으로
+    // 인트로 대기 행동을 넣을지 결정한다.
+    let introOverlay = null;
+    try {
+      introOverlay = await detectIntroOverlayForAnalysis(basePage);
+      if (introOverlay?.present) {
+        console.log(
+          `[intro-overlay] 감지됨 type=${introOverlay.type}` +
+          ` cover=${(introOverlay.coverage * 100).toFixed(0)}%` +
+          (introOverlay.durationSec ? ` dur=${introOverlay.durationSec}s` : '') +
+          ` action=${introOverlay.recommendedAction}` +
+          (introOverlay.skipHints ? ` skipHints=${introOverlay.skipHints.length}` : '')
+        );
+
+        // 인트로를 적극적으로 끊고 대기 — 이게 없으면 DOM 추출과 baseline
+        // 스크린샷이 인트로에 가려진 미수화 상태에서 수행된다.
+        // recommendedWaitMs + 약간의 여유(1.5s) 로 상한 계산.
+        const dismissTimeout = Math.min(
+          (introOverlay.recommendedWaitMs ?? 5_000) + 1_500,
+          8_000,
+        );
+        const dismissResult = await dismissIntroOverlayForAnalysis(basePage, introOverlay, {
+          maxWaitMs: dismissTimeout,
+          log:       (m) => console.log(m),
+        });
+        console.log(
+          `[intro-overlay] dismiss 완료 — action=${dismissResult.action}` +
+          ` waited=${dismissResult.waitedMs}ms hidden=${dismissResult.hidden}`
+        );
+        await waitForPageSettled(basePage, { networkIdleTimeoutMs: 3_000, stabilityTimeoutMs: 2_000 });
+      } else {
+        console.log('[intro-overlay] 감지되지 않음');
+      }
+    } catch (introErr) {
+      console.log(`[intro-overlay] 처리 실패 (${introErr?.message ?? introErr}) — 계속`);
+    }
+
     // Install background popup auto-closer so modals that appear AFTER the
     // initial stabilization pass (e.g. delayed welcome coupons, cookie banners
     // triggered by scroll, late-init ad overlays) are cleared automatically
@@ -427,12 +516,6 @@ export async function runAnalysis({
       await writeJson(path.join(outDir, 'frame-summary.json'), frameSummary);
     }
     console.log(`[frames] ${frameSummary.totalFrameCount} frame(s) (${frameSummary.crossOriginCount} cross-origin, ${frameSummary.sameOriginCount} same-origin)`);
-
-    // Reset mutation baseline after stabilization (exclude stabilizer noise from auto-dynamic window)
-    await resetMutations(basePage).catch(async (err) => {
-      console.log(`[phase1] resetMutations failed (${err.message}) — re-installing tracker`);
-      await installMutationTracker(basePage).catch(() => {});
-    });
 
     const baselinePng = path.join(outDir, 'baseline.png');
 
@@ -450,13 +533,13 @@ export async function runAnalysis({
     try {
       if (dimensions.height > 15000 || dimensions.width > 8000) {
         console.log('[phase1] page too large for fullPage screenshot, using viewport screenshot');
-        await basePage.screenshot({ path: baselinePng, fullPage: false });
+        await basePage.screenshot({ path: baselinePng, fullPage: false, animations: 'disabled' });
       } else {
         try {
-          await basePage.screenshot({ path: baselinePng, fullPage: true });
+          await basePage.screenshot({ path: baselinePng, fullPage: true, animations: 'disabled' });
         } catch (err) {
           console.log(`[phase1] fullPage screenshot failed (${err.message}), retrying with viewport screenshot...`);
-          await basePage.screenshot({ path: baselinePng, fullPage: false });
+          await basePage.screenshot({ path: baselinePng, fullPage: false, animations: 'disabled' });
         }
       }
     } catch (screenshotErr) {
@@ -496,41 +579,70 @@ export async function runAnalysis({
       extractStaticNodes:   { degraded: false, reason: null },
       getPageLinks:         { degraded: false, reason: null },
     };
+    let liteExtractionUsed = false;
+    let locatorFallbackExtractionUsed = false;
+    let cdpSnapshotExtractionUsed = false;
 
     console.log('[phase1] extracting static nodes, metadata and links …');
-    const pageMeta = (await getPageMeta(basePage).catch((err) => {
-      if (_isNavErr(err)) {
-        const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
-        console.log(`[phase1] getPageMeta: ${msg} — using fallback`);
-        evaluateDegradation.getPageMeta = { degraded: true, reason: msg };
-        return null;
-      }
-      throw err;
-    })) ?? { finalUrl: requestUrl, title: '', description: '', lang: '', canonical: null,
-             ogUrl: null, viewport: null, robots: null, metaTags: [] };
+    let pageMeta = { finalUrl: finalEffectiveAnalysisUrl || requestUrl, title: '', description: '', lang: '', canonical: null,
+                     ogUrl: null, viewport: null, robots: null, metaTags: [] };
+    let nodeResult = { nodes: [], droppedNodes: [], visibilityMismatches: [] };
+    let pageLinks = { anchors: [], areas: [], formActions: [] };
 
-    const nodeResult = (await extractStaticNodes(basePage, CONFIG.NODE_FILTER).catch((err) => {
-      if (_isNavErr(err)) {
-        const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
-        console.log(`[phase1] extractStaticNodes: ${msg} — using empty result`);
-        evaluateDegradation.extractStaticNodes = { degraded: true, reason: msg };
-        return null;
+    if (preferCdpSnapshotExtraction) {
+      const reason = postAuthDomProbeResult?.reason ?? 'post-auth evaluate context unstable';
+      console.log(`[phase1-cdp] post-auth evaluate unstable — skipping JS DOM extraction and using CDP snapshot first (${reason})`);
+      evaluateDegradation.getPageMeta = { degraded: true, reason: `skipped_due_to_unstable_evaluate_context:${reason}` };
+      evaluateDegradation.extractStaticNodes = { degraded: true, reason: `cdp_snapshot_preferred:${reason}` };
+      evaluateDegradation.getPageLinks = { degraded: true, reason: `skipped_due_to_unstable_evaluate_context:${reason}` };
+      const cdpResult = await extractStaticNodesCdpSnapshotFallback(basePage);
+      if (cdpResult.nodes.length > 0) {
+        nodeResult = cdpResult;
+        cdpSnapshotExtractionUsed = true;
+        evaluateDegradation.extractStaticNodes.cdpSnapshotRecovery = true;
+        console.log(`[phase1-cdp] recovered ${cdpResult.nodes.length} nodes via early CDP DOMSnapshot (layout=${cdpResult.cdpSnapshotStats?.layoutCount ?? 0})`);
+      } else {
+        nodeResult = cdpResult;
+        console.log(`[phase1-cdp] early CDP snapshot yielded 0 nodes (${cdpResult.extractedVia}) — falling back to JS extraction`);
       }
-      throw err;
-    })) ?? { nodes: [], droppedNodes: [], visibilityMismatches: [] };
+    }
+
+    if (!cdpSnapshotExtractionUsed) {
+      pageMeta = (await getPageMeta(basePage).catch((err) => {
+        if (_isNavErr(err)) {
+          const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
+          console.log(`[phase1] getPageMeta: ${msg} — using fallback`);
+          evaluateDegradation.getPageMeta = { degraded: true, reason: msg };
+          return null;
+        }
+        throw err;
+      })) ?? pageMeta;
+
+      nodeResult = (await extractStaticNodes(basePage, CONFIG.NODE_FILTER).catch((err) => {
+        if (_isNavErr(err)) {
+          const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
+          console.log(`[phase1] extractStaticNodes: ${msg} — using empty result`);
+          evaluateDegradation.extractStaticNodes = { degraded: true, reason: msg };
+          return null;
+        }
+        throw err;
+      })) ?? { nodes: [], droppedNodes: [], visibilityMismatches: [] };
+    }
     // Record URL/time after static node extraction
     staticNodesExtractedAtUrl  = (() => { try { return basePage.url(); } catch { return finalEffectiveAnalysisUrl; } })();
     staticNodesExtractedAtTime = new Date().toISOString();
 
-    const pageLinks = (await getPageLinks(basePage).catch((err) => {
-      if (_isNavErr(err)) {
-        const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
-        console.log(`[phase1] getPageLinks: ${msg} — using empty result`);
-        evaluateDegradation.getPageLinks = { degraded: true, reason: msg };
-        return null;
-      }
-      throw err;
-    })) ?? { anchors: [], areas: [], formActions: [] };
+    if (!preferCdpSnapshotExtraction || !cdpSnapshotExtractionUsed) {
+      pageLinks = (await getPageLinks(basePage).catch((err) => {
+        if (_isNavErr(err)) {
+          const msg = `navigation mid-evaluate (${err.message.slice(0, 80)})`;
+          console.log(`[phase1] getPageLinks: ${msg} — using empty result`);
+          evaluateDegradation.getPageLinks = { degraded: true, reason: msg };
+          return null;
+        }
+        throw err;
+      })) ?? pageLinks;
+    }
     // Record URL/time after link extraction
     linksExtractedAtUrl  = (() => { try { return basePage.url(); } catch { return finalEffectiveAnalysisUrl; } })();
     linksExtractedAtTime = new Date().toISOString();
@@ -549,7 +661,6 @@ export async function runAnalysis({
     }
 
     // Lite-mode fallback: when full extraction degraded, try fast semantic-only extraction on same page.
-    let liteExtractionUsed = false;
     if (nodeResult.nodes.length === 0 && evaluateDegradation.extractStaticNodes.degraded) {
       console.log('[phase1-lite] full extraction degraded — trying lite semantic fallback on same page …');
       const liteResult = await extractStaticNodesLite(basePage);
@@ -564,7 +675,33 @@ export async function runAnalysis({
         evaluateDegradation.extractStaticNodes.liteRecovery = true;
         console.log(`[phase1-lite] recovered ${liteResult.nodes.length} semantic nodes via lite extraction`);
       } else {
-        console.log(`[phase1-lite] lite extraction also yielded 0 nodes (${liteResult.extractedVia}) — will try full retry`);
+        console.log(`[phase1-lite] lite extraction also yielded 0 nodes (${liteResult.extractedVia}) — trying locator fallback`);
+        const locatorResult = await extractStaticNodesLocatorFallback(basePage);
+        if (locatorResult.nodes.length > 0) {
+          nodeResult.nodes        = locatorResult.nodes;
+          nodeResult.droppedNodes = [];
+          nodeResult.extractedVia = locatorResult.extractedVia;
+          locatorFallbackExtractionUsed = true;
+          staticNodesExtractedAtUrl  = (() => { try { return basePage.url(); } catch { return finalEffectiveAnalysisUrl; } })();
+          staticNodesExtractedAtTime = new Date().toISOString();
+          evaluateDegradation.extractStaticNodes.locatorRecovery = true;
+          console.log(`[phase1-locator] recovered ${locatorResult.nodes.length} nodes via locator fallback (errors=${locatorResult.locatorErrors})`);
+        } else {
+          console.log(`[phase1-locator] locator fallback also yielded 0 nodes (errors=${locatorResult.locatorErrors}) — trying CDP snapshot fallback`);
+          const cdpResult = await extractStaticNodesCdpSnapshotFallback(basePage);
+          if (cdpResult.nodes.length > 0) {
+            nodeResult.nodes        = cdpResult.nodes;
+            nodeResult.droppedNodes = [];
+            nodeResult.extractedVia = cdpResult.extractedVia;
+            cdpSnapshotExtractionUsed = true;
+            staticNodesExtractedAtUrl  = (() => { try { return basePage.url(); } catch { return finalEffectiveAnalysisUrl; } })();
+            staticNodesExtractedAtTime = new Date().toISOString();
+            evaluateDegradation.extractStaticNodes.cdpSnapshotRecovery = true;
+            console.log(`[phase1-cdp] recovered ${cdpResult.nodes.length} nodes via CDP DOMSnapshot (layout=${cdpResult.cdpSnapshotStats?.layoutCount ?? 0})`);
+          } else {
+            console.log(`[phase1-cdp] CDP snapshot fallback also yielded 0 nodes (${cdpResult.extractedVia}) — will try full retry`);
+          }
+        }
       }
     }
 
@@ -595,7 +732,9 @@ export async function runAnalysis({
       ` nodes=${firstPassQuality.rawNodeCount} links=${firstPassQuality.totalLinks}` +
       ` domOk=${firstPassQuality.domExtractionSucceeded}` +
       (firstPassQuality.emptyResultCause ? ` cause=${firstPassQuality.emptyResultCause}` : '') +
-      (liteExtractionUsed ? ' [lite-mode]' : '')
+      (liteExtractionUsed ? ' [lite-mode]' : '') +
+      (locatorFallbackExtractionUsed ? ' [locator-fallback]' : '') +
+      (cdpSnapshotExtractionUsed ? ' [cdp-snapshot]' : '')
     );
 
     // Analysis retry — when first pass yielded 0 nodes, attempt once more in a fresh defended context
@@ -615,15 +754,13 @@ export async function runAnalysis({
 
       let retryCtx = null;
       try {
-        retryCtx = await createFreshContext(browser, { storageState: storageStatePath });
-        await retryCtx.addInitScript(MUTATION_TRACKER_SCRIPT);
+        retryCtx = await createFreshContext(browser, { storageState: storageStatePath, blockResources });
         if (navDefenseEnabled) {
           await installNavigationDefense(retryCtx);
         }
 
         const retryPage = await retryCtx.newPage();
         await navigateTo(retryPage, retryUrl);
-        await installMutationTracker(retryPage).catch(() => {});
 
         // Wait for URL to settle with a stricter quiet window
         const retryStability = await waitForPostAuthStability(retryPage, {
@@ -646,6 +783,7 @@ export async function runAnalysis({
           maxWaitMs:            CONFIG.MAX_POST_AUTH_READINESS_WAIT_MS,
           quietWindowMs:        CONFIG.POST_AUTH_READY_QUIET_WINDOW_MS,
           expectedUrl:          retryStability.finalUrl,
+          maxEvaluateFailuresBeforeFallback: CONFIG.POST_AUTH_MAX_EVALUATE_FAILURES,
         });
         console.log(`[phase1-retry] DOM probe: ready=${retryReadiness.ready} score=${retryReadiness.score}`);
 
@@ -657,7 +795,29 @@ export async function runAnalysis({
 
         // Re-extract DOM
         const retryMeta = await getPageMeta(retryPage).catch(() => null);
-        const retryNodeResult = await extractStaticNodes(retryPage, CONFIG.NODE_FILTER).catch(() => null);
+        let retryNodeResult = await extractStaticNodes(retryPage, CONFIG.NODE_FILTER).catch(() => null);
+        if ((retryNodeResult?.nodes?.length ?? 0) === 0) {
+          const retryLiteResult = await extractStaticNodesLite(retryPage).catch(() => null);
+          if ((retryLiteResult?.nodes?.length ?? 0) > 0) {
+            retryNodeResult = retryLiteResult;
+            liteExtractionUsed = true;
+            console.log(`[phase1-retry] lite fallback recovered ${retryLiteResult.nodes.length} nodes`);
+          } else {
+            const retryLocatorResult = await extractStaticNodesLocatorFallback(retryPage).catch(() => null);
+            if ((retryLocatorResult?.nodes?.length ?? 0) > 0) {
+              retryNodeResult = retryLocatorResult;
+              locatorFallbackExtractionUsed = true;
+              console.log(`[phase1-retry] locator fallback recovered ${retryLocatorResult.nodes.length} nodes (errors=${retryLocatorResult.locatorErrors ?? 0})`);
+            } else {
+              const retryCdpResult = await extractStaticNodesCdpSnapshotFallback(retryPage).catch(() => null);
+              if ((retryCdpResult?.nodes?.length ?? 0) > 0) {
+                retryNodeResult = retryCdpResult;
+                cdpSnapshotExtractionUsed = true;
+                console.log(`[phase1-retry] CDP snapshot fallback recovered ${retryCdpResult.nodes.length} nodes (layout=${retryCdpResult.cdpSnapshotStats?.layoutCount ?? 0})`);
+              }
+            }
+          }
+        }
         const retryLinks      = await getPageLinks(retryPage).catch(() => null);
 
         const retryNodes     = retryNodeResult?.nodes ?? [];
@@ -735,9 +895,12 @@ export async function runAnalysis({
     const finalUrl          = pageMeta.finalUrl || requestUrl;
     const finalRenderedHost = new URL(finalUrl).hostname;
     if (finalRenderedHost !== rootHost) {
-      const stopReason = `final rendered URL moved to ${finalRenderedHost}, outside root host ${rootHost}`;
+      const stopReason = `최종 렌더링된 URL이 ${finalRenderedHost}로 이동하여 루트 호스트 ${rootHost}를 벗어났습니다`;
       console.log(`[scope] STOP (redirect) — ${stopReason}`);
+      const domainBoundaryPng = path.join(outDir, 'baseline-annotated.png');
+      await basePage.screenshot({ path: domainBoundaryPng, fullPage: false, animations: 'disabled' }).catch(() => {});
       await baseCtx.close();
+      baseCtxClosed = true;
 
       const stoppedReport = {
         jobId,
@@ -763,14 +926,16 @@ export async function runAnalysis({
       await writeJson(path.join(outDir, 'final-report.json'), stoppedReport);
 
       return {
-        outputPath:        outDir,
-        currentPageStatus: 'stopped_redirect_out_of_scope',
+        outputPath:                   outDir,
+        currentPageStatus:            'stopped_redirect_out_of_scope',
         originalUrl,
         requestUrl,
         rootHost,
         requestHost,
-        reason:            stopReason,
-        summary:           { phase1: null, phase3: null, graphUpdate: null },
+        reason:                       stopReason,
+        offendingUrl:                 finalUrl,
+        domainBoundaryScreenshotPath: domainBoundaryPng,
+        summary:                      { phase1: null, phase3: null, graphUpdate: null },
       };
     }
 
@@ -862,131 +1027,38 @@ export async function runAnalysis({
       console.log(`[phase1] visibility-debug.json saved — ${visibilityMismatches.length} mismatch(es)`);
     }
 
-    console.log('[phase1] discovering trigger candidates …');
+    // ── Lightweight navigation trigger discovery ─────────────────────────────
+    // Heavy UI mutation exploration remains disabled. This pass only probes a
+    // tiny set of navigation-looking buttons/links in isolated contexts so SPA
+    // routes such as button-driven /login or /main can join the BFS queue.
 
-    // ── AUTO-DYNAMIC DETECTION: observe passive mutations before candidate scan ───
-    // The observation window (default 3 s) runs on the already-open basePage.
-    // No user interaction happens during this window.  The mutation tracker
-    // records any DOM changes caused purely by time-driven page logic.
-    // Detected regions are excluded from trigger candidates and from trigger
-    // result newNodes so banner/carousel noise is suppressed throughout Phase 1.
-    console.log(`[phase1] observing for auto-dynamic regions (${CONFIG.AUTO_DYNAMIC_OBSERVATION_MS}ms) …`);
-    const autoDynamicRegions = await detectAutoDynamicRegions(basePage, {
-      observationMs: CONFIG.AUTO_DYNAMIC_OBSERVATION_MS,
-      enabled:       CONFIG.DETECT_AUTO_DYNAMIC,
-    });
+    const allCandidates = CONFIG.NAV_TRIGGER_DISCOVERY_ENABLED
+      ? selectNavigationTriggerCandidates(allNodes, CONFIG.MAX_NAV_TRIGGER_PROBES)
+      : [];
+    let triggerResults = [];
+    const triggerMetrics = {
+      workers: 0, totalMs: 0, contextCreateMs: 0, navigateMs: 0,
+      runTriggerMs: 0, perTriggerMs: [],
+    };
 
-    const allCandidates = await findTriggerCandidates(
-      basePage, autoDynamicRegions, CONFIG.AUTO_DYNAMIC_OVERLAP_THRESHOLD);
-
-    // ── Tiered probe assignment + representative sampling ──────────────────────
-    // 1. Assign probe tier (deep / standard / lightweight) based on priority score
-    // 2. Group by structural signature; sample up to MAX_TRIGGER_REPS_PER_GROUP
-    //    representatives per group (auth-sensitive candidates are never dropped)
-    // 3. Apply absolute ceiling MAX_TRIGGERS after sampling
-    //
-    // This avoids running 30+ identical nav-bar buttons or repeated card buttons
-    // that all produce the same navigation-away result and waste 5–20 s each.
-    assignProbeTiers(allCandidates);
-    const sampledCandidates = groupAndSampleCandidates(allCandidates, {
-      maxGroups:   CONFIG.MAX_TRIGGER_GROUPS_PER_PAGE,
-      maxPerGroup: CONFIG.MAX_TRIGGER_REPS_PER_GROUP,
-    });
-    const candidates = sampledCandidates.slice(0, CONFIG.MAX_TRIGGERS);
-    const droppedByGroupSampling = allCandidates.length - sampledCandidates.length;
-
-    // Write auto-dynamic-regions.json (after findTriggerCandidates so
-    // excludedTriggerCount values are fully populated).
-    if (CONFIG.OUTPUT_MODE !== 'compact') {
-      await writeJson(path.join(outDir, 'auto-dynamic-regions.json'), {
-        detectionEnabled:  CONFIG.DETECT_AUTO_DYNAMIC,
-        observationMs:     CONFIG.AUTO_DYNAMIC_OBSERVATION_MS,
-        overlapThreshold:  CONFIG.AUTO_DYNAMIC_OVERLAP_THRESHOLD,
-        regionCount:       autoDynamicRegions.length,
-        regions:           autoDynamicRegions,
-      });
-    }
-    if (autoDynamicRegions.length) {
-      console.log(`[phase1] ${autoDynamicRegions.length} auto-dynamic region(s) excluded from trigger exploration`);
-    }
-    console.log(
-      `[phase1] ${allCandidates.length} raw candidates` +
-      ` | −${droppedByGroupSampling} group-sampled` +
-      ` | ${candidates.length} selected for exploration`
-    );
-    // trigger-candidates.json: written only in debug mode
-    if (CONFIG.OUTPUT_MODE !== 'compact') {
-      await writeJson(path.join(outDir, 'trigger-candidates.json'), allCandidates);
-    }
-    await baseCtx.close();
-
-    console.log(`[phase1] running trigger exploration … (workers=${effectiveMaxTriggerWorkers} mode=${CONFIG.TRIGGER_SCREENSHOT_MODE} screenshotPolicy=${CONFIG.TRIGGER_SCREENSHOT_POLICY})`);
-    const { results: triggerResults, metrics: triggerMetrics } = await runTriggersParallel(
-      browser, requestUrl, candidates, outDir, {
-        maxWorkers:                      effectiveMaxTriggerWorkers,
-        screenshotMode:                  CONFIG.TRIGGER_SCREENSHOT_MODE,
-        screenshotPolicy:                CONFIG.TRIGGER_SCREENSHOT_POLICY,
-        triggerMinDeltaScore:            CONFIG.TRIGGER_MIN_DELTA_SCORE,
-        fallbackToFullPageOnClipFailure: true,
-        autoDynamicRegions,
-        autoDynamicOverlapThreshold:     CONFIG.AUTO_DYNAMIC_OVERLAP_THRESHOLD,
-        freezeCss:                       CONFIG.FREEZE_CSS_DURING_TRIGGERS,
-        authDetectionEnabled:            CONFIG.AUTH_DETECTION_ENABLED,
-        authScoreThreshold:              CONFIG.AUTH_SCORE_THRESHOLD,
-        authMaybeThreshold:              CONFIG.AUTH_MAYBE_THRESHOLD,
+    if (allCandidates.length > 0) {
+      console.log(`[phase1] probing ${allCandidates.length} navigation trigger candidate(s)`);
+      const probe = await probeNavigationTriggers({
+        browser,
+        requestUrl,
+        originalUrl,
+        rootHost,
+        candidates: allCandidates,
         storageStatePath,
-        skipDiffDebug:                   CONFIG.OUTPUT_MODE === 'compact',
+        blockResources,
+        timeoutMs: CONFIG.NAV_TRIGGER_TIMEOUT_MS,
       });
-
-    // Write per-trigger JSON artifacts only when the trigger produced an annotated screenshot.
-    // Only fields relevant to the annotated output are kept — internal scoring, raw mutation
-    // arrays, and intermediate node lists are stripped to keep the file lean.
-    const compactTriggerNode = (n) => ({
-      nodeId:                  n.nodeId,
-      tagName:                 n.tagName,
-      ...(n.id                 ? { id: n.id }         : {}),
-      ...(n.classList?.length  ? { classList: n.classList } : {}),
-      ...(n.text               ? { text: n.text }     : {}),
-      ...(n.role               ? { role: n.role }     : {}),
-      ...(n.type               ? { type: n.type }     : {}),
-      ...(n.href               ? { href: n.href }     : {}),
-      selectorHint:            n.selectorHint,
-      group:                   n.group   ?? null,
-      bbox:                    n.bbox,
-      functionalCategory:      n.functionalCategory,
-      functionalCategoryCode:  n.functionalCategoryCode,
-      labelColor:              n.labelColor,
-    });
-
-    const compactTriggerResult = (r) => ({
-      triggerId:           r.triggerId,
-      action:              r.action,
-      status:              r.status,
-      probeMode:           r.probeMode,
-      // What was clicked/hovered to produce this result
-      target: r.target ? {
-        ...(r.target.tagName      ? { tagName:      r.target.tagName }      : {}),
-        ...(r.target.text         ? { text:         r.target.text }         : {}),
-        ...(r.target.role         ? { role:         r.target.role }         : {}),
-        ...(r.target.selectorHint ? { selectorHint: r.target.selectorHint } : {}),
-        ...(r.target.group        ? { group:        r.target.group }        : {}),
-        ...(r.target.bbox         ? { bbox:         r.target.bbox }         : {}),
-      } : null,
-      annotatedScreenshot: r.annotatedScreenshot,
-      afterScreenshot:     r.afterScreenshot,
-      mutationCount:       r.mutationCount,
-      deltaLabelNodesCount: r.deltaLabelNodesCount,
-      newRegions:          r.newRegions,
-      deltaLabelNodes:     (r.deltaLabelNodes ?? []).map(compactTriggerNode),
-      summary:             r.summary,
-      durationMs:          r.durationMs,
-      startedAt:           r.startedAt,
-    });
-
-    await Promise.all(
-      triggerResults
-        .filter((r) => r.annotatedScreenshot != null)
-        .map((r) => writeJson(path.join(trigResultDir, `${r.triggerId}.json`), compactTriggerResult(r))));
+      triggerResults = probe.results;
+      triggerMetrics.workers = 1;
+      triggerMetrics.totalMs = probe.totalMs;
+      triggerMetrics.runTriggerMs = probe.totalMs;
+      triggerMetrics.perTriggerMs = probe.perTriggerMs;
+    }
 
     let executedCount = 0, changedCount = 0, navigatedAwayCount = 0;
     let navigatedToLoginSameHostCount = 0;
@@ -997,6 +1069,7 @@ export async function runAnalysis({
     let authDetectedTriggerCount      = 0;
 
     for (const result of triggerResults) {
+      if (result.status !== 'skipped') executedCount++;
       switch (result.status) {
         case 'navigated_to_login_same_host': navigatedToLoginSameHostCount++; navigatedAwayCount++; break;
         case 'navigated_to_login_auth_host': navigatedToLoginAuthHostCount++; navigatedAwayCount++; break;
@@ -1005,8 +1078,6 @@ export async function runAnalysis({
         case 'navigated_to_unknown':         navigatedToUnknownCount++;        navigatedAwayCount++; break;
         // Legacy status — kept for backward compatibility with any stored results
         case 'navigated_away':               navigatedAwayCount++; break;
-        default:
-          if (result.status !== 'skipped') executedCount++;
       }
       if (result.authDetected)                               authDetectedTriggerCount++;
       if (result.newNodes?.length > 0 || result.mutationCount > 0) changedCount++;
@@ -1020,6 +1091,8 @@ export async function runAnalysis({
     if (finalDefenseState) {
       blockedNavigationCount += finalDefenseState.blocked;
     }
+    await baseCtx.close();
+    baseCtxClosed = true;
 
     const phase1Summary = {
       // ── Raw vs. labeled node counts ─────────────────────────────────────────
@@ -1047,10 +1120,8 @@ export async function runAnalysis({
       // Auth detection summary
       authSensitiveTriggerCount,        // candidates tagged with authSensitiveHint
       authDetectedTriggerCount,         // triggers where auth was positively detected
-      autoDynamicRegionCount:           autoDynamicRegions.length,
       triggerPerformance:               triggerMetrics,
       // ── Async worker counts used for this page ────────────────────────────
-      maxParallelTriggers:              effectiveMaxTriggerWorkers,
       maxParallelPreflightChecks:       effectiveMaxPreflightChecks,
       // Initial render stabilization summary
       initialStabilization: {
@@ -1061,7 +1132,17 @@ export async function runAnalysis({
         stabilizationSucceeded: stabResult.stabilizationSucceeded,
         partiallyBlocked:      stabResult.partiallyBlocked,
       },
+      postAuthEvaluateUnstable:       preferCdpSnapshotExtraction,
+      postAuthEvaluateFailureCount:   postAuthDomProbeResult?.evaluateFailures ?? 0,
+      postAuthEvaluateEarlyFallback:  postAuthDomProbeResult?.earlyFallback === true,
       evaluateDegradation,
+      fallbackExtraction: {
+        liteExtractionUsed,
+        locatorFallbackExtractionUsed,
+        cdpSnapshotExtractionUsed,
+        cdpSnapshotPreferred: preferCdpSnapshotExtraction,
+        extractedVia: nodeResult.extractedVia ?? null,
+      },
     };
 
     console.log('[phase1] complete');
@@ -1474,6 +1555,9 @@ export async function runAnalysis({
               passedSignals:   postAuthDomProbeResult.passedSignals,
               failedSignals:   postAuthDomProbeResult.failedSignals,
               evaluateFailures:postAuthDomProbeResult.evaluateFailures,
+              consecutiveEvaluateFailures: postAuthDomProbeResult.consecutiveEvaluateFailures ?? 0,
+              preferCdpSnapshot: postAuthDomProbeResult.preferCdpSnapshot === true,
+              earlyFallback:    postAuthDomProbeResult.earlyFallback === true,
               reason:          postAuthDomProbeResult.reason,
             }
           : null,
@@ -1494,6 +1578,9 @@ export async function runAnalysis({
         analysisRetryImprovedNodeCount,
         // Lite-mode fallback tracking
         liteExtractionUsed,
+        locatorFallbackExtractionUsed,
+        cdpSnapshotExtractionUsed,
+        cdpSnapshotPreferred: preferCdpSnapshotExtraction,
         // Quality gate fields
         phase1QualityState:       finalQuality.phase1QualityState,
         domExtractionSucceeded:   finalQuality.domExtractionSucceeded,
@@ -1529,9 +1616,9 @@ export async function runAnalysis({
           role: n.role, selectorHint: n.selectorHint, bbox: n.bbox, group: n.group,
         })),
         triggerCandidates: allCandidates.map((c) => ({
-          triggerId: c.triggerId, action: c.triggerType, text: c.text,
-          role: c.role, selectorHint: c.selectorHint, bbox: c.bbox,
-          priority: c.priority, reason: c.reason,
+          triggerId: c.triggerId, action: c.action, text: c.target?.text ?? null,
+          role: c.target?.role ?? null, selectorHint: c.target?.selectorHint ?? null, bbox: c.target?.bbox ?? null,
+          priority: c.priorityScore ?? null, reason: c.reason ?? null,
           probeMode: c.probeMode ?? null,
           authSensitiveHint: c.authSensitiveHint ?? false,
         })),
@@ -1651,7 +1738,10 @@ export async function runAnalysis({
           analysisRetryAttempted,
           analysisRetrySucceeded,
           liteExtractionUsed,
+          locatorFallbackExtractionUsed,
+          cdpSnapshotExtractionUsed,
           stabResult,
+          introOverlay,
           queueItems,
           queueReadyCount,
           holdCount,
@@ -1664,10 +1754,24 @@ export async function runAnalysis({
       : finalReport;
 
     await writeJson(path.join(outDir, 'final-report.json'), reportToWrite);
+
+    // ── M2: AI analysis-summary 산출물 분리 ─────────────────────────────
+    // compact final-report 보다 한 단계 더 줄인 summary 를 별도 파일로 작성한다.
+    // AI 시나리오 생성기는 final-report 전체 대신 이 summary 만 읽도록 권장.
+    if (CONFIG.OUTPUT_MODE === 'compact') {
+      try {
+        const analysisSummary = buildAnalysisSummary(reportToWrite);
+        await writeJson(path.join(outDir, 'analysis-summary.json'), analysisSummary);
+      } catch (e) {
+        console.warn(`[runAnalysis] analysis-summary 생성 실패: ${e.message}`);
+      }
+    }
+
     console.log(`[runAnalysis] done → ${outDir}  outputMode=${CONFIG.OUTPUT_MODE}`);
 
     return {
       outputPath:        outDir,
+      finalReport:       reportToWrite,
       currentPageStatus,   // analyzed_new_page | context_destroyed_mid_analysis | auth_succeeded_but_post_auth_unstable
       originalUrl,
       requestUrl,
@@ -1708,11 +1812,604 @@ export async function runAnalysis({
     };
 
   } finally {
+    if (baseCtx && !baseCtxClosed) await baseCtx.close().catch(() => {});
     if (_ownsBrowser && browser) await browser.close().catch(() => {});
   }
 }
 
 // ── Private helpers ────────────────────────────────────────────────────────────
+
+function buildManualVerificationReport({
+  jobId,
+  startedAt,
+  originalUrl,
+  requestUrl,
+  rootHost,
+  requestHost,
+  finalUrl,
+  readinessResult,
+  automationChallenge,
+  jobDirName,
+}) {
+  const hostname = (() => { try { return new URL(finalUrl).hostname; } catch { return requestHost; } })();
+  const normalizedPath = (() => { try { return new URL(finalUrl).pathname || '/'; } catch { return '/'; } })();
+
+  return {
+    jobId,
+    startedAt,
+    finishedAt: new Date().toISOString(),
+    currentPageStatus: 'manual_verification_required',
+    status: 'manual_verification_required',
+    input: { originalUrl, requestUrl },
+    scope: {
+      rootHost,
+      requestHost,
+      requestAllowed: true,
+      finalRenderedHost: hostname,
+      finalRenderedAllowed: hostname === rootHost,
+      stopReason: 'automation_challenge_detected',
+    },
+    page: {
+      finalUrl,
+      title: null,
+      hostname,
+      normalizedPath,
+      status: 'manual_verification_required',
+      screenshots: {
+        baseline: toRelPath('outputs', jobDirName, 'challenge.png'),
+      },
+    },
+    automationChallenge: {
+      present: true,
+      challengeTypes: automationChallenge.challengeTypes,
+      evidence: automationChallenge.evidence,
+      action: automationChallenge.action,
+      note: 'Automation stopped intentionally. CAPTCHA and bot-check challenges require manual verification and are not solved or bypassed by AutoQA.',
+      artifactFile: toRelPath('outputs', jobDirName, 'automation-challenge.json'),
+    },
+    renderReadiness: {
+      degradedMode: readinessResult.degradedMode,
+      readinessScore: readinessResult.readinessScore,
+      message: readinessResult.message ?? null,
+      warnings: readinessResult.warnings ?? [],
+    },
+    nodeSummary: { totalNodes: 0, sourcePageCount: 0 },
+    elementSummary: { totalElements: 0, sourcePageCount: 0 },
+    nodes: [],
+    elements: [],
+    phase1: null,
+    phase3: null,
+    graphUpdate: null,
+    candidateSummary: null,
+    queueSummary: null,
+  };
+}
+
+const NAV_TRIGGER_ALLOW_RE = /로그인|이미\s*계정|회원가입|시작|무료로\s*시작|계속|다음|자세히|보기|열기|이동|마이페이지|대시보드|login|log\s*in|sign\s*in|sign\s*up|already\s+have|start|continue|next|details?|learn\s+more|view|open|dashboard|my\s*page/i;
+const NAV_TRIGGER_BLOCK_RE = /로그아웃|삭제|탈퇴|결제|구매|주문|취소|저장|생성|제출|보내기|logout|log\s*out|delete|remove|withdraw|pay|payment|purchase|buy|order|cancel|save|create|submit|send/i;
+const AUTH_URL_PATH_RE = /\/(login|signin|sign-in|sign_in|auth|oauth|sso|account\/login|session\/new|users\/sign_in)(?:\/|$)/i;
+const AUTH_URL_HOST_RE = /^(accounts|login|auth|sso|id|passport)\./i;
+const SAFE_DISCOVERY_CATEGORIES = new Set(['nav', 'link', 'tab', 'dropdown', 'modal', 'pagination']);
+
+// Tags that are purely decorative / inline and should never be treated as
+// stand-alone clickable-container navigation candidates.
+const DECORATIVE_TAGS = new Set(['span', 'i', 'b', 'em', 'strong', 'svg', 'path', 'img', 'picture', 'p', 'a', 'button', 'input', 'select', 'textarea']);
+
+function selectNavigationTriggerCandidates(nodes, maxCount) {
+  const candidates = [];
+  const seen = new Set();
+
+  for (const node of nodes || []) {
+    if (!node || typeof node !== 'object') continue;
+    const rawText = node.text ?? node.accessibleName ?? node.label ?? '';
+    const text = normalizeProbeText(rawText);
+
+    const tag = String(node.tagName ?? '').toLowerCase();
+    const role = String(node.role ?? '').toLowerCase();
+    const category = String(node.functionalCategory ?? '').toLowerCase();
+    const type = String(node.type ?? '').toLowerCase();
+
+    // SPA clickable container: a non-link/non-button element with cursor-pointer
+    // and no direct text (all content lives in child nodes). Common in React apps
+    // that use navigate() instead of <a href>. These are handled via selectorHint
+    // in resolveProbeLocator — one representative probe per unique CSS shape.
+    const isClickableContainer =
+      !text &&
+      node.visibility?.interactiveVisible === true &&
+      Array.isArray(node.classList) &&
+      node.classList.includes('cursor-pointer') &&
+      !DECORATIVE_TAGS.has(tag);
+
+    if (!text && !isClickableContainer) continue;
+    if (!isClickableContainer && text.length > 90) continue;
+    if (NAV_TRIGGER_BLOCK_RE.test(text)) continue;
+
+    const nativeInteractive = tag === 'button' || tag === 'a' || role === 'button' || role === 'link' || (tag === 'input' && /^(button|submit|reset)$/i.test(type));
+    const interactive = nativeInteractive || category === 'button' || SAFE_DISCOVERY_CATEGORIES.has(category) || isClickableContainer;
+    if (!interactive) continue;
+
+    const hasHref = typeof node.href === 'string' && node.href.trim().length > 0;
+    const safeDiscoveryCategory = SAFE_DISCOVERY_CATEGORIES.has(category) && category !== 'link';
+    const explicitSubmitWithoutHref = /^(button|input)$/i.test(tag) && type === 'submit' && !hasHref;
+    if (explicitSubmitWithoutHref) continue;
+
+    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'nav' || category === 'login' || (category === 'link' && hasHref) || isClickableContainer;
+    if (!looksNavigational && !safeDiscoveryCategory) continue;
+
+    // Dedupe by normalized text + href path (or selectorHint for containers).
+    // All identically-styled cursor-pointer containers share the same selectorHint
+    // so only one representative probe is issued per visual shape.
+    const hrefPath = hasHref ? (() => { try { return new URL(node.href, 'http://x').pathname; } catch { return node.href.trim(); } })() : '';
+    const dedupeLabel = text || (node.selectorHint ?? tag);
+    const key = `${tag}|${role}|${category}|${normalizeNavigationTriggerKey(dedupeLabel)}|${hrefPath}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const authSensitiveHint = /로그인|이미\s*계정|login|log\s*in|sign\s*in|already\s+have/i.test(text) || category === 'login';
+    const discoveryBonus = safeDiscoveryCategory ? 30 : isClickableContainer ? 20 : 0;
+    const hrefBonus = hasHref ? 15 : 0;
+    const score = (authSensitiveHint ? 100 : 0) + discoveryBonus + hrefBonus + (tag === 'button' || role === 'button' ? 20 : 0) + Math.min(20, (text || dedupeLabel).length);
+    candidates.push({
+      triggerId: `nav-probe-${candidates.length + 1}`,
+      action: 'click',
+      probeMode: isClickableContainer ? 'safe_discovery' : (safeDiscoveryCategory && !looksNavigational ? 'safe_discovery' : 'navigation_or_discovery'),
+      authSensitiveHint,
+      priorityScore: score,
+      target: {
+        nodeId: node.nodeId ?? node.id ?? null,
+        tagName: tag || null,
+        role: role || null,
+        text: text || null,
+        href: node.href ?? null,
+        selectorHint: node.selectorHint ?? null,
+        group: node.group ?? null,
+        bbox: node.bbox ?? null,
+        functionalCategory: node.functionalCategory ?? null,
+      },
+    });
+  }
+
+  return candidates
+    .sort((a, b) => b.priorityScore - a.priorityScore)
+    .slice(0, Math.max(0, Number(maxCount) || 0))
+    .map((candidate, index) => ({ ...candidate, triggerId: `nav-probe-${index + 1}` }));
+}
+
+function normalizeNavigationTriggerKey(text) {
+  const normalized = String(text ?? '')
+    .toLowerCase()
+    .normalize('NFKC')
+    .replace(/[→←↗↘↙↖›»‹«]+/g, ' ')
+    .replace(/[!！?？.,，。:：;；|·•ㆍ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const canonical = normalized
+    .replace(/\b(get started|start now|start for free|try for free|try now)\b/g, 'start')
+    .replace(/(무료로|지금|바로)\s*시작하기/g, '시작하기');
+
+  return canonical
+    .replace(/\b(for free|for now)\b/g, ' ')
+    .replace(/\b(get|try|now|free)\b/g, ' ')
+    .replace(/(무료로|지금|바로)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || normalized;
+}
+
+async function probeNavigationTriggers({
+  browser,
+  requestUrl,
+  originalUrl,
+  rootHost,
+  candidates,
+  storageStatePath,
+  blockResources,
+  timeoutMs,
+}) {
+  const started = Date.now();
+  const results = [];
+  const perTriggerMs = [];
+
+  for (const candidate of candidates) {
+    const t0 = Date.now();
+    const result = await probeSingleNavigationTrigger({
+      browser,
+      requestUrl,
+      originalUrl,
+      rootHost,
+      candidate,
+      storageStatePath,
+      blockResources,
+      timeoutMs,
+    });
+    perTriggerMs.push(Date.now() - t0);
+    results.push(result);
+    console.log(`[phase1] navigation probe ${candidate.triggerId} → ${result.status} | ${result.summary}`);
+  }
+
+  return { results, totalMs: Date.now() - started, perTriggerMs };
+}
+
+async function probeSingleNavigationTrigger({
+  browser,
+  requestUrl,
+  originalUrl,
+  rootHost,
+  candidate,
+  storageStatePath,
+  blockResources,
+  timeoutMs,
+}) {
+  let ctx = null;
+  const startedAt = new Date().toISOString();
+  const t0 = Date.now();
+
+  try {
+    ctx = await createFreshContext(browser, {
+      ...(storageStatePath ? { storageState: storageStatePath } : {}),
+      blockResources,
+    });
+    const page = await ctx.newPage();
+    await navigateTo(page, requestUrl);
+
+    const beforeUrl = page.url();
+    const locator = await resolveProbeLocator(page, candidate, Math.min(5_000, timeoutMs));
+    if (!locator) {
+      return buildProbeResult(candidate, {
+        status: 'skipped',
+        summary: 'target not found for navigation probe',
+        startedAt,
+        durationMs: Date.now() - t0,
+      });
+    }
+
+    const beforeState = await captureProbeState(page);
+    await clickProbeLocatorWithBackoff(locator, timeoutMs);
+    await Promise.race([
+      page.waitForURL((url) => stripUrlHash(url.href) !== stripUrlHash(beforeUrl), { timeout: timeoutMs }).catch(() => null),
+      page.waitForTimeout(Math.min(2_500, timeoutMs)),
+    ]);
+    await waitForPageSettled(page, { networkIdleTimeoutMs: 2_000, stabilityTimeoutMs: 1_000 }).catch(() => {});
+
+    const afterUrl = page.url();
+    const afterState = await captureProbeState(page);
+    const classification = classifyProbeNavigation({ beforeUrl, afterUrl, beforeState, afterState, candidate, originalUrl, rootHost });
+    return buildProbeResult(candidate, {
+      ...classification,
+      startedAt,
+      durationMs: Date.now() - t0,
+    });
+  } catch (err) {
+    return buildProbeResult(candidate, {
+      status: 'skipped',
+      summary: `navigation probe failed: ${err.message}`,
+      startedAt,
+      durationMs: Date.now() - t0,
+    });
+  } finally {
+    if (ctx) await ctx.close().catch(() => {});
+  }
+}
+
+async function clickProbeLocatorWithBackoff(locator, timeoutMs) {
+  const maxAttempts = Math.max(1, parseInt(process.env.NAV_TRIGGER_CLICK_MAX_ATTEMPTS || '4', 10));
+  const baseTimeoutMs = Math.max(500, parseInt(process.env.NAV_TRIGGER_CLICK_BASE_TIMEOUT_MS || '1000', 10));
+  const baseDelayMs = Math.max(100, parseInt(process.env.NAV_TRIGGER_CLICK_BASE_DELAY_MS || '300', 10));
+
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const clickTimeoutMs = Math.min(timeoutMs, baseTimeoutMs * 2 ** (attempt - 1));
+    try {
+      await locator.click({ timeout: clickTimeoutMs });
+      if (attempt > 1) {
+        console.log(`[phase1] navigation probe click succeeded after ${attempt} attempt(s)`);
+      }
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt >= maxAttempts) break;
+
+      const delayMs = baseDelayMs * 2 ** (attempt - 1);
+      const reason = compactErrorMessage(err);
+      console.log(`[phase1] navigation probe click attempt ${attempt}/${maxAttempts} failed (${reason}); retrying in ${delayMs}ms`);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  throw lastError;
+}
+
+function compactErrorMessage(err) {
+  return String(err?.message ?? err ?? 'unknown error').split('\n')[0];
+}
+
+async function resolveProbeLocator(page, candidate, timeoutMs = 3_000) {
+  const text = candidate.target?.text;
+  const selectorHint = candidate.target?.selectorHint;
+
+  if (!text && !selectorHint) return null;
+
+  if (text) {
+    const textLiteral = cssTextLiteral(text);
+    const locators = [
+      page.getByRole('button', { name: text }).first(),
+      page.getByRole('link', { name: text }).first(),
+      page.locator(`button:has-text(${textLiteral})`).first(),
+      page.locator(`[role="button"]:has-text(${textLiteral})`).first(),
+      page.locator(`a:has-text(${textLiteral})`).first(),
+      page.getByText(text, { exact: true }).first(),
+    ];
+
+    for (const locator of locators) {
+      try {
+        if ((await locator.count()) > 0 && await locator.isVisible()) return locator;
+      } catch (_) {}
+    }
+
+    try {
+      return await Promise.any(locators.map(async (locator) => {
+        await locator.waitFor({ state: 'visible', timeout: timeoutMs });
+        return locator;
+      }));
+    } catch (_) {}
+  }
+
+  // Fallback for cursor-pointer containers that have no accessible text.
+  // Try the full selectorHint first, then degrade to tag.cursor-pointer.
+  if (selectorHint) {
+    const tag = candidate.target?.tagName ?? 'div';
+    const fallbacks = [
+      page.locator(selectorHint).first(),
+      page.locator(`${tag}.cursor-pointer`).first(),
+      page.locator(`.cursor-pointer`).first(),
+    ];
+    for (const locator of fallbacks) {
+      try {
+        if ((await locator.count()) > 0 && await locator.isVisible()) return locator;
+      } catch (_) {}
+    }
+  }
+
+  return null;
+}
+
+async function captureProbeState(page) {
+  try {
+    return await page.evaluate(() => {
+      const isVisible = (el) => {
+        if (!el || !el.isConnected) return false;
+        const style = window.getComputedStyle(el);
+        if (!style || style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
+      const text = document.body?.innerText || '';
+      let hash = 0;
+      for (let i = 0; i < Math.min(text.length, 4000); i++) {
+        hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
+      }
+      const dialogs = [...document.querySelectorAll('dialog[open], [role="dialog"], [aria-modal="true"], .modal, .popup, .layer, .overlay')]
+        .filter(isVisible);
+      const expanded = [...document.querySelectorAll('[aria-expanded="true"], details[open], select:focus')]
+        .filter(isVisible);
+      const selectedTabs = [...document.querySelectorAll('[role="tab"][aria-selected="true"], .active, .selected, .on')]
+        .filter(isVisible)
+        .slice(0, 8)
+        .map((el) => (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 80))
+        .join('|');
+      return {
+        url: location.href,
+        title: document.title || '',
+        bodyTextLength: text.length,
+        bodyTextHash: hash,
+        dialogCount: dialogs.length,
+        expandedCount: expanded.length,
+        selectedTabSignature: selectedTabs,
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+function classifyProbeNavigation({ beforeUrl, afterUrl, beforeState, afterState, candidate, originalUrl, rootHost }) {
+  if (beforeUrl === afterUrl) {
+    return classifySamePageProbeOutcome({ beforeState, afterState, candidate });
+  }
+
+  let parsed;
+  try { parsed = new URL(afterUrl); } catch {
+    return {
+      status: 'navigated_to_unknown',
+      navigationDetected: true,
+      navigatedToUrl: afterUrl,
+      outcomeType: 'unknown_navigation',
+      urlChangeKind: 'unknown_url_change',
+      routeChanged: true,
+      summary: `navigation detected but destination URL could not be parsed: ${afterUrl}`,
+    };
+  }
+
+  const authLike = isAuthLikeUrl(afterUrl, rootHost);
+  const sameHost = parsed.hostname === rootHost;
+  const urlChangeKind = classifyUrlChangeKind(beforeUrl, afterUrl, rootHost);
+  const routeChanged = sameHost && urlChangeKind !== 'unknown_url_change';
+  if (sameHost && authLike) {
+    return {
+      status: 'navigated_to_login_same_host',
+      navigationDetected: true,
+      navigatedToUrl: afterUrl,
+      navigatedToHost: parsed.hostname,
+      navigatedToPath: parsed.pathname,
+      outcomeType: 'auth_gate_navigation',
+      urlChangeKind,
+      routeChanged,
+      authDetected: true,
+      authScore: 5,
+      authConfidence: 'high',
+      authSignals: ['auth_like_url'],
+      requiresAuth: true,
+      summary: `trigger navigated to same-host auth page: ${parsed.pathname}`,
+    };
+  }
+  if (!sameHost && authLike) {
+    return {
+      status: 'navigated_to_login_auth_host',
+      navigationDetected: true,
+      navigatedToUrl: afterUrl,
+      navigatedToHost: parsed.hostname,
+      navigatedToPath: parsed.pathname,
+      outcomeType: 'auth_gate_navigation',
+      urlChangeKind,
+      routeChanged: false,
+      authDetected: true,
+      authScore: 5,
+      authConfidence: 'high',
+      authSignals: ['auth_like_url'],
+      requiresAuth: true,
+      summary: `trigger navigated to auth host: ${parsed.hostname}`,
+    };
+  }
+  if (sameHost) {
+    return {
+      status: 'navigated_to_in_scope_page',
+      navigationDetected: true,
+      navigatedToUrl: afterUrl,
+      navigatedToHost: parsed.hostname,
+      navigatedToPath: parsed.pathname,
+      outcomeType: urlChangeKind === 'hash_route_change' ? 'spa_route_change' : 'route_navigation',
+      urlChangeKind,
+      routeChanged,
+      summary: `trigger navigated to in-scope page: ${parsed.pathname || '/'}`,
+    };
+  }
+
+  return {
+    status: 'navigated_out_of_scope',
+    navigationDetected: true,
+    navigatedToUrl: afterUrl,
+    navigatedToHost: parsed.hostname,
+    navigatedToPath: parsed.pathname,
+    outcomeType: 'external_navigation',
+    urlChangeKind,
+    routeChanged: false,
+    summary: `trigger navigated out of scope: ${parsed.hostname}`,
+  };
+}
+
+function classifySamePageProbeOutcome({ beforeState, afterState, candidate }) {
+  const before = beforeState ?? {};
+  const after = afterState ?? {};
+  const category = String(candidate?.target?.functionalCategory ?? '').toLowerCase();
+  const modalOpened = Number(after.dialogCount ?? 0) > Number(before.dialogCount ?? 0);
+  const expandedCountIncreased = Number(after.expandedCount ?? 0) > Number(before.expandedCount ?? 0);
+  const tabChanged = !!after.selectedTabSignature && after.selectedTabSignature !== before.selectedTabSignature && category === 'tab';
+  const textChanged = after.bodyTextHash != null && before.bodyTextHash != null && after.bodyTextHash !== before.bodyTextHash;
+  const lengthChanged = Math.abs(Number(after.bodyTextLength ?? 0) - Number(before.bodyTextLength ?? 0)) > 20;
+  const domChanged = modalOpened || expandedCountIncreased || tabChanged || textChanged || lengthChanged;
+  const dropdownOpened = expandedCountIncreased && category === 'dropdown';
+
+  let outcomeType = 'no_observable_change';
+  let summary = 'click completed without observable URL or DOM change';
+  if (modalOpened) {
+    outcomeType = 'modal_opened';
+    summary = 'click opened a modal/dialog-like surface';
+  } else if (dropdownOpened) {
+    outcomeType = 'dropdown_opened';
+    summary = 'click opened or expanded a dropdown/disclosure';
+  } else if (tabChanged) {
+    outcomeType = 'tab_content_changed';
+    summary = 'click changed the active tab/content state';
+  } else if (domChanged) {
+    outcomeType = 'same_page_content_changed';
+    summary = 'click changed visible same-page content without URL navigation';
+  }
+
+  return {
+    status: 'success',
+    navigationDetected: false,
+    outcomeType,
+    urlChangeKind: 'none',
+    routeChanged: false,
+    domChanged,
+    modalOpened,
+    dropdownOpened,
+    tabChanged,
+    summary,
+  };
+}
+
+function classifyUrlChangeKind(beforeUrl, afterUrl, rootHost) {
+  try {
+    const before = new URL(beforeUrl);
+    const after = new URL(afterUrl);
+    if (after.hostname !== rootHost) return 'external_url_change';
+    if (before.pathname !== after.pathname || before.search !== after.search) return 'path_or_query_route_change';
+    if (before.hash !== after.hash) return 'hash_route_change';
+    return 'url_changed';
+  } catch {
+    return 'unknown_url_change';
+  }
+}
+
+function buildProbeResult(candidate, data) {
+  return {
+    triggerId: candidate.triggerId,
+    action: candidate.action,
+    probeMode: candidate.probeMode,
+    target: candidate.target,
+    status: data.status,
+    navigationDetected: data.navigationDetected ?? false,
+    outcomeType: data.outcomeType ?? null,
+    urlChangeKind: data.urlChangeKind ?? null,
+    routeChanged: data.routeChanged ?? false,
+    domChanged: data.domChanged ?? false,
+    modalOpened: data.modalOpened ?? false,
+    dropdownOpened: data.dropdownOpened ?? false,
+    tabChanged: data.tabChanged ?? false,
+    navigatedToUrl: data.navigatedToUrl ?? null,
+    navigatedToHost: data.navigatedToHost ?? null,
+    navigatedToPath: data.navigatedToPath ?? null,
+    authDetected: data.authDetected ?? false,
+    authScore: data.authScore ?? null,
+    authConfidence: data.authConfidence ?? null,
+    authSignals: data.authSignals ?? [],
+    requiresAuth: data.requiresAuth ?? false,
+    newNodes: [],
+    deltaLabelNodes: [],
+    mutationCount: 0,
+    summary: data.summary,
+    startedAt: data.startedAt,
+    durationMs: data.durationMs,
+  };
+}
+
+function isAuthLikeUrl(url, rootHost) {
+  try {
+    const parsed = new URL(url);
+    return AUTH_URL_PATH_RE.test(parsed.pathname) || (parsed.hostname !== rootHost && AUTH_URL_HOST_RE.test(parsed.hostname));
+  } catch {
+    return false;
+  }
+}
+
+function normalizeProbeText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function cssTextLiteral(text) {
+  return `"${String(text).replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
+}
+
+function stripUrlHash(url) {
+  try {
+    const parsed = new URL(url);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
+}
 
 async function writeJson(filePath, data) {
   await fs.writeFile(filePath, JSON.stringify(data, null, 2), 'utf8');

@@ -11,15 +11,20 @@
  * - originalUrl is validated for protocol (http/https only) to prevent SSRF.
  * - Credentials are validated for type but never echoed back in any response,
  *   log line, or output artifact (only host name and outcome are recorded).
- * - crawlOptions are bounded to prevent resource exhaustion (maxPages ≤ 200,
- *   maxDepth ≤ 20, maxParallelTriggers ≤ 8).
+ * - crawlOptions are bounded to prevent resource exhaustion (maxPages ≤ CRAWL_MAX_PAGES_LIMIT,
+ *   maxDepth ≤ 20, maxParallelPages ≤ CRAWL_MAX_PARALLEL_PAGES_LIMIT,
+ *   maxParallelPreflightChecks ≤ CRAWL_MAX_PREFLIGHT_LIMIT, requestDelayMs ≤ 60000).
+ *   Limits are configured via env vars (defaults: 200 / 8 / 16).
+ * - robots.txt is respected by default and can be disabled only by explicit
+ *   crawlOptions.respectRobotsTxt=false for owned/internal targets.
  *
  * Request body:
  * {
  *   "originalUrl": "https://example.com",          // required
  *   "credentials": {                                // optional
  *     "username": "user@example.com",
- *     "password": "secret"
+ *     "password": "secret",
+ *     "loginUrl": "https://example.com/login"       // optional
  *   },
  *   "authHints": {                                  // optional
  *     "usernameSelector": "#email",
@@ -28,9 +33,13 @@
  *     "postLoginSuccessUrlPattern": "/dashboard"
  *   },
  *   "crawlOptions": {                               // optional
- *     "maxPages":            20,   // default 20, max 200
+ *     "maxPages":            20,   // default 20, max CRAWL_MAX_PAGES_LIMIT (env, default 200)
  *     "maxDepth":            5,    // default 5,  max 20
- *     "maxParallelTriggers": 4     // default 4,  max 8
+ *     "maxParallelPages":    3,    // default 3,  max CRAWL_MAX_PARALLEL_PAGES_LIMIT (env, default 8)
+ *     "maxParallelPreflightChecks": 8, // default 8, max CRAWL_MAX_PREFLIGHT_LIMIT (env, default 16)
+ *     "requestDelayMs":      750,  // default 750, max 60000; set 0 to disable stagger
+ *     "blockResources":      false,// default false; true blocks images/fonts/media
+ *     "respectRobotsTxt":    true  // default true; false disables robots.txt gating
  *   }
  * }
  *
@@ -47,6 +56,14 @@
 import { Router } from 'express';
 import { runCrawl }      from '../../core/qa-analysis/crawl/crawlRunner.js';
 import { generateJobId } from '../../core/qa-analysis/utils.js';
+import { buildLocalArtifactIndex } from './artifacts.js';
+
+// ── Server-configurable validation limits ──────────────────────────────────
+// Conservative defaults; override via env vars for high-spec deployments
+// (e.g. ECS Fargate 4 vCPU / 16 GB).
+const _LIMIT_MAX_PAGES   = parseInt(process.env.CRAWL_MAX_PAGES_LIMIT             || '200', 10);
+const _LIMIT_PARALLEL_PG = parseInt(process.env.CRAWL_MAX_PARALLEL_PAGES_LIMIT    || '8',   10);
+const _LIMIT_PREFLIGHT   = parseInt(process.env.CRAWL_MAX_PREFLIGHT_LIMIT         || '16',  10);
 
 const router = Router();
 
@@ -99,9 +116,17 @@ router.post('/crawl', async (req, res) => {
     if (credentials.password !== undefined && typeof credentials.password !== 'string') {
       return res.status(400).json({ error: '"credentials.password" must be a string' });
     }
+    if (credentials.loginUrl !== undefined && typeof credentials.loginUrl !== 'string') {
+      return res.status(400).json({ error: '"credentials.loginUrl" must be a string' });
+    }
     // Only forward credentials when both username and password are present
     if (credentials.username && credentials.password) {
-      safeCredentials = { username: credentials.username, password: credentials.password };
+      const loginUrl = credentials.loginUrl?.trim();
+      safeCredentials = {
+        username: credentials.username,
+        password: credentials.password,
+        ...(loginUrl ? { loginUrl } : {}),
+      };
     }
   }
 
@@ -152,11 +177,19 @@ router.post('/crawl', async (req, res) => {
       return res.status(400).json({ error: '"crawlOptions" must be an object' });
     }
 
-    const { maxPages, maxDepth, maxParallelPages, maxParallelTriggers } = crawlOptions;
+    const {
+      maxPages,
+      maxDepth,
+      maxParallelPages,
+      maxParallelPreflightChecks,
+      requestDelayMs,
+      blockResources,
+      respectRobotsTxt,
+    } = crawlOptions;
 
     if (maxPages !== undefined) {
-      if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 200) {
-        return res.status(400).json({ error: '"crawlOptions.maxPages" must be an integer between 1 and 200' });
+      if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > _LIMIT_MAX_PAGES) {
+        return res.status(400).json({ error: `"crawlOptions.maxPages" must be an integer between 1 and ${_LIMIT_MAX_PAGES}` });
       }
       safeCrawlOptions.maxPages = maxPages;
     }
@@ -169,17 +202,38 @@ router.post('/crawl', async (req, res) => {
     }
 
     if (maxParallelPages !== undefined) {
-      if (!Number.isInteger(maxParallelPages) || maxParallelPages < 1 || maxParallelPages > 8) {
-        return res.status(400).json({ error: '"crawlOptions.maxParallelPages" must be an integer between 1 and 8' });
+      if (!Number.isInteger(maxParallelPages) || maxParallelPages < 1 || maxParallelPages > _LIMIT_PARALLEL_PG) {
+        return res.status(400).json({ error: `"crawlOptions.maxParallelPages" must be an integer between 1 and ${_LIMIT_PARALLEL_PG}` });
       }
       safeCrawlOptions.maxParallelPages = maxParallelPages;
     }
 
-    if (maxParallelTriggers !== undefined) {
-      if (!Number.isInteger(maxParallelTriggers) || maxParallelTriggers < 1 || maxParallelTriggers > 8) {
-        return res.status(400).json({ error: '"crawlOptions.maxParallelTriggers" must be an integer between 1 and 8' });
+    if (maxParallelPreflightChecks !== undefined) {
+      if (!Number.isInteger(maxParallelPreflightChecks) || maxParallelPreflightChecks < 1 || maxParallelPreflightChecks > _LIMIT_PREFLIGHT) {
+        return res.status(400).json({ error: `"crawlOptions.maxParallelPreflightChecks" must be an integer between 1 and ${_LIMIT_PREFLIGHT}` });
       }
-      safeCrawlOptions.maxParallelTriggers = maxParallelTriggers;
+      safeCrawlOptions.maxParallelPreflightChecks = maxParallelPreflightChecks;
+    }
+
+    if (requestDelayMs !== undefined) {
+      if (!Number.isInteger(requestDelayMs) || requestDelayMs < 0 || requestDelayMs > 60_000) {
+        return res.status(400).json({ error: '"crawlOptions.requestDelayMs" must be an integer between 0 and 60000' });
+      }
+      safeCrawlOptions.requestDelayMs = requestDelayMs;
+    }
+
+    if (blockResources !== undefined) {
+      if (typeof blockResources !== 'boolean') {
+        return res.status(400).json({ error: '"crawlOptions.blockResources" must be a boolean' });
+      }
+      safeCrawlOptions.blockResources = blockResources;
+    }
+
+    if (respectRobotsTxt !== undefined) {
+      if (typeof respectRobotsTxt !== 'boolean') {
+        return res.status(400).json({ error: '"crawlOptions.respectRobotsTxt" must be a boolean' });
+      }
+      safeCrawlOptions.respectRobotsTxt = respectRobotsTxt;
     }
   }
 
@@ -192,7 +246,11 @@ router.post('/crawl', async (req, res) => {
   if (safeRequestUrl) console.log(`[crawl-route] requestUrl : ${safeRequestUrl}`);
   console.log(`[crawl-route] maxPages   : ${safeCrawlOptions.maxPages ?? 20}`);
   console.log(`[crawl-route] maxDepth   : ${safeCrawlOptions.maxDepth ?? 5}`);
-  console.log(`[crawl-route] parallelPg : ${safeCrawlOptions.maxParallelPages ?? 1}`);
+  console.log(`[crawl-route] parallelPg : ${safeCrawlOptions.maxParallelPages ?? 3}`);
+  console.log(`[crawl-route] preflight  : ${safeCrawlOptions.maxParallelPreflightChecks ?? 8}`);
+  console.log(`[crawl-route] delayMs    : ${safeCrawlOptions.requestDelayMs ?? 750}`);
+  console.log(`[crawl-route] blockRes   : ${safeCrawlOptions.blockResources ?? false}`);
+  console.log(`[crawl-route] robots.txt : ${safeCrawlOptions.respectRobotsTxt ?? true}`);
   console.log(`[crawl-route] auth       : ${safeCredentials ? 'credentials provided' : 'none'}`);
   if (safeAuthHints) console.log('[crawl-route] authHints  : provided');
   console.log('[crawl-route] ──────────────────────────────────');
@@ -212,14 +270,17 @@ router.post('/crawl', async (req, res) => {
       preAuthRequired, preAuthAttempted, preAuthSucceeded, preAuthFailed,
       preAuthReason, authenticatedSessionEstablished, crawlStartedAfterAuth,
     } = crawlResult.finalReport;
+    const artifacts = await tryBuildLocalArtifactIndex(jobId);
 
     return res.json({
       jobId,
       status:             'done',
       outputPath:         crawlResult.outputPath,
+      artifacts,
       stopReason:         crawlResult.finalReport.stopReason,
       crawlSummary,
       pageCount:          pages.length,
+      manualVerificationRequired: crawlSummary?.totalManualVerificationRequired ?? 0,
       durationMs:         durationMs ?? null,
       graphVisualization: graphVisualization ?? null,
       preAuth: {
@@ -238,5 +299,14 @@ router.post('/crawl', async (req, res) => {
     return res.status(500).json({ error: err.message, jobId });
   }
 });
+
+async function tryBuildLocalArtifactIndex(jobId) {
+  try {
+    return await buildLocalArtifactIndex(jobId);
+  } catch (error) {
+    console.warn(`[crawl-route] local artifact index unavailable for ${jobId}: ${error.message}`);
+    return null;
+  }
+}
 
 export default router;

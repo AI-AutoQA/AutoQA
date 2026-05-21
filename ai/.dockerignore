@@ -1,0 +1,37 @@
+# build context 최소화 — 이미지 내용에는 영향 없음, 빌드 속도만 개선
+
+
+# 주의: qwen3-stage-c-final/ 는 LoRA 어댑터로 이미지에 포함되어야 하므로
+#       .dockerignore 에 넣지 않는다. (Dockerfile 의 COPY qwen3-stage-c-final ./lora)
+
+# 빈 마운트포인트 디렉터리
+models/
+
+# 학습/로컬 스크립트, 문서
+scripts/
+docs/
+
+# Python 산출물
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 로컬 환경
+.env
+.env.*
+*.log
+
+# IDE / VCS
+.git/
+.gitignore
+.vscode/
+.idea/
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db

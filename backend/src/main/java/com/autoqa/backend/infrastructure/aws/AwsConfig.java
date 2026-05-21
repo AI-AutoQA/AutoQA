@@ -8,6 +8,12 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.S3ClientBuilder;
+import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
+import software.amazon.awssdk.services.secretsmanager.SecretsManagerClientBuilder;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.SnsClientBuilder;
 import software.amazon.awssdk.services.sqs.SqsClient;
@@ -21,7 +27,6 @@ public class AwsConfig {
     @Value("${aws.region}")
     private String region;
 
-    // endpoint-url이 없으면 실제 AWS 엔드포인트 사용 (prod)
     @Value("${aws.endpoint-url:}")
     private String endpointUrl;
 
@@ -53,6 +58,54 @@ public class AwsConfig {
                 .httpClient(UrlConnectionHttpClient.builder().build());
         if (StringUtils.hasText(endpointUrl)) {
             builder.endpointOverride(URI.create(endpointUrl));
+        }
+        return builder.build();
+    }
+
+    @Bean
+    public SecretsManagerClient secretsManagerClient() {
+        SecretsManagerClientBuilder builder = SecretsManagerClient.builder()
+                .region(Region.of(region))
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(accessKeyId, secretAccessKey)))
+                .httpClient(UrlConnectionHttpClient.builder().build());
+        if (StringUtils.hasText(endpointUrl)) {
+            builder.endpointOverride(URI.create(endpointUrl));
+        }
+        return builder.build();
+    }
+
+    @Bean
+    public S3Client s3Client() {
+        S3ClientBuilder builder = S3Client.builder()
+                .region(Region.of(region))
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(accessKeyId, secretAccessKey)))
+                .httpClient(UrlConnectionHttpClient.builder().build());
+        if (StringUtils.hasText(endpointUrl)) {
+            builder.endpointOverride(URI.create(endpointUrl))
+                   .serviceConfiguration(S3Configuration.builder()
+                           .pathStyleAccessEnabled(true)
+                           .build());
+        }
+        return builder.build();
+    }
+
+    /**
+     * 응답 시점에 raw s3:// → https presigned URL 변환에 사용 ({@link S3UrlPresigner}).
+     * 브라우저가 s3:// 스킴을 못 읽기 때문에 영상/이미지 URL 은 presigned 로만 응답해야 한다.
+     */
+    @Bean
+    public S3Presigner s3Presigner() {
+        software.amazon.awssdk.services.s3.presigner.S3Presigner.Builder builder = S3Presigner.builder()
+                .region(Region.of(region))
+                .credentialsProvider(StaticCredentialsProvider.create(
+                        AwsBasicCredentials.create(accessKeyId, secretAccessKey)));
+        if (StringUtils.hasText(endpointUrl)) {
+            builder.endpointOverride(URI.create(endpointUrl))
+                   .serviceConfiguration(S3Configuration.builder()
+                           .pathStyleAccessEnabled(true)
+                           .build());
         }
         return builder.build();
     }

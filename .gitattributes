@@ -1,0 +1,6 @@
+infra/ec2-setup/*.sh text eol=lf
+infra/ec2-setup/.env.example text eol=lf
+infra/ec2-setup/docker-compose.yml text eol=lf
+infra/localstack/*.sh text eol=lf
+infra/terraform/main/*.tpl text eol=lf
+*Jenkinsfile text eol=lf

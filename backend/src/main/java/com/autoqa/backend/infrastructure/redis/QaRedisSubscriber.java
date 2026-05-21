@@ -1,7 +1,9 @@
 package com.autoqa.backend.infrastructure.redis;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import org.springframework.data.redis.connection.Message;
 import org.springframework.data.redis.connection.MessageListener;
@@ -14,21 +16,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-/**
- * qa:* 채널 구독 후 STOMP /topic/qa/... 로 릴레이.
- *
- * 채널 → STOMP 매핑:
- *   qa:report:{reportId}:page-discover          → /topic/qa/report/{reportId}/page-discover
- *   qa:report:{reportId}:page-element-discover  → /topic/qa/report/{reportId}/page-element-discover
- *   qa:{jobId}:analyze                          → /topic/qa/{jobId}/analyze
- *   qa:{jobId}:execute                          → /topic/qa/{jobId}/execute
- *
- * Redis 상태 갱신:
- *   PAGE_DISCOVER_DONE          → qa:pipeline:{reportId}.pages 갱신
- *   PAGE_ELEMENT_DISCOVER_DONE  → qa:pipeline:{reportId}.s3Url 갱신
- *
- * DB 저장은 Node 실행 서버의 /api/qa/execute/callback 호출 시 수행.
- */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -40,75 +27,71 @@ public class QaRedisSubscriber implements MessageListener {
 
     @Override
     public void onMessage(Message message, byte[] pattern) {
-        String channel = new String(message.getChannel());
-        String body = new String(message.getBody());
+        String channel = new String(message.getChannel(), StandardCharsets.UTF_8);
+        String body = new String(message.getBody(), StandardCharsets.UTF_8);
 
         log.debug("QA Redis received channel={}", channel);
 
-        handleStateUpdate(channel, body);
+        ReportChannel reportChannel = parseReportChannel(channel);
+
+        updateDetailStageFromQaEvent(reportChannel, body);
 
         String stompDest = resolveStompDestination(channel);
         if (stompDest != null) {
             messagingTemplate.convertAndSend(stompDest, body);
-            log.debug("QA Redis relay: {} → {}", channel, stompDest);
+            log.debug("QA Redis relay: {} -> {}", channel, stompDest);
+        }
+
+        if (reportChannel != null) {
+            publishLogLine(reportChannel.reportId(),
+                    QaPipelineDetailStage.detailSourceForChannelSuffix(reportChannel.suffix()),
+                    reportChannel.suffix(),
+                    body);
         }
     }
 
-    private void handleStateUpdate(String channel, String body) {
+    private void updateDetailStageFromQaEvent(ReportChannel reportChannel, String body) {
+        if (reportChannel == null) {
+            return;
+        }
         try {
-            JsonNode node = objectMapper.readTree(body);
-            String eventType = node.path("eventType").asText("");
-
-            switch (eventType) {
-                case "PAGE_DISCOVER_DONE" -> handlePageDiscoverDone(node);
-                case "PAGE_ELEMENT_DISCOVER_DONE" -> handleElementDiscoverDone(node);
+            JsonNode root = objectMapper.readTree(body);
+            String eventType = text(root, "eventType");
+            String aiStage = text(root.path("data"), "stage");
+            String detailStage = QaPipelineDetailStage.fromAiEvent(reportChannel.suffix(), eventType, aiStage);
+            if (detailStage == null) {
+                return;
             }
+            redisStateService.updateDetailStage(
+                    reportChannel.reportId(),
+                    detailStage,
+                    QaPipelineDetailStage.defaultMessage(detailStage),
+                    QaPipelineDetailStage.detailSourceForChannelSuffix(reportChannel.suffix()));
         } catch (Exception e) {
-            log.warn("QA event parse error on channel {}: {}", channel, e.getMessage());
+            log.debug("Skip QA detail stage mapping: channel={}, reason={}",
+                    reportChannel != null ? reportChannel.suffix() : "?", e.getMessage());
         }
     }
 
-    private void handlePageDiscoverDone(JsonNode node) {
-        String reportId = node.path("reportId").asText(null);
-        if (reportId == null || reportId.isBlank()) return;
-
-        JsonNode pagesNode = node.path("data").path("pages");
-        if (!pagesNode.isArray()) return;
-
-        List<QaPipelineState.PageInfo> pages = new ArrayList<>();
-        for (JsonNode pageNode : pagesNode) {
-            String pageUrl = pageNode.path("pageUrl").asText(null);
-            if (pageUrl != null && !pageUrl.isBlank()) {
-                pages.add(QaPipelineState.PageInfo.builder().pageUrl(pageUrl).build());
-            }
-        }
-
+    private void publishLogLine(String reportId, String source, String stage, String body) {
+        Map<String, Object> log = new LinkedHashMap<>();
+        log.put("ts", LocalDateTime.now().toString());
+        log.put("source", source);
+        log.put("stage", stage);
         try {
-            redisStateService.updatePages(reportId, pages);
-            log.info("Pipeline state updated: {} pages saved for reportId={}", pages.size(), reportId);
-        } catch (Exception e) {
-            log.warn("Failed to update pipeline pages for reportId={}: {}", reportId, e.getMessage());
+            JsonNode root = objectMapper.readTree(body);
+            String eventType = text(root, "eventType");
+            String message = text(root, "message");
+            if (eventType != null) log.put("eventType", eventType);
+            if (message != null)   log.put("message", message);
+        } catch (Exception ignore) {
+            // 비-JSON body 는 raw 만 전달
         }
+        log.put("raw", body);
+
+        messagingTemplate.convertAndSend("/topic/qa/report/" + reportId + "/logs", (Object) log);
     }
 
-    private void handleElementDiscoverDone(JsonNode node) {
-        String reportId = node.path("reportId").asText(null);
-        String s3Url = node.path("data").path("s3_url").asText(null);
-        if (reportId == null || s3Url == null) return;
-
-        try {
-            redisStateService.updateS3Url(reportId, s3Url);
-            log.info("Pipeline state updated: s3Url saved for reportId={}", reportId);
-        } catch (Exception e) {
-            log.warn("Failed to update pipeline s3Url for reportId={}: {}", reportId, e.getMessage());
-        }
-    }
-
-    /**
-     * Redis 채널명 → STOMP destination 변환.
-     * qa:report:{reportId}:{suffix}  →  /topic/qa/report/{reportId}/{suffix}
-     * qa:{jobId}:{suffix}            →  /topic/qa/{jobId}/{suffix}
-     */
     private String resolveStompDestination(String channel) {
         if (!channel.startsWith("qa:")) {
             return null;
@@ -133,5 +116,29 @@ public class QaRedisSubscriber implements MessageListener {
             return "/topic/qa/" + jobId + "/" + suffix;
         }
         return "/topic/qa/" + rest;
+    }
+
+    private ReportChannel parseReportChannel(String channel) {
+        String prefix = "qa:report:";
+        if (!channel.startsWith(prefix)) {
+            return null;
+        }
+        String inner = channel.substring(prefix.length());
+        int colon = inner.indexOf(':');
+        if (colon <= 0 || colon == inner.length() - 1) {
+            return null;
+        }
+        return new ReportChannel(inner.substring(0, colon), inner.substring(colon + 1));
+    }
+
+    private String text(JsonNode root, String field) {
+        if (root == null || root.isMissingNode()) {
+            return null;
+        }
+        JsonNode node = root.get(field);
+        return node == null || node.isNull() ? null : node.asText();
+    }
+
+    private record ReportChannel(String reportId, String suffix) {
     }
 }

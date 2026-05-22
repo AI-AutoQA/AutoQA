@@ -8,8 +8,9 @@ export function buildSuiteFromActionSequence(actionSequence, options = {}) {
   const baseURL = resolveBaseURL(actionSequence, options.analysisReport, options.baseURL);
   const suiteId = sanitizeId(options.suiteId ?? `codegen-suite-${actionSequence?.sequenceId ?? Date.now()}`);
   const scenarioId = sanitizeId(options.scenarioId ?? `codegen-scenario-${actionSequence?.sequenceId ?? '001'}`);
+  const navigationActionIds = inferNavigationActionIds(actions, baseURL);
 
-  const converted = actions.map(action => convertAction(action, { baseURL, conversionWarnings, conversionErrors }));
+  const converted = actions.map(action => convertAction(action, { baseURL, conversionWarnings, conversionErrors, navigationActionIds }));
   const preconditions = [];
   const steps = [];
 
@@ -158,11 +159,31 @@ function buildExpectStep(base, action, ctx) {
 
 function withTargetAndFallback(step, action, ctx) {
   const target = buildTargetResolution(action, ctx);
-  return compactObject({
+  const nextStep = compactObject({
     ...step,
     targetRef: target.targetRef,
     resolution: target.resolution,
   });
+  if (step.type === 'click' && ctx.navigationActionIds?.has(action.actionId)) {
+    nextStep.expectedSignals = mergeExpectedSignals(action.expectedSignals, [
+      { type: 'urlChangedOptional', required: false, timeoutMs: DEFAULT_EXPECT_TIMEOUT_MS },
+    ]);
+  }
+  return nextStep;
+}
+
+function mergeExpectedSignals(...groups) {
+  const merged = [];
+  const seen = new Set();
+  for (const group of groups) {
+    const signals = Array.isArray(group) ? group : [];
+    for (const signal of signals) {
+      if (!signal?.type || seen.has(signal.type)) continue;
+      seen.add(signal.type);
+      merged.push(signal);
+    }
+  }
+  return merged;
 }
 
 function buildTargetResolution(action, ctx) {
@@ -230,6 +251,47 @@ function buildLocatorFallback(selector) {
   return candidates;
 }
 
+function inferNavigationActionIds(actions, baseURL) {
+  const ids = new Set();
+  for (let index = 0; index < actions.length; index++) {
+    const action = actions[index];
+    if (action?.mappedStepType !== 'click') continue;
+    if (isLikelyNavigationClick(action)) {
+      ids.add(action.actionId);
+      continue;
+    }
+
+    const currentPath = actionPagePath(action, baseURL);
+    const nextPath = findNextKnownActionPath(actions, index + 1, baseURL);
+    if (currentPath && nextPath && currentPath !== nextPath) {
+      ids.add(action.actionId);
+    }
+  }
+  return ids;
+}
+
+function findNextKnownActionPath(actions, startIndex, baseURL) {
+  for (let index = startIndex; index < actions.length; index++) {
+    const nextPath = actionPagePath(actions[index], baseURL);
+    if (nextPath) return nextPath;
+  }
+  return null;
+}
+
+function actionPagePath(action, baseURL) {
+  const pageUrl = action?.targetRef?.rawRef?.pageUrl ?? (action?.mappedStepType === 'goto' ? action.url : null);
+  return normalizeUrlPath(pageUrl, baseURL);
+}
+
+function isLikelyNavigationClick(action) {
+  const text = [
+    action?.selector?.name,
+    action?.selector?.value,
+    action?.selector?.raw,
+  ].filter(Boolean).join(' ');
+  return /로그인|이미\s*계정|회원가입|계정\s*생성|시작하기|sign\s*in|log\s*in|login|sign\s*up|continue|next/i.test(text);
+}
+
 function resolveBaseURL(actionSequence, analysisReport, explicitBaseURL) {
   const candidate = explicitBaseURL
     ?? actionSequence?.source?.baseURL
@@ -277,4 +339,14 @@ function sanitizeId(value) {
 
 function compactObject(obj) {
   return Object.fromEntries(Object.entries(obj).filter(([, value]) => value !== undefined && value !== null));
+}
+
+function normalizeUrlPath(value, baseURL) {
+  if (!value) return null;
+  try {
+    const url = new URL(value, baseURL || 'http://autoqa.local');
+    return url.pathname.replace(/\/+$/, '') || '/';
+  } catch {
+    return null;
+  }
 }

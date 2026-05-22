@@ -96,13 +96,27 @@ function scoreElement(selector, element) {
 
   if (strategy === 'testId' && value && testId === value) add(10, 'testid_exact');
   if (strategy === 'role') {
-    if (role && elementRole === role) add(4, 'role_match');
-    if (name && textMatches(name, text)) add(6, 'role_name_match');
-    if (name && textMatches(name, normalize(element.accessibleName))) add(6, 'accessible_name_match');
+    const roleMatched = role && elementRole === role;
+    if (roleMatched) add(4, 'role_match');
+    if (roleMatched && name) {
+      const textScore = textMatchScore(name, text);
+      if (textScore.score > 0) add(textScore.score, `role_name_${textScore.reason}`);
+      const accessibleNameScore = textMatchScore(name, normalize(element.accessibleName));
+      if (accessibleNameScore.score > 0) add(accessibleNameScore.score, `accessible_name_${accessibleNameScore.reason}`);
+    }
   }
-  if (strategy === 'label' && value && textMatches(value, label)) add(10, 'label_match');
-  if (strategy === 'placeholder' && value && textMatches(value, placeholder)) add(10, 'placeholder_match');
-  if (strategy === 'text' && value && textMatches(value, text)) add(8, 'text_match');
+  if (strategy === 'label' && value) {
+    const match = textMatchScore(value, label);
+    if (match.score > 0) add(Math.min(10, match.score + 4), `label_${match.reason}`);
+  }
+  if (strategy === 'placeholder' && value) {
+    const match = textMatchScore(value, placeholder);
+    if (match.score > 0) add(Math.min(10, match.score + 4), `placeholder_${match.reason}`);
+  }
+  if (strategy === 'text' && value) {
+    const match = textMatchScore(value, text);
+    if (match.score > 0) add(Math.min(8, match.score + 2), `text_${match.reason}`);
+  }
   if (strategy === 'css' && value) {
     if (value.startsWith('#') && [elementId, attrId].includes(normalize(value.slice(1)))) add(9, 'css_id_match');
     if (selectorValues.includes(value) || selectorHint === value) add(8, 'selector_exact');
@@ -150,16 +164,20 @@ function inferImplicitRole(element) {
   return null;
 }
 
-function textMatches(expected, actual) {
-  if (!expected || !actual) return false;
-  if (expected === actual || actual.includes(expected)) return true;
-  if (!expected.includes(actual)) return false;
+function textMatchScore(expected, actual) {
+  if (!expected || !actual) return { score: 0, reason: null };
+  if (expected === actual) return { score: 6, reason: 'exact' };
+  if (actual.includes(expected)) return { score: 2, reason: 'contains_expected' };
+  if (!expected.includes(actual)) return { score: 0, reason: null };
 
   const expectedTokens = expected.split(/\s+/).filter(Boolean);
   const actualTokens = actual.split(/\s+/).filter(Boolean);
-  return actual.length >= 2
+  const matched = actual.length >= 2
     && expected.length <= actual.length + 20
     && expectedTokens.length <= actualTokens.length + 2;
+  return matched
+    ? { score: 1, reason: 'expected_contains_actual' }
+    : { score: 0, reason: null };
 }
 
 function normalize(value) {

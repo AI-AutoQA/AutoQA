@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autoqa.local/playwright/schemas/analysis-raw-v2.schema.json",
+  "title": "AutoQA Playwright Analysis Raw v2",
+  "description": "Canonical raw analysis artifact produced from Playwright web analysis. This schema is additive to the current final-report.json shape and keeps selector-rich data out of LLM-facing DSL artifacts.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "artifactType",
+    "jobId",
+    "generatedAt",
+    "page",
+    "pageReadiness",
+    "elements"
+  ],
+  "anyOf": [
+    { "required": ["screenshotPath"] },
+    { "required": ["screenshot_path"] }
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0"
+    },
+    "artifactType": {
+      "const": "analysis-raw-v2"
+    },
+    "jobId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "page": {
+      "type": "object",
+      "required": ["url"],
+      "properties": {
+        "url": { "type": "string", "minLength": 1 },
+        "rootUrl": { "type": "string" },
+        "title": { "type": "string" },
+        "hostname": { "type": "string" },
+        "path": { "type": "string" },
+        "viewport": { "$ref": "#/$defs/size" },
+        "document": { "$ref": "#/$defs/size" }
+      },
+      "unevaluatedProperties": true
+    },
+    "site": {
+      "type": "object",
+      "unevaluatedProperties": true
+    },
+    "pageReadiness": {
+      "type": "object",
+      "properties": {
+        "ready": { "type": "boolean" },
+        "introOverlay": { "type": "object", "unevaluatedProperties": true },
+        "signals": {
+          "type": "array",
+          "items": { "type": "object", "unevaluatedProperties": true }
+        },
+        "risks": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "unevaluatedProperties": true
+    },
+    "screenshotPath": { "type": "string" },
+    "screenshot_path": { "type": "string" },
+    "elements": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/analysisElement" }
+    },
+    "actionCandidates": {
+      "type": "array",
+      "items": { "type": "object", "unevaluatedProperties": true }
+    },
+    "assertionTargets": {
+      "type": "array",
+      "items": { "type": "object", "unevaluatedProperties": true }
+    },
+    "functionalPaths": {
+      "type": "array",
+      "items": { "type": "object", "unevaluatedProperties": true }
+    },
+    "graph": {
+      "type": "object",
+      "unevaluatedProperties": true
+    },
+    "metadata": {
+      "type": "object",
+      "unevaluatedProperties": true
+    }
+  },
+  "unevaluatedProperties": true,
+  "$defs": {
+    "analysisElement": {
+      "type": "object",
+      "required": ["id", "attributes", "aria", "state", "selectors"],
+      "anyOf": [
+        { "required": ["tag"] },
+        { "required": ["tagName"] }
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "qualifiedId": { "type": "string" },
+        "nodeId": { "type": "string" },
+        "sourceNodeId": { "type": "string" },
+        "pageUrl": { "type": "string" },
+        "tag": { "type": "string" },
+        "tagName": { "type": "string" },
+        "text": { "type": "string" },
+        "normalizedText": { "type": "string" },
+        "accessibleName": { "type": "string" },
+        "role": { "type": ["string", "null"] },
+        "ariaRole": { "type": ["string", "null"] },
+        "href": { "type": ["string", "null"] },
+        "targetUrl": { "type": ["string", "null"] },
+        "placeholder": { "type": ["string", "null"] },
+        "label": { "type": ["string", "null"] },
+        "attributes": { "type": "object", "additionalProperties": true },
+        "aria": { "type": "object", "additionalProperties": true },
+        "state": { "type": "object", "additionalProperties": true },
+        "selectors": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/selectorCandidate" }
+        },
+        "selectorHint": { "type": ["string", "null"] },
+        "bounding_box": { "$ref": "#/$defs/box" },
+        "bbox": {
+          "oneOf": [
+            { "$ref": "#/$defs/box" },
+            {
+              "type": "object",
+              "properties": {
+                "viewport": { "$ref": "#/$defs/box" },
+                "document": { "$ref": "#/$defs/box" }
+              },
+              "unevaluatedProperties": true
+            }
+          ]
+        },
+        "is_visible": { "type": "boolean" },
+        "visibility": {
+          "type": "object",
+          "properties": {
+            "visible": { "type": "boolean" },
+            "reason": { "type": "string" }
+          },
+          "unevaluatedProperties": true
+        },
+        "neighbors": {
+          "type": "array",
+          "items": { "type": "object", "unevaluatedProperties": true }
+        },
+        "frame": {
+          "type": "object",
+          "properties": {
+            "url": { "type": "string" },
+            "name": { "type": "string" },
+            "selector": { "type": "string" }
+          },
+          "unevaluatedProperties": true
+        },
+        "quality": { "type": "object", "unevaluatedProperties": true },
+        "focus": { "type": "object", "unevaluatedProperties": true }
+      },
+      "unevaluatedProperties": true
+    },
+    "selectorCandidate": {
+      "type": "object",
+      "required": ["strategy", "value"],
+      "properties": {
+        "strategy": { "type": "string", "minLength": 1 },
+        "value": { "type": "string", "minLength": 1 },
+        "role": { "type": "string" },
+        "name": { "type": "string" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "uniqueness": { "type": ["number", "integer", "boolean", "string", "null"] },
+        "source": { "type": "string" },
+        "stabilityReasons": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "unevaluatedProperties": true
+    },
+    "box": {
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number" },
+        "height": { "type": "number" }
+      },
+      "unevaluatedProperties": true
+    },
+    "size": {
+      "type": "object",
+      "properties": {
+        "width": { "type": "number" },
+        "height": { "type": "number" }
+      },
+      "unevaluatedProperties": true
+    }
+  }
+}

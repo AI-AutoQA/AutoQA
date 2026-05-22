@@ -37,6 +37,7 @@ import { attemptLoginOnPage }             from './authFlow.js';
  */
 const AUTH_PATH_PATTERNS = [
   /\/login/i,
+  /login[._-]?/i,
   /\/signin/i,
   /\/sign-in/i,
   /\/auth(?:\/|$)/i,
@@ -54,6 +55,7 @@ const AUTH_HOST_PATTERNS = [
   /^auth\./i,
   /^sso\./i,
   /^id\./i,
+  /^nid\./i,
   /^passport\./i,
 ];
 

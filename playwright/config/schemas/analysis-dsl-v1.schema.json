@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autoqa.local/playwright/schemas/analysis-dsl-v1.schema.json",
+  "title": "AutoQA Playwright Analysis DSL v1",
+  "description": "Token-controlled DSL artifact for AI planning. It references raw analysis elements by id/rawRef and intentionally excludes raw selector bundles, large class lists, bounding boxes, and long text.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "artifactType",
+    "source",
+    "Page",
+    "Readiness",
+    "Elements",
+    "Actions",
+    "Assertions",
+    "Risks"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "artifactType": { "const": "analysis-dsl" },
+    "source": {
+      "type": "object",
+      "required": ["analysisRawRef"],
+      "properties": {
+        "analysisRawRef": { "type": "string", "minLength": 1 },
+        "analysisSummaryRef": { "type": "string" },
+        "siteSummaryRef": { "type": "string" },
+        "jobId": { "type": "string" },
+        "generatedAt": { "type": "string", "format": "date-time" }
+      },
+      "unevaluatedProperties": true
+    },
+    "Page": {
+      "type": "object",
+      "required": ["url"],
+      "properties": {
+        "url": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "host": { "type": "string" },
+        "path": { "type": "string" },
+        "summary": { "type": "string", "maxLength": 1000 }
+      },
+      "unevaluatedProperties": true
+    },
+    "Readiness": {
+      "type": "object",
+      "properties": {
+        "ready": { "type": "boolean" },
+        "introOverlayPresent": { "type": "boolean" },
+        "notes": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 300 }
+        }
+      },
+      "unevaluatedProperties": true
+    },
+    "Elements": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dslElement" }
+    },
+    "Actions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dslAction" }
+    },
+    "Assertions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dslAssertion" }
+    },
+    "Risks": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/risk" }
+    },
+    "FunctionalPaths": {
+      "type": "array",
+      "items": { "type": "object", "unevaluatedProperties": true }
+    }
+  },
+  "unevaluatedProperties": true,
+  "$defs": {
+    "rawRef": {
+      "type": "object",
+      "required": ["elementId"],
+      "properties": {
+        "elementId": { "type": "string", "minLength": 1 },
+        "qualifiedId": { "type": "string" },
+        "pageUrl": { "type": "string" },
+        "analysisRawRef": { "type": "string" }
+      },
+      "unevaluatedProperties": true
+    },
+    "dslElement": {
+      "type": "object",
+      "required": ["id", "type", "label", "rawRef"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "maxLength": 160 },
+        "role": { "type": ["string", "null"] },
+        "state": { "type": "object", "additionalProperties": true },
+        "action": { "type": ["string", "null"] },
+        "importance": { "enum": ["high", "medium", "low"] },
+        "rawRef": { "$ref": "#/$defs/rawRef" }
+      },
+      "not": {
+        "anyOf": [
+          { "required": ["selectors"] },
+          { "required": ["classList"] },
+          { "required": ["bounding_box"] },
+          { "required": ["bbox"] }
+        ]
+      },
+      "unevaluatedProperties": true
+    },
+    "dslAction": {
+      "type": "object",
+      "required": ["id", "type", "elementId", "rawRef"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "minLength": 1 },
+        "elementId": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "maxLength": 160 },
+        "recommendedStepType": {
+          "type": "string",
+          "x-registryRef": "../qa-step-contract.json#/stepTypes"
+        },
+        "expectedSignals": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "x-registryRef": "../qa-signal-registry.json#/signals"
+          }
+        },
+        "inputHint": { "type": "string", "maxLength": 300 },
+        "rawRef": { "$ref": "#/$defs/rawRef" },
+        "safety": { "type": "object", "unevaluatedProperties": true }
+      },
+      "unevaluatedProperties": true
+    },
+    "dslAssertion": {
+      "type": "object",
+      "required": ["id", "matcher"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "targetElementId": { "type": "string" },
+        "matcher": {
+          "type": "string",
+          "x-registryRef": "../qa-matcher-registry.json#/matchers"
+        },
+        "valueHint": { "type": ["string", "number", "boolean", "array", "object", "null"] },
+        "rawRef": { "$ref": "#/$defs/rawRef" }
+      },
+      "unevaluatedProperties": true
+    },
+    "risk": {
+      "type": "object",
+      "required": ["type", "message"],
+      "properties": {
+        "type": { "type": "string", "minLength": 1 },
+        "severity": { "enum": ["info", "warning", "error"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "elementId": { "type": "string" }
+      },
+      "unevaluatedProperties": true
+    }
+  }
+}

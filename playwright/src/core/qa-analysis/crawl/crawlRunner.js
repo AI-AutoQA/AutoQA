@@ -58,6 +58,7 @@ import { runPreAuthBootstrap }           from './authBootstrap.js';
 import { writeCrawlGraphArtifacts }      from './graphVisualizer.js';
 import { buildSiteAnalysisSummary }      from './siteAnalysisSummary.js';
 import { buildSiteSummary }              from './siteSummary.js';
+import { buildAnalysisDslV1, buildAnalysisRawV2, toYaml } from '../../training/analysisArtifacts.js';
 import { createRobotsTxtPolicy }         from './robotsTxt.js';
 import { processWithConcurrency }        from '../../shared/concurrencyPool.js';
 import { isS3Configured, uploadPageScreenshotImmediate } from '../../../infra/s3Artifacts.js';
@@ -85,12 +86,66 @@ const CRAWL_DEFAULTS = {
 
 const AUTH_MODE_ANONYMOUS = 'anonymous';
 const AUTH_MODE_AUTHENTICATED = 'authenticated';
+const SCOPE_EXCEPTION_AUTH_DOMAIN = 'auth_domain';
+const AUTH_URL_PATH_RE = /(?:^|\/)[^/?#]*(login|signin|sign-in|sign_in|auth|oauth|sso|account\/login|session\/new|users\/sign_in)(?:[./_-]|\/|$)/i;
+const AUTH_URL_HOST_RE = /^(accounts|login|auth|sso|id|nid|passport)\./i;
 
 // ── Bounded-concurrency worker pool ───────────────────────────────────────────
 // Implementation moved to src/core/shared/concurrencyPool.js so that the QA
 // execution engine can reuse the same primitive for parallel scenarios.
 // Local alias preserved for readability of historical call sites.
 const _processFrontierLevel = processWithConcurrency;
+
+function uniqueUrls(urls) {
+  const seen = new Set();
+  const unique = [];
+  for (const url of urls || []) {
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    unique.push(url);
+  }
+  return unique;
+}
+
+function prioritizeNextFrontier(frontier) {
+  return [...(frontier || [])].sort((a, b) => frontierPriority(b) - frontierPriority(a));
+}
+
+function frontierPriority(item) {
+  if (item?.scopeException !== SCOPE_EXCEPTION_AUTH_DOMAIN) return 0;
+  return 1000 + authUrlPriority(item.url);
+}
+
+function compareAuthUrlPriority(a, b) {
+  return authUrlPriority(b) - authUrlPriority(a);
+}
+
+function authUrlPriority(url) {
+  let score = 50;
+  if (isPrimaryLoginUrl(url)) score += 100;
+  if (isSecondaryAuthUrl(url)) score -= 40;
+  return score;
+}
+
+function isPrimaryLoginUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const target = `${parsed.hostname}${parsed.pathname}${parsed.search}`.toLowerCase();
+    return /nidlogin\.login|\/login(?:[./_-]|$)|signin|sign-in|sign_in|mode=form/.test(target);
+  } catch {
+    return false;
+  }
+}
+
+function isSecondaryAuthUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const target = `${parsed.pathname}${parsed.search}`.toLowerCase();
+    return /find-|find_|inquiry|secret-id|register|signup|sign-up|join/.test(target);
+  } catch {
+    return false;
+  }
+}
 
 function collectReportNodes(pageReport) {
   if (Array.isArray(pageReport?.nodes)) return pageReport.nodes;
@@ -141,6 +196,15 @@ function buildPageSlug(pageIndex, identity, authMode) {
   const slug = slugRaw.length > 70 ? slugRaw.slice(0, 70) : slugRaw;
   const modeToken = normalizeAuthMode(authMode) === AUTH_MODE_AUTHENTICATED ? 'auth' : 'anon';
   return `p${String(pageIndex).padStart(3, '0')}_${modeToken}_${slug}`;
+}
+
+function isAuthLikeUrl(url, rootHost) {
+  try {
+    const parsed = new URL(url);
+    return AUTH_URL_PATH_RE.test(parsed.pathname) || (parsed.hostname !== rootHost && AUTH_URL_HOST_RE.test(parsed.hostname));
+  } catch {
+    return false;
+  }
 }
 
 function buildAuthModeSummary(pageResults) {
@@ -483,7 +547,8 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       const depthLabel = `depth ${currentDepth}`;
       console.log(`\n[crawl] ── ${depthLabel}: ${activeFrontier.length} page(s) ── parallel≤${opts.maxParallelPages} ──────────`);
       for (const b of activeFrontier) {
-        console.log(`[crawl]   page ${b.pageIndex}  depth=${b.depth}  authMode=${b.authMode ?? AUTH_MODE_ANONYMOUS}  ${b.url}`);
+        const scopeSuffix = b.scopeException ? ` scopeException=${b.scopeException}` : '';
+        console.log(`[crawl]   page ${b.pageIndex}  depth=${b.depth}  authMode=${b.authMode ?? AUTH_MODE_ANONYMOUS}${scopeSuffix}  ${b.url}`);
       }
 
       // ── Run all pages in this frontier level with bounded concurrency ──────
@@ -513,6 +578,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               storageStatePath:          item.authMode === AUTH_MODE_AUTHENTICATED ? item.storageStatePath : null,
               blockResources:            opts.blockResources,
               maxParallelPreflightChecks: opts.maxParallelPreflightChecks,
+              allowAuthDomainAnalysis:   item.scopeException === SCOPE_EXCEPTION_AUTH_DOMAIN,
             });
             return {
               item, result, error: null, workerSlot,
@@ -530,6 +596,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       // ── Aggregate depth-level results ──────────────────────────────────────
       for (const { item, result, error, workerSlot, startedAt, finishedAt, durationMs } of levelResults) {
         const { url, depth, identity, pageSlug, pageIndex: bIdx, parentPageIndex, parentDedupKey, parentUrl } = item;
+        const scopeException = item.scopeException ?? null;
         const authMode = normalizeAuthMode(item.authMode);
         const itemScopedDedupKey = item.scopedDedupKey ?? scopedDedupKey(identity, authMode);
         visited.add(itemScopedDedupKey);
@@ -546,6 +613,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             dedupKey:        identity.dedupKey,
             scopedDedupKey:  itemScopedDedupKey,
             authMode,
+            scopeException,
             storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
             parentPageIndex,
             parentDedupKey,
@@ -587,6 +655,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               dedupKey:   identity.dedupKey,
               scopedDedupKey: itemScopedDedupKey,
               authMode,
+              scopeException,
               storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
               parentPageIndex,
               parentDedupKey,
@@ -612,6 +681,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               dedupKey:   identity.dedupKey,
               scopedDedupKey: itemScopedDedupKey,
               authMode,
+              scopeException,
               storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
               parentPageIndex,
               parentDedupKey,
@@ -645,6 +715,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               dedupKey:   identity.dedupKey,
               scopedDedupKey: itemScopedDedupKey,
               authMode,
+              scopeException,
               storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
               parentPageIndex,
               parentDedupKey,
@@ -682,7 +753,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
         // All reservations happen synchronously (JS single-threaded) so two
         // parallel workers processing the same depth level cannot both enqueue
         // the same child — the second one will find it already in `discovered`.
-        const nextUrls   = result.nextQueueUrls ?? [];
+        const nextUrls = scopeException === SCOPE_EXCEPTION_AUTH_DOMAIN
+          ? []
+          : (result.nextQueueUrls ?? []);
         let enqueuedThis = 0;
         for (const nextUrl of nextUrls) {
           const nextId = computePageIdentity(nextUrl);
@@ -741,6 +814,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             title:            pageReport.page?.title ?? null,
             status:           result.currentPageStatus,
             authMode,
+            scopeException,
             storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
             artifactSafeName: pageSlug,
             artifactPath:     pageReportPath,
@@ -754,6 +828,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               ...withPageQualifiedId(node, pageSlug),
               pageIndex:            bIdx,
               authMode,
+              scopeException,
               storageStateApplied:   authMode === AUTH_MODE_AUTHENTICATED,
               pageUrl:              pageReport.page?.finalUrl ?? url,
               pageTitle:            pageReport.page?.title ?? null,
@@ -768,6 +843,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               ...withPageQualifiedId(element, pageSlug),
               pageIndex:            bIdx,
               authMode,
+              scopeException,
               storageStateApplied:   authMode === AUTH_MODE_AUTHENTICATED,
               pageUrl:              pageReport.page?.finalUrl ?? url,
               pageTitle:            pageReport.page?.title ?? null,
@@ -785,6 +861,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
           dedupKey:        identity.dedupKey,
           scopedDedupKey:  itemScopedDedupKey,
           authMode,
+          scopeException,
           storageStateApplied: authMode === AUTH_MODE_AUTHENTICATED,
           parentPageIndex,
           parentDedupKey,
@@ -827,9 +904,11 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       // ── Auth handling (post-level, single attempt per crawl) ──────────────
       // Collected from all pages in this level; attempt login once after all
       // results are in to avoid any parallel auth race.
-      if (levelAuthGatedUrls.length > 0 && includeAuthenticatedCrawl && !sessionStorageStatePath && authAttempted === 0) {
-        console.log(`[crawl] ${levelAuthGatedUrls.length} auth-gated URL(s) found — attempting login …`);
-        for (const authUrl of levelAuthGatedUrls) {
+      const prioritizedAuthGatedUrls = uniqueUrls(levelAuthGatedUrls).sort(compareAuthUrlPriority);
+
+      if (prioritizedAuthGatedUrls.length > 0 && includeAuthenticatedCrawl && !sessionStorageStatePath && authAttempted === 0) {
+        console.log(`[crawl] ${prioritizedAuthGatedUrls.length} auth-gated URL(s) found — attempting login …`);
+        for (const authUrl of prioritizedAuthGatedUrls) {
           authAttempted++;
           const ssPath      = path.join(crawlOutDir, `session-${jobId}.json`);
           const loginResult = await attemptGenericLogin(browser, authUrl, credentials, ssPath);
@@ -845,13 +924,18 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
         }
       }
 
-      if (levelAuthGatedUrls.length > 0 && sessionStorageStatePath) {
-        for (const authUrl of levelAuthGatedUrls) {
+      if (prioritizedAuthGatedUrls.length > 0) {
+        for (const authUrl of prioritizedAuthGatedUrls) {
           const gatedIdentity = computePageIdentity(authUrl);
           if (!gatedIdentity) continue;
-          if (gatedIdentity.hostname !== rootHost) continue;
+          const isSameRootHost = gatedIdentity.hostname === rootHost;
+          const isExternalAuthDomain = !isSameRootHost && isAuthLikeUrl(authUrl, rootHost);
+          if (!isSameRootHost && !isExternalAuthDomain) continue;
 
-          const authMode = AUTH_MODE_AUTHENTICATED;
+          const authMode = sessionStorageStatePath && isSameRootHost
+            ? AUTH_MODE_AUTHENTICATED
+            : AUTH_MODE_ANONYMOUS;
+          const scopeException = isExternalAuthDomain ? SCOPE_EXCEPTION_AUTH_DOMAIN : null;
           const gatedScopedKey = scopedDedupKey(gatedIdentity, authMode);
           if (discovered.has(gatedScopedKey)) continue;
 
@@ -864,7 +948,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
               reason: robotsDecision.reason,
               rule: robotsDecision.rule,
             });
-            console.log(`[crawl] robots.txt disallowed authenticated URL — ${authUrl}`);
+            console.log(`[crawl] robots.txt disallowed auth-gated URL — ${authUrl}`);
             continue;
           }
 
@@ -876,8 +960,9 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
             depth:    currentDepth + 1,
             identity: gatedIdentity,
             authMode,
+            scopeException,
             scopedDedupKey: gatedScopedKey,
-            storageStatePath: sessionStorageStatePath,
+            storageStatePath: authMode === AUTH_MODE_AUTHENTICATED ? sessionStorageStatePath : null,
             pageSlug,
             pageDir:  path.join(pagesDir, pageSlug),
             pageIndex,
@@ -890,7 +975,7 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
       }
 
       maxDepthReached = Math.max(maxDepthReached, currentDepth);
-      currentFrontier = nextFrontier;
+      currentFrontier = prioritizeNextFrontier(nextFrontier);
       currentDepth++;
     }
 
@@ -1080,6 +1165,33 @@ export async function runCrawl({ jobId, originalUrl, requestUrl = null, crawlOpt
     console.log(`[crawl] analysis-summary.json written (${analysisSummary.pageSummaryCount} page summaries)`);
   } catch (summaryErr) {
     console.error('[crawl] analysis-summary build failed (non-fatal):', summaryErr.message);
+  }
+
+  try {
+    const analysisRaw = buildAnalysisRawV2(finalReport);
+    const analysisDsl = buildAnalysisDslV1(finalReport, {
+      analysisRaw,
+      analysisSummaryRef: 'analysis-summary.json',
+      siteSummaryRef: 'site-summary.json',
+    });
+    await fsp.writeFile(
+      path.join(crawlOutDir, 'analysis-raw-v2.json'),
+      JSON.stringify(analysisRaw, null, 2),
+      'utf8',
+    );
+    await fsp.writeFile(
+      path.join(crawlOutDir, 'analysis-dsl.json'),
+      JSON.stringify(analysisDsl, null, 2),
+      'utf8',
+    );
+    await fsp.writeFile(
+      path.join(crawlOutDir, 'analysis-dsl.yaml'),
+      toYaml(analysisDsl),
+      'utf8',
+    );
+    console.log('[crawl] analysis-raw-v2.json / analysis-dsl.yaml written');
+  } catch (artifactErr) {
+    console.error('[crawl] analysis raw/dsl build failed (non-fatal):', artifactErr.message);
   }
 
   console.log('\n[crawl] ══ COMPLETE ════════════════════════════════════════');

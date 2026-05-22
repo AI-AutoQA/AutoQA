@@ -195,6 +195,13 @@ export async function detectAutomationChallenge(page) {
         .join('\n')
         .slice(0, 20_000);
 
+      const isVisible = (el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 2 || rect.height < 2) return false;
+        const style = getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+      };
+
       const evidence = [];
       const selectors = [
         '[data-sitekey]',
@@ -212,14 +219,14 @@ export async function detectAutomationChallenge(page) {
 
       for (const selector of selectors) {
         try {
-          const count = document.querySelectorAll(selector).length;
+          const count = Array.from(document.querySelectorAll(selector)).filter(isVisible).length;
           if (count > 0) evidence.push({ source: 'selector', selector, count });
         } catch (_) {}
       }
 
       for (const iframe of Array.from(document.querySelectorAll('iframe'))) {
         const src = iframe.getAttribute('src') || '';
-        if (/captcha|recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(src)) {
+        if (isVisible(iframe) && /captcha|recaptcha|hcaptcha|turnstile|challenges\.cloudflare/i.test(src)) {
           evidence.push({ source: 'iframe', src: src.slice(0, 160) });
         }
       }
@@ -227,7 +234,7 @@ export async function detectAutomationChallenge(page) {
       return { text, evidence };
     });
 
-    const combined = `${snapshot?.text ?? ''}\n${JSON.stringify(snapshot?.evidence ?? [])}`.toLowerCase();
+    const visibleText = String(snapshot?.text ?? '').toLowerCase();
     const challengeTypes = [];
     const textEvidence = [];
 
@@ -239,7 +246,7 @@ export async function detectAutomationChallenge(page) {
     ];
 
     for (const check of checks) {
-      const match = combined.match(check.regex);
+      const match = visibleText.match(check.regex);
       if (match) {
         challengeTypes.push(check.type);
         textEvidence.push({ source: 'text', type: check.type, match: match[0].slice(0, 80) });

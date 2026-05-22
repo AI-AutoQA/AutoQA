@@ -650,6 +650,10 @@ export function buildCompactReport({
   requestUrl,
   finalUrl,
   rootHost,
+  requestHost = null,
+  scopeException = null,
+  finalRenderedHost = null,
+  finalRenderedAllowed = null,
   pageMeta,
   inputIdentity,
   inputNode,
@@ -746,6 +750,16 @@ export function buildCompactReport({
         baseline:          toRelPath('outputs', jobDirName, 'baseline.png'),
         baselineAnnotated: toRelPath('outputs', jobDirName, 'baseline-annotated.png'),
       },
+    },
+
+    scope: {
+      rootHost,
+      requestHost: requestHost ?? pageHost,
+      requestAllowed: true,
+      scopeException,
+      finalRenderedHost: finalRenderedHost ?? pageHost,
+      finalRenderedAllowed: finalRenderedAllowed ?? pageHost === rootHost,
+      stopReason: null,
     },
 
     // ── Page readiness signals (intro overlays, splash screens) ─────────────

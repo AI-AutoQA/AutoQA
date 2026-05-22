@@ -35,6 +35,7 @@ import { computePhase1Quality,
          buildHumanReadableNotes,
          selectAnnotationNodes }                         from './phase1/analysisQuality.js';
 import { buildAnalysisSummary, buildCompactReport }                          from './phase1/compactOutput.js';
+import { buildAnalysisDslV1, buildAnalysisRawV2, toYaml }                    from '../training/analysisArtifacts.js';
 
 import { annotateScreenshot }                            from './annotate.js';
 import { classifyNodes, buildLegend }                    from './functionalClassifier.js';
@@ -145,6 +146,7 @@ export async function runAnalysis({
   pageOutDir       = null,
   storageStatePath = null,
   blockResources   = null,
+  allowAuthDomainAnalysis = false,
   // ── Async worker count overrides (null → fall back to CONFIG / env defaults) ─
   // maxParallelPreflightChecks: concurrent preflight HTTP checks for this page
   maxParallelPreflightChecks = null,
@@ -158,11 +160,13 @@ export async function runAnalysis({
 
   const rootHost    = new URL(originalUrl).hostname;
   const requestHost = new URL(requestUrl).hostname;
+  const authDomainScopeAllowed = allowAuthDomainAnalysis && requestHost !== rootHost && isAuthLikeUrl(requestUrl, rootHost);
+  const requestAllowedByScope = requestHost === rootHost || authDomainScopeAllowed;
 
   console.log(`[runAnalysis] job=${jobId}  rootHost=${rootHost}  requestUrl=${requestUrl}`);
 
-  // Scope guard — requestHost must match rootHost exactly (no subdomain expansion)
-  if (requestHost !== rootHost) {
+  // Scope guard — requestHost must match rootHost exactly, except bounded auth/login providers.
+  if (!requestAllowedByScope) {
     const stopReason = `요청 호스트 ${requestHost}가 루트 호스트 ${rootHost}와 일치하지 않습니다`;
     console.log(`[scope] STOP — ${stopReason}`);
 
@@ -176,6 +180,7 @@ export async function runAnalysis({
         rootHost,
         requestHost,
         requestAllowed:       false,
+        scopeException:       null,
         finalRenderedHost:    null,
         finalRenderedAllowed: null,
         stopReason,
@@ -202,6 +207,10 @@ export async function runAnalysis({
     };
   }
 
+  if (authDomainScopeAllowed) {
+    console.log(`[scope] auth-domain exception allowed — ${requestHost}`);
+  }
+
   const graph = sharedGraph ?? createGraph();
   console.log(`[graph] ${sharedGraph ? 'shared' : 'new'}  nodes=${Object.keys(graph.nodes).length}  edges=${Object.keys(graph.edges).length}`);
 
@@ -224,6 +233,7 @@ export async function runAnalysis({
         rootHost,
         requestHost,
         requestAllowed:       true,
+        scopeException:       authDomainScopeAllowed ? 'auth_domain' : null,
         finalRenderedHost:    null,
         finalRenderedAllowed: null,
         stopReason:           null,
@@ -406,6 +416,7 @@ export async function runAnalysis({
             rootHost,
             requestHost,
             finalUrl: challengeFinalUrl,
+            allowAuthDomainAnalysis,
             readinessResult,
             automationChallenge,
             jobDirName,
@@ -905,7 +916,12 @@ export async function runAnalysis({
     // Stop exploration immediately if the final rendered URL leaves the root scope.
     const finalUrl          = pageMeta.finalUrl || requestUrl;
     const finalRenderedHost = new URL(finalUrl).hostname;
-    if (finalRenderedHost !== rootHost) {
+    const finalAuthDomainScopeAllowed = finalRenderedHost !== rootHost && isAuthLikeUrl(finalUrl, rootHost) && (
+      allowAuthDomainAnalysis || requestHost === rootHost || isAuthLikeUrl(requestUrl, rootHost)
+    );
+    const scopeException = (authDomainScopeAllowed || finalAuthDomainScopeAllowed) ? 'auth_domain' : null;
+    const finalRenderedAllowedByScope = finalRenderedHost === rootHost || finalAuthDomainScopeAllowed;
+    if (!finalRenderedAllowedByScope) {
       const stopReason = `최종 렌더링된 URL이 ${finalRenderedHost}로 이동하여 루트 호스트 ${rootHost}를 벗어났습니다`;
       console.log(`[scope] STOP (redirect) — ${stopReason}`);
       const domainBoundaryPng = path.join(outDir, 'baseline-annotated.png');
@@ -923,6 +939,7 @@ export async function runAnalysis({
           rootHost,
           requestHost,
           requestAllowed:       true,
+          scopeException:       scopeException,
           finalRenderedHost,
           finalRenderedAllowed: false,
           stopReason,
@@ -948,6 +965,10 @@ export async function runAnalysis({
         domainBoundaryScreenshotPath: domainBoundaryPng,
         summary:                      { phase1: null, phase3: null, graphUpdate: null },
       };
+    }
+
+    if (finalAuthDomainScopeAllowed) {
+      console.log(`[scope] auth-domain redirect exception allowed — ${finalRenderedHost}`);
     }
 
     console.log(`[phase1] ${nodeResult.nodes.length} kept | ${nodeResult.droppedNodes.length} dropped | ${
@@ -1221,10 +1242,6 @@ export async function runAnalysis({
       }
     }
 
-    if (authGatedDiscoveries.length) {
-      console.log(`[phase1] ${authGatedDiscoveries.length} auth-gated page(s) discovered via trigger navigation`);
-    }
-
     const { node: inputNode, created: inputNodeCreated } = upsertNode(graph, {
       ...inputIdentity,
       representativeUrl: finalUrl,
@@ -1238,6 +1255,16 @@ export async function runAnalysis({
     // ── Step 1: URL extraction ─────────────────────────────────────────────────
     console.log('[phase3] extracting URL candidates …');
     const rawCandidates = extractUrls({ pageLinks, triggerResults, baseUrl: finalUrl });
+
+    mergeAuthGatedDiscoveries(
+      authGatedDiscoveries,
+      collectStaticAuthDiscoveries(rawCandidates, rootHost),
+    );
+    authGatedDiscoveries.sort(compareAuthDiscoveryPriority);
+
+    if (authGatedDiscoveries.length) {
+      console.log(`[phase1] ${authGatedDiscoveries.length} auth-gated page(s) discovered via trigger/static navigation`);
+    }
 
     // Add URLs discovered via trigger-driven in-scope navigation.
     // These are pages the trigger found by following a navigation link (not by
@@ -1448,7 +1475,7 @@ export async function runAnalysis({
         fromNodeId:        inputNode.nodeId,
         toNodeId:          authNode.nodeId,
         jobId,
-        discoverySource:   'trigger-navigation',
+        discoverySource:   discovery.discoverySource ?? 'trigger-navigation',
         triggerId:         discovery.triggerId,
         representativeUrl: discovery.targetUrl,
         edgeType:          'auth_gate',
@@ -1526,8 +1553,9 @@ export async function runAnalysis({
         rootHost,
         requestHost,
         requestAllowed:       true,
+        scopeException,
         finalRenderedHost,
-        finalRenderedAllowed: finalRenderedHost === rootHost,
+        finalRenderedAllowed: finalRenderedAllowedByScope,
         stopReason:           null,
       },
 
@@ -1745,6 +1773,10 @@ export async function runAnalysis({
           requestUrl,
           finalUrl,
           rootHost,
+          requestHost,
+          scopeException,
+          finalRenderedHost,
+          finalRenderedAllowed: finalRenderedAllowedByScope,
           pageMeta,
           inputIdentity,
           inputNode,
@@ -1783,13 +1815,27 @@ export async function runAnalysis({
     // ── M2: AI analysis-summary 산출물 분리 ─────────────────────────────
     // compact final-report 보다 한 단계 더 줄인 summary 를 별도 파일로 작성한다.
     // AI 시나리오 생성기는 final-report 전체 대신 이 summary 만 읽도록 권장.
+    let analysisSummary = null;
     if (CONFIG.OUTPUT_MODE === 'compact') {
       try {
-        const analysisSummary = buildAnalysisSummary(reportToWrite);
+        analysisSummary = buildAnalysisSummary(reportToWrite);
         await writeJson(path.join(outDir, 'analysis-summary.json'), analysisSummary);
       } catch (e) {
         console.warn(`[runAnalysis] analysis-summary 생성 실패: ${e.message}`);
       }
+    }
+
+    try {
+      const analysisRaw = buildAnalysisRawV2(reportToWrite);
+      const analysisDsl = buildAnalysisDslV1(reportToWrite, {
+        analysisRaw,
+        analysisSummaryRef: analysisSummary ? 'analysis-summary.json' : undefined,
+      });
+      await writeJson(path.join(outDir, 'analysis-raw-v2.json'), analysisRaw);
+      await writeJson(path.join(outDir, 'analysis-dsl.json'), analysisDsl);
+      await fs.writeFile(path.join(outDir, 'analysis-dsl.yaml'), toYaml(analysisDsl), 'utf8');
+    } catch (e) {
+      console.warn(`[runAnalysis] analysis raw/dsl 생성 실패: ${e.message}`);
     }
 
     console.log(`[runAnalysis] done → ${outDir}  outputMode=${CONFIG.OUTPUT_MODE}`);
@@ -1802,7 +1848,9 @@ export async function runAnalysis({
       requestUrl,
       rootHost,
       requestHost,
-      reason:            'request URL is inside the original URL scope',
+      reason:            scopeException === 'auth_domain'
+        ? 'request URL is a bounded auth-domain exception'
+        : 'request URL is inside the original URL scope',
       // ── BFS crawl consumer helpers ────────────────────────────────────────
       // nextQueueUrls: URLs ready to be enqueued immediately (enqueue_now decision)
       // authGatedUrls: login-page URLs discovered via trigger navigation
@@ -1852,12 +1900,14 @@ function buildManualVerificationReport({
   rootHost,
   requestHost,
   finalUrl,
+  allowAuthDomainAnalysis = false,
   readinessResult,
   automationChallenge,
   jobDirName,
 }) {
   const hostname = (() => { try { return new URL(finalUrl).hostname; } catch { return requestHost; } })();
   const normalizedPath = (() => { try { return new URL(finalUrl).pathname || '/'; } catch { return '/'; } })();
+  const authDomainAllowed = allowAuthDomainAnalysis && hostname !== rootHost && isAuthLikeUrl(finalUrl, rootHost);
 
   return {
     jobId,
@@ -1871,7 +1921,8 @@ function buildManualVerificationReport({
       requestHost,
       requestAllowed: true,
       finalRenderedHost: hostname,
-      finalRenderedAllowed: hostname === rootHost,
+      finalRenderedAllowed: hostname === rootHost || authDomainAllowed,
+      scopeException: authDomainAllowed ? 'auth_domain' : null,
       stopReason: 'automation_challenge_detected',
     },
     page: {
@@ -1912,8 +1963,8 @@ function buildManualVerificationReport({
 
 const NAV_TRIGGER_ALLOW_RE = /로그인|이미\s*계정|회원가입|시작|무료로\s*시작|계속|다음|자세히|보기|열기|이동|마이페이지|대시보드|login|log\s*in|sign\s*in|sign\s*up|already\s+have|start|continue|next|details?|learn\s+more|view|open|dashboard|my\s*page/i;
 const NAV_TRIGGER_BLOCK_RE = /로그아웃|삭제|탈퇴|결제|구매|주문|취소|저장|생성|제출|보내기|logout|log\s*out|delete|remove|withdraw|pay|payment|purchase|buy|order|cancel|save|create|submit|send/i;
-const AUTH_URL_PATH_RE = /\/(login|signin|sign-in|sign_in|auth|oauth|sso|account\/login|session\/new|users\/sign_in)(?:\/|$)/i;
-const AUTH_URL_HOST_RE = /^(accounts|login|auth|sso|id|passport)\./i;
+const AUTH_URL_PATH_RE = /(?:^|\/)[^/?#]*(login|signin|sign-in|sign_in|auth|oauth|sso|account\/login|session\/new|users\/sign_in)(?:[./_-]|\/|$)/i;
+const AUTH_URL_HOST_RE = /^(accounts|login|auth|sso|id|nid|passport)\./i;
 const SAFE_DISCOVERY_CATEGORIES = new Set(['nav', 'link', 'tab', 'dropdown', 'modal', 'pagination']);
 
 // Tags that are purely decorative / inline and should never be treated as
@@ -1933,6 +1984,7 @@ function selectNavigationTriggerCandidates(nodes, maxCount) {
     const role = String(node.role ?? '').toLowerCase();
     const category = String(node.functionalCategory ?? '').toLowerCase();
     const type = String(node.type ?? '').toLowerCase();
+    const group = String(node.group ?? '').toLowerCase();
 
     // SPA clickable container: a non-link/non-button element with cursor-pointer
     // and no direct text (all content lives in child nodes). Common in React apps
@@ -1954,11 +2006,16 @@ function selectNavigationTriggerCandidates(nodes, maxCount) {
     if (!interactive) continue;
 
     const hasHref = typeof node.href === 'string' && node.href.trim().length > 0;
+    const authLikeHref = hasHref && isAuthLikeUrl(node.href, '');
+    const primaryLoginTrigger = isPrimaryLoginTrigger(text, node.href);
+    const secondaryAuthTrigger = isSecondaryAuthTrigger(text, node.href);
+    if (category === 'login' && !authLikeHref && !primaryLoginTrigger && !NAV_TRIGGER_ALLOW_RE.test(text)) continue;
+
     const safeDiscoveryCategory = SAFE_DISCOVERY_CATEGORIES.has(category) && category !== 'link';
     const explicitSubmitWithoutHref = /^(button|input)$/i.test(tag) && type === 'submit' && !hasHref;
     if (explicitSubmitWithoutHref) continue;
 
-    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'nav' || category === 'login' || (category === 'link' && hasHref) || isClickableContainer;
+    const looksNavigational = NAV_TRIGGER_ALLOW_RE.test(text) || category === 'nav' || category === 'login' || authLikeHref || (category === 'link' && hasHref) || isClickableContainer;
     if (!looksNavigational && !safeDiscoveryCategory) continue;
 
     // Dedupe by normalized text + href path (or selectorHint for containers).
@@ -1970,10 +2027,13 @@ function selectNavigationTriggerCandidates(nodes, maxCount) {
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const authSensitiveHint = /로그인|이미\s*계정|login|log\s*in|sign\s*in|already\s+have/i.test(text) || category === 'login';
+    const authSensitiveHint = primaryLoginTrigger || /로그인|이미\s*계정|login|log\s*in|sign\s*in|already\s+have/i.test(text) || (category === 'login' && authLikeHref);
     const discoveryBonus = safeDiscoveryCategory ? 30 : isClickableContainer ? 20 : 0;
     const hrefBonus = hasHref ? 15 : 0;
-    const score = (authSensitiveHint ? 100 : 0) + discoveryBonus + hrefBonus + (tag === 'button' || role === 'button' ? 20 : 0) + Math.min(20, (text || dedupeLabel).length);
+    const primaryAuthBonus = primaryLoginTrigger ? 180 : 0;
+    const secondaryAuthPenalty = secondaryAuthTrigger ? 45 : 0;
+    const footerPenalty = group === 'footer' ? 35 : 0;
+    const score = primaryAuthBonus + (authSensitiveHint ? 100 : 0) + discoveryBonus + hrefBonus + (tag === 'button' || role === 'button' ? 20 : 0) + Math.min(20, (text || dedupeLabel).length) - secondaryAuthPenalty - footerPenalty;
     candidates.push({
       triggerId: `nav-probe-${candidates.length + 1}`,
       action: 'click',
@@ -2019,6 +2079,17 @@ function normalizeNavigationTriggerKey(text) {
     .replace(/(무료로|지금|바로)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim() || normalized;
+}
+
+function isPrimaryLoginTrigger(text, href) {
+  if (/^(로그인|로그인하기|log\s*in|login|sign\s*in|signin)$/i.test(String(text ?? '').trim())) return true;
+  return isPrimaryLoginUrl(href);
+}
+
+function isSecondaryAuthTrigger(text, href) {
+  const label = String(text ?? '').trim();
+  if (/아이디\s*찾기|비밀번호\s*찾기|회원가입|가입|id\s*find|find\s*id|password|find\s*pw|register|sign\s*up|signup/i.test(label)) return true;
+  return isSecondaryAuthUrl(href);
 }
 
 async function probeNavigationTriggers({
@@ -2552,6 +2623,99 @@ function classifyUrlChangeKind(beforeUrl, afterUrl, rootHost) {
     return 'url_changed';
   } catch {
     return 'unknown_url_change';
+  }
+}
+
+function collectStaticAuthDiscoveries(rawCandidates, rootHost) {
+  const discoveries = [];
+  const seen = new Set();
+  for (const candidate of rawCandidates || []) {
+    const url = candidate?.normalizedUrl;
+    if (!url || !isAuthEntryUrl(url, rootHost)) continue;
+    if (!['static-link', 'form-action'].includes(candidate.discoverySource)) continue;
+    const key = authDiscoveryKey(url);
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    let parsed = null;
+    try { parsed = new URL(url); } catch {}
+    discoveries.push({
+      triggerId:        null,
+      discoverySource:  candidate.discoverySource,
+      targetUrl:        url,
+      targetHost:       parsed?.hostname ?? null,
+      targetPath:       parsed?.pathname ?? null,
+      navigationStatus: parsed?.hostname === rootHost ? 'static_login_same_host' : 'static_login_auth_host',
+      authScore:        authDiscoveryScore(url),
+      authConfidence:   isPrimaryLoginUrl(url) ? 'high' : 'medium',
+      authSignals:      ['auth_like_static_url'],
+      requiresAuth:     true,
+      note:             'Auth/login URL discovered from static page links',
+    });
+  }
+  return discoveries.sort(compareAuthDiscoveryPriority);
+}
+
+function mergeAuthGatedDiscoveries(target, additions) {
+  const seen = new Set(target.map((item) => authDiscoveryKey(item.targetUrl)));
+  for (const item of additions || []) {
+    const key = authDiscoveryKey(item.targetUrl);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    target.push(item);
+  }
+}
+
+function compareAuthDiscoveryPriority(a, b) {
+  return authDiscoveryScore(b?.targetUrl) - authDiscoveryScore(a?.targetUrl);
+}
+
+function authDiscoveryKey(url) {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.hostname}${parsed.pathname}`;
+  } catch {
+    return String(url ?? '');
+  }
+}
+
+function authDiscoveryScore(url) {
+  if (!url) return 0;
+  let score = 50;
+  if (isPrimaryLoginUrl(url)) score += 100;
+  if (isSecondaryAuthUrl(url)) score -= 40;
+  return score;
+}
+
+function isPrimaryLoginUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const target = `${parsed.hostname}${parsed.pathname}${parsed.search}`.toLowerCase();
+    return /nidlogin\.login|\/login(?:[./_-]|$)|signin|sign-in|sign_in|mode=form/.test(target);
+  } catch {
+    return false;
+  }
+}
+
+function isAuthEntryUrl(url, rootHost = '') {
+  if (!isAuthLikeUrl(url, rootHost) || isSecondaryAuthUrl(url)) return false;
+  if (isPrimaryLoginUrl(url)) return true;
+  try {
+    const parsed = new URL(url);
+    const target = `${parsed.hostname}${parsed.pathname}`.toLowerCase();
+    return /accounts?\.|login\.|auth\.|sso\.|\/(auth|oauth|sso)(?:[./_-]|$)/.test(target);
+  } catch {
+    return false;
+  }
+}
+
+function isSecondaryAuthUrl(url) {
+  try {
+    const parsed = new URL(url);
+    const target = `${parsed.pathname}${parsed.search}`.toLowerCase();
+    return /find-|find_|inquiry|secret-id|register|signup|sign-up|join/.test(target);
+  } catch {
+    return false;
   }
 }
 

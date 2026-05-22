@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autoqa.local/playwright/schemas/codegen-action-sequence-v1.schema.json",
+  "title": "AutoQA Playwright Codegen Action Sequence v1",
+  "description": "Normalized action sequence extracted from npx playwright codegen output before it is matched to analysis elements and converted into a QA suite.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "artifactType",
+    "sequenceId",
+    "source",
+    "actions"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "artifactType": { "const": "codegen-action-sequence" },
+    "sequenceId": { "type": "string", "minLength": 1 },
+    "source": {
+      "type": "object",
+      "required": ["codegenCommand", "generatedAt"],
+      "properties": {
+        "codegenCommand": { "type": "string", "minLength": 1 },
+        "generatedAt": { "type": "string", "format": "date-time" },
+        "baseURL": { "type": "string" },
+        "browserName": { "type": "string" },
+        "sourceCodeRef": { "type": "string" },
+        "sourceCodeHash": { "type": "string" },
+        "parserVersion": { "type": "string" }
+      },
+      "unevaluatedProperties": true
+    },
+    "actions": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/codegenAction" }
+    },
+    "extraction": {
+      "type": "object",
+      "properties": {
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "warnings": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "unsupportedStatements": {
+          "type": "array",
+          "items": { "type": "object", "unevaluatedProperties": true }
+        }
+      },
+      "unevaluatedProperties": true
+    }
+  },
+  "unevaluatedProperties": true,
+  "$defs": {
+    "codegenAction": {
+      "type": "object",
+      "required": ["actionId", "api", "mappedStepType"],
+      "properties": {
+        "actionId": { "type": "string", "minLength": 1 },
+        "order": { "type": "integer", "minimum": 0 },
+        "api": {
+          "type": "string",
+          "description": "Original Playwright API call name or locator chain terminal call, for example page.goto, locator.click, getByRole.click, expect.toBeVisible."
+        },
+        "mappedStepType": {
+          "type": "string",
+          "x-registryRef": "../qa-step-contract.json#/stepTypes"
+        },
+        "sourceLocation": {
+          "type": "object",
+          "properties": {
+            "line": { "type": "integer", "minimum": 1 },
+            "column": { "type": "integer", "minimum": 0 }
+          },
+          "unevaluatedProperties": true
+        },
+        "url": { "type": "string" },
+        "selector": { "$ref": "#/$defs/codegenSelector" },
+        "targetRef": {
+          "type": "object",
+          "properties": {
+            "nodeId": { "type": "string" },
+            "rawRef": { "type": "object", "unevaluatedProperties": true },
+            "matchConfidence": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "unevaluatedProperties": true
+        },
+        "input": {
+          "type": "object",
+          "properties": {
+            "value": { "type": ["string", "number", "boolean"] },
+            "valueTemplate": { "type": "string" }
+          },
+          "unevaluatedProperties": true
+        },
+        "assertion": {
+          "type": "object",
+          "properties": {
+            "matcher": {
+              "type": "string",
+              "x-registryRef": "../qa-matcher-registry.json#/matchers"
+            },
+            "value": { "type": ["string", "number", "boolean", "array", "object", "null"] }
+          },
+          "unevaluatedProperties": true
+        },
+        "capture": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "x-registryRef": "../qa-capture-kinds.json#/captureKinds"
+            },
+            "saveAs": { "type": "string" }
+          },
+          "unevaluatedProperties": true
+        },
+        "expectedSignals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": {
+                "type": "string",
+                "x-registryRef": "../qa-signal-registry.json#/signals"
+              },
+              "required": { "type": "boolean" },
+              "timeoutMs": { "type": "integer", "minimum": 0 }
+            },
+            "unevaluatedProperties": true
+          }
+        },
+        "extractionConfidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "unresolvedReason": { "type": "string" },
+        "notes": { "type": "string" }
+      },
+      "unevaluatedProperties": true
+    },
+    "codegenSelector": {
+      "type": "object",
+      "properties": {
+        "raw": { "type": "string" },
+        "strategy": { "type": "string" },
+        "value": { "type": "string" },
+        "role": { "type": "string" },
+        "name": { "type": "string" },
+        "locatorChain": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["method"],
+            "properties": {
+              "method": { "type": "string" },
+              "args": { "type": "array" }
+            },
+            "unevaluatedProperties": true
+          }
+        },
+        "candidateMatches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["nodeId", "confidence"],
+            "properties": {
+              "nodeId": { "type": "string" },
+              "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+              "reasons": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            },
+            "unevaluatedProperties": true
+          }
+        }
+      },
+      "unevaluatedProperties": true
+    }
+  }
+}

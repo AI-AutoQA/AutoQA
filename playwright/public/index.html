@@ -609,6 +609,7 @@
   <button class="tab-btn active" id="tab-analyze-btn" onclick="switchTab('analyze')">&#128196; 단일 분석</button>
   <button class="tab-btn" id="tab-crawl-btn" onclick="switchTab('crawl')">&#128578; BFS 크롤</button>
   <button class="tab-btn" id="tab-qa-btn" onclick="switchTab('qa')">&#9654; QA 실행</button>
+  <button class="tab-btn" id="tab-training-btn" onclick="switchTab('training')">&#128295; 샘플 빌더</button>
 </div>
 
 <div id="panel-analyze" class="tab-panel">
@@ -824,12 +825,12 @@
     <span class="drop-zone-icon">&#128196;</span>
     <div class="drop-zone-body">
       <span class="drop-zone-label"><strong>클릭하거나 파일을 여기에 드래그</strong>하세요</span>
-      <span class="drop-zone-filename" id="qa-suite-filename">선택된 파일 없음 &mdash; qa-suite.json</span>
+      <span class="drop-zone-filename" id="qa-suite-filename">선택된 파일 없음 &mdash; suite.json 또는 action-sequence.dsl.json</span>
     </div>
     <span class="drop-zone-btn">파일 선택</span>
   </div>
   <div id="qa-suite-file-status"></div>
-  <p class="hint" style="margin-top:6px">qa-suite.json 파일을 선택하거나 드래그&amp;드롭하세요.</p>
+  <p class="hint" style="margin-top:6px">suite.json 파일을 권장하며, codegen action-sequence.dsl.json도 자동 변환됩니다.</p>
 
   <label style="margin-top:8px">Analysis Report JSON 파일 <span style="color:#334155;font-weight:400;text-transform:none">(선택)</span></label>
   <input type="file" id="qa-analysis-file" accept=".json" style="display:none" />
@@ -951,6 +952,116 @@
 </div>
 
 </div><!-- end #panel-qa -->
+
+<!-- Codegen QA Sample Builder panel -->
+<div id="panel-training" class="tab-panel" style="display:none">
+<div class="card">
+  <label for="training-codegen">Playwright Codegen JS/TS</label>
+  <textarea id="training-codegen" style="min-height:220px" placeholder="await page.goto('https://example.com');&#10;await page.getByRole('button', { name: '검색' }).click();"></textarea>
+  <p class="hint" style="margin-top:6px">`npx playwright codegen`으로 기록한 코드를 붙여넣으면 action sequence로 추출합니다.</p>
+
+  <label for="training-analysis" style="margin-top:8px">Analysis Report JSON <span style="color:#334155;font-weight:400;text-transform:none">(선택)</span></label>
+  <textarea id="training-analysis" style="min-height:160px" placeholder="final-report.json 내용을 붙여넣으면 selector와 nodeId 매칭을 함께 계산합니다."></textarea>
+
+  <div class="row" style="margin-top:8px">
+    <div style="flex:1;min-width:180px">
+      <label for="training-domain">Domain <span style="color:#334155;font-weight:400;text-transform:none">(자동 추론 가능)</span></label>
+      <input id="training-domain" placeholder="www.naver.com" />
+    </div>
+    <div style="flex:1;min-width:180px">
+      <label for="training-bundle-id">Bundle ID <span style="color:#334155;font-weight:400;text-transform:none">(도메인별 묶음)</span></label>
+      <input id="training-bundle-id" placeholder="비워두면 도메인 기준 자동 생성" />
+    </div>
+  </div>
+
+  <label for="training-scenario-title" style="margin-top:8px">Scenario Title <span style="color:#334155;font-weight:400;text-transform:none">(선택)</span></label>
+  <input id="training-scenario-title" placeholder="예: 네이버 로그인 진입 플로우" />
+
+  <div class="row">
+    <button id="training-btn-parse">&#128295; Action 추출 + 초안 저장</button>
+    <button id="training-btn-clear">초기화</button>
+  </div>
+
+  <div class="status-bar">
+    <span class="dot dot-idle" id="training-dot"></span>
+    <span id="training-status-text">대기 중</span>
+  </div>
+</div>
+
+<div id="training-result-area" style="display:none;margin-top:0">
+  <div class="divider" style="margin-top:16px"></div>
+  <div class="summary-grid">
+    <div class="summary-card">
+      <div class="sc-label">Actions</div>
+      <div class="sc-value" id="training-action-count">—</div>
+      <div class="sc-sub">추출된 step 후보</div>
+    </div>
+    <div class="summary-card">
+      <div class="sc-label">Match Rate</div>
+      <div class="sc-value" id="training-match-rate">—</div>
+      <div class="sc-sub">analysisReport 선택 시</div>
+    </div>
+    <div class="summary-card">
+      <div class="sc-label">Unresolved</div>
+      <div class="sc-value" id="training-unresolved-count">—</div>
+      <div class="sc-sub">미매칭 selector</div>
+    </div>
+    <div class="summary-card">
+      <div class="sc-label">Suite Valid</div>
+      <div class="sc-value" id="training-suite-valid">—</div>
+      <div class="sc-sub">suite.json preview</div>
+    </div>
+  </div>
+
+  <div class="result-block" style="margin-top:12px">
+    <div class="result-header">
+      <span>Action Sequence / Suite Preview / Match Report</span>
+      <span class="badge badge-done" id="training-result-badge">ok</span>
+    </div>
+    <pre id="training-result-json"></pre>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div class="row">
+      <div style="flex:1;min-width:180px">
+        <label for="training-dataset-id">Dataset ID <span style="color:#334155;font-weight:400;text-transform:none">(선택)</span></label>
+        <input id="training-dataset-id" placeholder="비워두면 도메인 기준 자동 생성" />
+      </div>
+      <div style="flex:1;min-width:180px">
+        <label for="training-sample-id">Scenario/Sample ID <span style="color:#334155;font-weight:400;text-transform:none">(선택)</span></label>
+        <input id="training-sample-id" placeholder="비워두면 자동 생성" />
+      </div>
+    </div>
+
+    <label for="training-review-notes" style="margin-top:8px">Review Notes</label>
+    <textarea id="training-review-notes" style="min-height:72px" placeholder="사람이 확인한 QA 의도와 실행 확인 내용을 기록합니다."></textarea>
+
+    <label for="training-execution-report" style="margin-top:8px">Execution Report JSON <span style="color:#334155;font-weight:400;text-transform:none">(선택)</span></label>
+    <textarea id="training-execution-report" style="min-height:110px" placeholder="/qa/run 결과의 suiteReport 또는 전체 응답 JSON을 붙여넣습니다."></textarea>
+
+    <label for="training-execution-ref" style="margin-top:8px">Execution Report Ref <span style="color:#334155;font-weight:400;text-transform:none">(선택)</span></label>
+    <input id="training-execution-ref" placeholder="outputs/qa-runs/{runId}/suite-report.json" />
+
+    <div class="row" style="align-items:center">
+      <label style="display:flex;align-items:center;gap:8px;margin:0;text-transform:none;letter-spacing:0;color:#cbd5e1">
+        <input type="checkbox" id="training-human-reviewed" style="width:auto" />
+        사람 검수 완료
+      </label>
+      <label style="display:flex;align-items:center;gap:8px;margin:0;text-transform:none;letter-spacing:0;color:#cbd5e1">
+        <input type="checkbox" id="training-execution-passed" style="width:auto" />
+        실행 성공 확인
+      </label>
+      <button id="training-btn-save">A급 후보 저장</button>
+    </div>
+
+    <div class="status-bar">
+      <span class="dot dot-idle" id="training-save-dot"></span>
+      <span id="training-save-status-text">저장 대기 중</span>
+    </div>
+    <pre id="training-save-result" style="display:none"></pre>
+  </div>
+</div>
+</div><!-- end #panel-training -->
 
 <!-- History -->
 <div id="history">
@@ -1131,9 +1242,11 @@
     document.getElementById('panel-analyze').style.display = tab === 'analyze' ? '' : 'none';
     document.getElementById('panel-crawl').style.display   = tab === 'crawl'   ? '' : 'none';
     document.getElementById('panel-qa').style.display      = tab === 'qa'      ? '' : 'none';
+    document.getElementById('panel-training').style.display = tab === 'training' ? '' : 'none';
     document.getElementById('tab-analyze-btn').classList.toggle('active', tab === 'analyze');
     document.getElementById('tab-crawl-btn').classList.toggle('active',   tab === 'crawl');
     document.getElementById('tab-qa-btn').classList.toggle('active',      tab === 'qa');
+    document.getElementById('tab-training-btn').classList.toggle('active', tab === 'training');
     if (tab === 'qa') loadQaHistory();
   }
   window.switchTab = switchTab;
@@ -1187,6 +1300,197 @@
   document.getElementById('qa-btn-validate').addEventListener('click', qaValidate);
   document.getElementById('qa-btn-run').addEventListener('click', qaRun);
   document.getElementById('qa-btn-clear').addEventListener('click', qaClear);
+
+  // ── Codegen QA Sample Builder ─────────────────────────────────────────────
+  document.getElementById('training-btn-parse').addEventListener('click', parseCodegenSample);
+  document.getElementById('training-btn-clear').addEventListener('click', clearCodegenSample);
+  document.getElementById('training-btn-save').addEventListener('click', saveCodegenCandidate);
+  let _trainingLastResult = null;
+  let _trainingLastAnalysisReport = null;
+  let _trainingLastDraft = null;
+
+  function setTrainingStatus(kind, text) {
+    const dotEl = document.getElementById('training-dot');
+    dotEl.className = 'dot dot-' + kind;
+    document.getElementById('training-status-text').textContent = text;
+  }
+
+  function setTrainingSaveStatus(kind, text) {
+    const dotEl = document.getElementById('training-save-dot');
+    dotEl.className = 'dot dot-' + kind;
+    document.getElementById('training-save-status-text').textContent = text;
+  }
+
+  async function parseCodegenSample() {
+    const sourceCode = document.getElementById('training-codegen').value.trim();
+    const analysisRaw = document.getElementById('training-analysis').value.trim();
+    if (!sourceCode) {
+      setTrainingStatus('error', 'Codegen 코드를 입력하세요.');
+      return;
+    }
+
+    let analysisReport = null;
+    if (analysisRaw) {
+      try {
+        analysisReport = JSON.parse(analysisRaw);
+      } catch (err) {
+        setTrainingStatus('error', 'Analysis Report JSON 파싱 실패: ' + err.message);
+        return;
+      }
+    }
+
+    setTrainingStatus('running', 'Codegen action 추출 중...');
+    document.getElementById('training-result-area').style.display = 'none';
+    try {
+      const res = await fetch('/training/codegen/parse', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceCode, analysisReport }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'parse failed');
+      _trainingLastResult = data;
+      _trainingLastAnalysisReport = analysisReport;
+      renderTrainingResult(data);
+      setTrainingStatus('done', 'Action sequence 추출 완료');
+      await autoSaveCodegenDraft({ sourceCode, analysisReport, parseResult: data });
+    } catch (err) {
+      setTrainingStatus('error', '추출 실패: ' + err.message);
+      document.getElementById('training-result-json').textContent = err.stack || err.message;
+      document.getElementById('training-result-area').style.display = 'block';
+    }
+  }
+
+  function renderTrainingResult(data) {
+    const seq = data.actionSequence ?? {};
+    const report = data.selectorMatchReport ?? null;
+    const suiteValidation = data.suiteValidation ?? null;
+    document.getElementById('training-action-count').textContent = String(seq.actions?.length ?? 0);
+    document.getElementById('training-match-rate').textContent = report ? Math.round((report.matchRate ?? 0) * 100) + '%' : '—';
+    document.getElementById('training-unresolved-count').textContent = report ? String(report.unresolvedSelectorCount ?? 0) : '—';
+    document.getElementById('training-suite-valid').textContent = suiteValidation ? (suiteValidation.valid ? 'yes' : 'no') : '—';
+    document.getElementById('training-result-badge').textContent = suiteValidation?.valid === false ? 'review' : (data.status ?? 'ok');
+    document.getElementById('training-result-json').textContent = JSON.stringify(data, null, 2);
+    document.getElementById('training-result-area').style.display = 'block';
+  }
+
+  function clearCodegenSample() {
+    document.getElementById('training-codegen').value = '';
+    document.getElementById('training-analysis').value = '';
+    document.getElementById('training-domain').value = '';
+    document.getElementById('training-bundle-id').value = '';
+    document.getElementById('training-scenario-title').value = '';
+    document.getElementById('training-dataset-id').value = '';
+    document.getElementById('training-sample-id').value = '';
+    document.getElementById('training-review-notes').value = '';
+    document.getElementById('training-execution-report').value = '';
+    document.getElementById('training-execution-ref').value = '';
+    document.getElementById('training-human-reviewed').checked = false;
+    document.getElementById('training-execution-passed').checked = false;
+    document.getElementById('training-result-area').style.display = 'none';
+    document.getElementById('training-save-result').style.display = 'none';
+    _trainingLastResult = null;
+    _trainingLastAnalysisReport = null;
+    _trainingLastDraft = null;
+    setTrainingStatus('idle', '대기 중');
+    setTrainingSaveStatus('idle', '저장 대기 중');
+  }
+
+  function buildTrainingSaveMetadata() {
+    return {
+      datasetId: document.getElementById('training-dataset-id').value.trim() || null,
+      domain: document.getElementById('training-domain').value.trim() || null,
+      bundleId: document.getElementById('training-bundle-id').value.trim() || null,
+      scenarioId: document.getElementById('training-sample-id').value.trim() || null,
+      scenarioTitle: document.getElementById('training-scenario-title').value.trim() || null,
+    };
+  }
+
+  async function autoSaveCodegenDraft({ sourceCode, analysisReport, parseResult }) {
+    setTrainingSaveStatus('running', '초안 자동 저장 중...');
+    const saveResultEl = document.getElementById('training-save-result');
+    saveResultEl.style.display = 'none';
+    try {
+      const res = await fetch('/training/codegen/save-draft', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceCode,
+          analysisReport,
+          overwrite: true,
+          ...buildTrainingSaveMetadata(),
+        }),
+      });
+      const data = await res.json();
+      saveResultEl.textContent = JSON.stringify(data, null, 2);
+      saveResultEl.style.display = 'block';
+      if (!res.ok) throw new Error((data.validationErrors ?? [data.error]).join('\n'));
+      _trainingLastDraft = data;
+      if (!document.getElementById('training-domain').value.trim() && data.domain) {
+        document.getElementById('training-domain').value = data.domain;
+      }
+      if (!document.getElementById('training-bundle-id').value.trim() && data.bundleId) {
+        document.getElementById('training-bundle-id').value = data.bundleId;
+      }
+      if (!document.getElementById('training-sample-id').value.trim() && data.scenarioId) {
+        document.getElementById('training-sample-id').value = data.scenarioId;
+      }
+      setTrainingSaveStatus('done', '초안 저장 완료: ' + data.outputPath);
+    } catch (err) {
+      setTrainingSaveStatus('error', '초안 저장 실패: ' + err.message);
+    }
+  }
+
+  async function saveCodegenCandidate() {
+    const sourceCode = document.getElementById('training-codegen').value.trim();
+    if (!sourceCode || !_trainingLastResult) {
+      setTrainingSaveStatus('error', '먼저 Action 추출을 실행하세요.');
+      return;
+    }
+
+    const executionRaw = document.getElementById('training-execution-report').value.trim();
+    let executionReport = null;
+    if (executionRaw) {
+      try {
+        const parsed = JSON.parse(executionRaw);
+        executionReport = parsed.suiteReport ?? parsed;
+      } catch (err) {
+        setTrainingSaveStatus('error', 'Execution Report JSON 파싱 실패: ' + err.message);
+        return;
+      }
+    }
+
+    const body = {
+      sourceCode,
+      analysisReport: _trainingLastAnalysisReport,
+      ...buildTrainingSaveMetadata(),
+      sampleId: document.getElementById('training-sample-id').value.trim() || null,
+      gradeCandidate: 'A',
+      humanReviewed: document.getElementById('training-human-reviewed').checked,
+      executionPassed: document.getElementById('training-execution-passed').checked,
+      executionReport,
+      executionReportRef: document.getElementById('training-execution-ref').value.trim() || null,
+      reviewNotes: document.getElementById('training-review-notes').value.trim(),
+    };
+
+    setTrainingSaveStatus('running', 'A급 후보 저장 중...');
+    const saveResultEl = document.getElementById('training-save-result');
+    saveResultEl.style.display = 'none';
+    try {
+      const res = await fetch('/training/codegen/save-candidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      saveResultEl.textContent = JSON.stringify(data, null, 2);
+      saveResultEl.style.display = 'block';
+      if (!res.ok) throw new Error((data.validationErrors ?? [data.error]).join('\n'));
+      setTrainingSaveStatus('done', 'A급 후보 저장 완료: ' + data.outputPath);
+    } catch (err) {
+      setTrainingSaveStatus('error', '저장 실패: ' + err.message);
+    }
+  }
 
   // ── QA file state ──────────────────────────────────────────────────────────
   let _qaSuiteData    = null;  // parsed JSON from qa-suite-file
@@ -1687,7 +1991,7 @@
 
   function qaClear() {
     document.getElementById('qa-suite-file').value = '';
-    document.getElementById('qa-suite-filename').textContent = '선택된 파일 없음 — qa-suite.json';
+    document.getElementById('qa-suite-filename').textContent = '선택된 파일 없음 — suite.json 또는 action-sequence.dsl.json';
     document.getElementById('qa-suite-filename').classList.remove('has-file');
     document.getElementById('qa-suite-file-status').innerHTML = '';
     document.getElementById('qa-analysis-file').value = '';

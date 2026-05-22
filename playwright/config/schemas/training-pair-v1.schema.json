@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://autoqa.local/playwright/schemas/training-pair-v1.schema.json",
+  "title": "AutoQA Playwright Training Pair v1",
+  "description": "Human-reviewed training candidate contract for mapping analysis DSL/raw context to executable QA scenario output. A-grade data must be human reviewed, validated, and executed successfully.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "artifactType",
+    "sampleId",
+    "source",
+    "gradeCandidate",
+    "humanReviewed",
+    "input",
+    "output",
+    "validation",
+    "provenance"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "artifactType": { "const": "training-pair" },
+    "sampleId": { "type": "string", "minLength": 1 },
+    "datasetId": { "type": "string" },
+    "gradeCandidate": {
+      "enum": ["A", "B+", "B", "rejected", "ungraded"]
+    },
+    "humanReviewed": { "type": "boolean" },
+    "source": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["human-codegen", "manual", "synthetic", "ai-generated"] },
+        "codegenActionSequenceRef": { "type": "string" },
+        "sourceCodegenRef": { "type": "string" },
+        "analysisRawRef": { "type": "string" },
+        "analysisDslRef": { "type": "string" },
+        "suiteRef": { "type": "string" },
+        "executionReportRef": { "type": "string" }
+      },
+      "unevaluatedProperties": true
+    },
+    "input": {
+      "type": "object",
+      "required": ["analysisDslRef"],
+      "properties": {
+        "analysisRawRef": { "type": "string" },
+        "analysisDslRef": { "type": "string", "minLength": 1 },
+        "pageContext": { "type": "object", "unevaluatedProperties": true },
+        "taskInstruction": { "type": "string" },
+        "promptContext": { "type": ["string", "object"] }
+      },
+      "unevaluatedProperties": true
+    },
+    "output": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["qa-suite", "action-sequence", "scenario-steps"] },
+        "suite": { "type": "object", "unevaluatedProperties": true },
+        "suiteRef": { "type": "string" },
+        "actionSequence": { "type": "object", "unevaluatedProperties": true },
+        "actionSequenceRef": { "type": "string" },
+        "notes": { "type": "string" }
+      },
+      "anyOf": [
+        { "required": ["suite"] },
+        { "required": ["suiteRef"] },
+        { "required": ["actionSequence"] },
+        { "required": ["actionSequenceRef"] }
+      ],
+      "unevaluatedProperties": true
+    },
+    "validation": {
+      "type": "object",
+      "required": [
+        "schemaValid",
+        "suiteValid",
+        "validated",
+        "executed",
+        "executionPassed",
+        "matchRate",
+        "unresolvedSelectorCount"
+      ],
+      "properties": {
+        "schemaValid": { "type": "boolean" },
+        "suiteValid": { "type": "boolean" },
+        "validated": { "type": "boolean" },
+        "executed": { "type": "boolean" },
+        "executionPassed": { "type": "boolean" },
+        "matchRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "unresolvedSelectorCount": { "type": "integer", "minimum": 0 },
+        "selfHealingRate": { "type": "number", "minimum": 0, "maximum": 1 },
+        "validatorWarnings": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "validatorErrors": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "unevaluatedProperties": true
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["createdAt", "reviewNotes"],
+      "properties": {
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewedBy": { "type": "string" },
+        "reviewNotes": { "type": "string" },
+        "toolVersions": { "type": "object", "additionalProperties": true }
+      },
+      "unevaluatedProperties": true
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "gradeCandidate": { "const": "A" } },
+        "required": ["gradeCandidate"]
+      },
+      "then": {
+        "properties": {
+          "humanReviewed": { "const": true },
+          "validation": {
+            "properties": {
+              "schemaValid": { "const": true },
+              "suiteValid": { "const": true },
+              "validated": { "const": true },
+              "executed": { "const": true },
+              "executionPassed": { "const": true },
+              "unresolvedSelectorCount": { "const": 0 }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "unevaluatedProperties": true
+}

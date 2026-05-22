@@ -102,6 +102,11 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
       policy.stepFocusOverlay ??
       suiteDefaults.stepFocusOverlay ??
       process.env.QA_STEP_FOCUS_OVERLAY === "true",
+    stepScreenshotOverlay:
+      scenarioOverrides.stepScreenshotOverlay ??
+      policy.stepScreenshotOverlay ??
+      suiteDefaults.stepScreenshotOverlay ??
+      process.env.QA_STEP_SCREENSHOT_OVERLAY !== "false",
     clickPostNavSettleMs:
       scenarioOverrides.clickPostNavSettleMs ??
       policy.clickPostNavSettleMs ??

@@ -9,6 +9,36 @@ import { join }                    from 'node:path';
 
 function log(msg) { console.log(`[qa] ${msg}`); }
 
+const STEP_TYPE_KO = {
+  goto: '이동',
+  fill: '입력',
+  click: '클릭',
+  expect: '검증',
+  capture: '캡처',
+  scroll: '스크롤',
+  scrollToElement: '요소로 스크롤',
+  waitFor: '대기',
+  select: '선택',
+  check: '체크',
+  uncheck: '체크해제',
+  press: '키 입력',
+};
+
+const STEP_TYPE_COLOR = {
+  goto: '#3b82f6',
+  fill: '#06b6d4',
+  click: '#22c55e',
+  press: '#22c55e',
+  expect: '#a855f7',
+  capture: '#eab308',
+  scroll: '#64748b',
+  scrollToElement: '#64748b',
+  waitFor: '#94a3b8',
+  select: '#06b6d4',
+  check: '#22c55e',
+  uncheck: '#f97316',
+};
+
 /**
  * Execute a single scenario: preconditions → steps → report.
  *
@@ -508,11 +538,20 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
 
   try {
     let failNotes = null;
+    let stepNotes = null;
+    let overlayKind = null;
+    let overlayBbox = null;
 
     if (failureLike) {
       failNotes = buildFailureExplanationKo(step, result);
-      const bbox = await resolveFailureBbox(page, result.resolutionResult, step, result);
-      await installFailureScreenshotOverlay(page, step, result, failNotes, bbox);
+      overlayBbox = await resolveStepBbox(page, result.resolutionResult, step, result);
+      await installFailureScreenshotOverlay(page, step, result, failNotes, overlayBbox);
+      overlayKind = 'failure';
+    } else if (shouldAnnotateStepScreenshot(step, result, defaults)) {
+      stepNotes = buildStepScreenshotExplanationKo(step, result);
+      overlayBbox = await resolveStepBbox(page, result.resolutionResult, step, result);
+      await installStepScreenshotOverlay(page, step, stepNotes, overlayBbox);
+      overlayKind = 'step';
     }
 
     const screenshotCapture = await capturePageScreenshotWithRetry(page, {
@@ -524,8 +563,10 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
       retryDelayMs: defaults.screenshotRetryDelayMs,
     });
 
-    if (failureLike) {
+    if (overlayKind === 'failure') {
       await removeFailureScreenshotOverlay(page).catch(() => {});
+    } else if (overlayKind === 'step') {
+      await removeStepScreenshotOverlay(page).catch(() => {});
     }
 
     const labelPrefix = failureLike ? 'failure' : 'step';
@@ -539,6 +580,11 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
       fileName: ssName,
     };
     if (failNotes) artifact.explanation = failNotes;
+    if (stepNotes) {
+      artifact.explanation = stepNotes;
+      artifact.annotated = true;
+      artifact.highlighted = Boolean(overlayBbox);
+    }
     if (screenshotCapture.outputSize) {
       artifact.width = screenshotCapture.outputSize.width;
       artifact.height = screenshotCapture.outputSize.height;
@@ -551,6 +597,7 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
     return artifact;
   } catch (err) {
     await removeFailureScreenshotOverlay(page).catch(() => {});
+    await removeStepScreenshotOverlay(page).catch(() => {});
     recordStepScreenshotFailure(result, {
       err,
       phase,
@@ -695,6 +742,184 @@ function recordStepScreenshotFailure(result, { err, phase, stepIndex, fileName, 
 
 function normalizeErrorMessage(err) {
   return String(err?.message ?? err ?? 'unknown screenshot error').split('\n')[0].slice(0, 500);
+}
+
+function shouldAnnotateStepScreenshot(step, result, defaults = {}) {
+  if (defaults.stepScreenshotOverlay === false) return false;
+  if (!step || isFailureLikeStatus(result?.status) || result?.status === 'skipped') return false;
+  if (step.type === 'goto' || step.type === 'waitFor' || step.type === 'scroll') return false;
+  if (step.type === 'expect' || step.assertion) return true;
+  if (Array.isArray(step.expectedSignals) && step.expectedSignals.length > 0) return true;
+  if (step.targetRef || step.resolution || result?.resolutionResult?.method) return true;
+  return ['click', 'fill', 'select', 'check', 'uncheck', 'press', 'capture', 'scrollToElement'].includes(step.type);
+}
+
+function buildStepScreenshotExplanationKo(step, result) {
+  const lines = [];
+  if (step.name) lines.push(`스텝 설명: ${step.name}`);
+
+  switch (step.type) {
+    case 'click':
+      lines.push('동작: 대상 요소를 클릭했습니다.');
+      break;
+    case 'fill':
+      lines.push('동작: 대상 입력칸에 값을 입력했습니다. 입력값은 보안상 표시하지 않습니다.');
+      break;
+    case 'select':
+      lines.push('동작: 선택 값을 적용했습니다.');
+      break;
+    case 'check':
+      lines.push('동작: 체크 상태로 변경했습니다.');
+      break;
+    case 'uncheck':
+      lines.push('동작: 체크를 해제했습니다.');
+      break;
+    case 'press':
+      lines.push(`동작: 키 입력 "${trimForBanner(step.key, 40)}"을 수행했습니다.`);
+      break;
+    case 'expect':
+      lines.push('검증: 기대 조건을 확인했습니다.');
+      break;
+    default:
+      lines.push(`동작: ${step.type} 스텝을 수행했습니다.`);
+  }
+
+  const assertion = step.assertion ?? null;
+  const assertionResult = result.assertionResult ?? null;
+  if (assertion?.matcher) {
+    const attribute = assertion.attribute ? `.${assertion.attribute}` : '';
+    lines.push(`기대 조건: ${assertion.matcher}${attribute}`);
+  }
+  if (assertionResult?.expected !== undefined) {
+    lines.push(`기대값: "${trimForBanner(assertionResult.expected)}"`);
+  } else if (assertion?.value !== undefined) {
+    lines.push(`기대값: "${trimForBanner(assertion.value)}"`);
+  }
+  if (assertionResult?.actual !== undefined && step.type === 'expect') {
+    lines.push(`실제값: "${trimForBanner(assertionResult.actual)}"`);
+  }
+
+  for (const signal of result.expectedSignalResults ?? []) {
+    const status = signal.passed ? '통과' : (signal.required ? '실패' : '선택');
+    lines.push(`기대 시그널: ${signal.type} ${status}`);
+  }
+
+  if (result.automationChallenge?.action === 'auth_captcha_observed') {
+    lines.push('인증 페이지 CAPTCHA가 관찰되었습니다. 자동 풀이/우회는 시도하지 않습니다.');
+  }
+
+  const resolution = result.resolutionResult;
+  if (resolution?.method && resolution.method !== 'failed') {
+    const fallback = resolution.wasFallbackUsed ? ' (폴백 로케이터)' : '';
+    lines.push(`대상 요소: ${resolution.locatorKind}="${trimForBanner(resolution.locatorValue, 60)}" cnt=${resolution.resolvedElementCount}${fallback}`);
+  } else {
+    const declared = resolveDeclaredLocatorHint(step);
+    if (declared) {
+      lines.push(`대상 요소: ${declared.kind}="${trimForBanner(declared.value, 60)}" (선언 로케이터)`);
+    }
+  }
+
+  return lines.slice(0, 6);
+}
+
+function resolveDeclaredLocatorHint(step) {
+  const fallback = step.resolution?.locatorFallback ?? step.assertion?.resolution?.locatorFallback ?? null;
+  const first = Array.isArray(fallback) ? fallback.find(Boolean) : fallback;
+  if (!first) return null;
+  const kind = first.strategy ?? first.kind ?? null;
+  const value = first.value ?? first.name ?? first.role ?? null;
+  if (!kind || !value) return null;
+  return { kind, value };
+}
+
+async function installStepScreenshotOverlay(page, step, lines, rect) {
+  const type = step?.type ?? 'unknown';
+  const labelKo = STEP_TYPE_KO[type] ?? type;
+  const color = STEP_TYPE_COLOR[type] ?? '#2563eb';
+  const msg = `${labelKo}: ${step.stepId ?? type} (${type})`;
+  await page.evaluate(({ msg, lines, rect, color, labelKo }) => {
+    const ID_BANNER = '__qa_step_screenshot_banner__';
+    const ID_HIGHLIGHT = '__qa_step_screenshot_highlight__';
+    const ID_LABEL = '__qa_step_screenshot_label__';
+    document.getElementById(ID_BANNER)?.remove();
+    document.getElementById(ID_HIGHLIGHT)?.remove();
+    document.getElementById(ID_LABEL)?.remove();
+
+    if (rect && rect.w > 0 && rect.h > 0) {
+      const hl = document.createElement('div');
+      hl.id = ID_HIGHLIGHT;
+      hl.style.cssText = [
+        'position:absolute',
+        `left:${rect.x}px`,
+        `top:${rect.y}px`,
+        `width:${rect.w}px`,
+        `height:${rect.h}px`,
+        `border:4px solid ${color}`,
+        `box-shadow:0 0 0 3px rgba(255,255,255,0.7), 0 0 24px 4px ${color}99`,
+        `background:${color}1f`,
+        'border-radius:6px',
+        'z-index:2147483646',
+        'pointer-events:none',
+      ].join(';');
+      document.documentElement.appendChild(hl);
+
+      const lbl = document.createElement('div');
+      lbl.id = ID_LABEL;
+      const labelTop = (rect.y - (window.scrollY || 0)) < 34
+        ? rect.y + rect.h + 6
+        : Math.max(0, rect.y - 30);
+      lbl.style.cssText = [
+        'position:absolute',
+        `left:${rect.x}px`,
+        `top:${labelTop}px`,
+        `background:${color}`,
+        'color:#fff',
+        'font:bold 12px/1 system-ui,Segoe UI,Arial,sans-serif',
+        'padding:5px 9px',
+        'border-radius:4px',
+        'z-index:2147483647',
+        'pointer-events:none',
+        'white-space:nowrap',
+      ].join(';');
+      lbl.textContent = `${labelKo} 대상`;
+      document.documentElement.appendChild(lbl);
+    }
+
+    const banner = document.createElement('div');
+    banner.id = ID_BANNER;
+    const targetViewportTop = rect ? rect.y - (window.scrollY || 0) : null;
+    const placeBottom = Number.isFinite(targetViewportTop) && targetViewportTop < 190;
+    banner.style.cssText = [
+      'position:fixed',
+      'left:0', placeBottom ? 'bottom:0' : 'top:0', 'right:0',
+      'z-index:2147483647',
+      'background:rgba(15,23,42,0.94)',
+      'color:#fff',
+      'font:14px/1.5 system-ui,Segoe UI,Arial,sans-serif',
+      'padding:10px 16px',
+      'max-height:38vh',
+      'overflow:hidden',
+      'pointer-events:none',
+      placeBottom ? `border-top:3px solid ${color}` : `border-bottom:3px solid ${color}`,
+      placeBottom ? 'box-shadow:0 -4px 16px rgba(0,0,0,0.35)' : 'box-shadow:0 4px 16px rgba(0,0,0,0.35)',
+    ].join(';');
+
+    const safe = (value) => String(value ?? '').replace(/[<>&]/g, char => ({ '<':'&lt;', '>':'&gt;', '&':'&amp;' })[char]);
+    const titleHtml = `<div style="font-weight:800;font-size:15px;margin-bottom:4px">${safe(msg)}</div>`;
+    const linesHtml = (lines || []).map(line =>
+      `<div style="font-size:12.5px;opacity:0.95;margin-top:2px">• ${safe(line)}</div>`
+    ).join('');
+    banner.innerHTML = titleHtml + linesHtml;
+    document.documentElement.appendChild(banner);
+  }, { msg, lines, rect, color, labelKo }).catch(() => {});
+}
+
+async function removeStepScreenshotOverlay(page) {
+  await page.evaluate(() => {
+    document.getElementById('__qa_step_screenshot_banner__')?.remove();
+    document.getElementById('__qa_step_screenshot_highlight__')?.remove();
+    document.getElementById('__qa_step_screenshot_label__')?.remove();
+  }).catch(() => {});
 }
 
 async function installFailureScreenshotOverlay(page, step, result, lines, rect) {
@@ -862,7 +1087,7 @@ function trimForBanner(v, max = 120) {
  *  2. Otherwise re-resolve the step target and call boundingBox().
  *  3. Returns null if no box can be determined.
  */
-async function resolveFailureBbox(page, resolutionResult, step, _result) {
+async function resolveStepBbox(page, resolutionResult, step, _result) {
   // Convert visible-coordinate bbox back to page coordinates by adding scrollY.
   const scroll = await page.evaluate(() => ({ x: window.scrollX || 0, y: window.scrollY || 0 })).catch(() => ({ x: 0, y: 0 }));
 
@@ -878,7 +1103,8 @@ async function resolveFailureBbox(page, resolutionResult, step, _result) {
   }
 
   // 2. Re-resolve the locator and ask Playwright for its bounding box.
-  if (step.targetRef) {
+  const targetRef = step.targetRef ?? step.assertion?.targetRef ?? null;
+  if (targetRef) {
     try {
       const { resolveTarget } = await import('./target-resolution/resolveTarget.js');
       const resolved = await resolveTarget(page, step, null);

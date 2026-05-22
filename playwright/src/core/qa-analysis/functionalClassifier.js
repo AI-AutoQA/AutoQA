@@ -68,9 +68,11 @@ export const CATEGORY_META = {
 // ── Auth / login keyword sets ─────────────────────────────────────────────────
 // Korean terms use (?:^|[\s,./|]) boundaries since \b doesn't work for CJK chars.
 
-const AUTH_TEXT_RE = /(?:^|[\s,./|(])(?:로그인|로그아웃|로그 아웃|회원가입|회원 가입|마이페이지|마이 페이지|내 정보|아이디|비밀번호|소셜 로그인)(?:$|[\s,./|)])|(?:\b(?:login|log in|log-in|logout|log out|sign in|sign-in|signin|sign up|sign-up|signup|register|account|my page|mypage|profile|member|auth|kakao|naver|apple login)\b)/i;
+const AUTH_TEXT_RE = /(?:^|[\s,./|(])(?:로그인|로그아웃|로그 아웃|회원가입|회원 가입|마이페이지|마이 페이지|내 정보|아이디|비밀번호|소셜 로그인)(?:$|[\s,./|)])|(?:\b(?:login|log in|log-in|logout|log out|sign in|sign-in|signin|sign up|sign-up|signup|register|account|my page|mypage|profile|member|auth|apple login)\b)/i;
 const AUTH_HREF_RE = /\/(login|signin|sign-in|sign_in|logout|signout|sign-out|sign_out|signup|sign-up|sign_up|register|registration|account|mypage|my-page|my_page|auth|member|oauth|sso)\b/i;
-const AUTH_CLASS_RE = /\b(login|logout|signin|sign-in|signup|sign-up|auth|member|account|mypage|social-login|kakao|naver|google-login|apple-login)\b/i;
+const AUTH_CLASS_RE = /\b(login|logout|signin|sign-in|signup|sign-up|auth|member|account|mypage|social-login|google-login|apple-login)\b/i;
+const PROVIDER_AUTH_TEXT_RE = /(?:\b(?:kakao|naver|google|apple)\b|카카오|네이버|구글|애플).{0,24}(?:로그인|계정|시작|계속|login|log in|sign in|signin|account|auth|continue|start)|(?:로그인|계정|시작|계속|login|log in|sign in|signin|account|auth|continue|start).{0,24}(?:\b(?:kakao|naver|google|apple)\b|카카오|네이버|구글|애플)/i;
+const PROVIDER_AUTH_CLASS_RE = /\b(?:kakao|naver|google|apple)[-_]?(?:login|signin|auth|oauth|account)\b|\b(?:login|signin|auth|oauth|social)[-_]?(?:kakao|naver|google|apple)\b/i;
 // Quick Korean-only text check (no boundary needed since we test the whole text)
 const AUTH_KR_TEXT_RE = /로그인|로그아웃|회원가입|마이페이지|비밀번호|아이디|소셜 로그인/;
 
@@ -157,9 +159,9 @@ function classifyNode(node) {
 
   // ── 2. Login / auth (checked before generic button/link) ─────────────────
   {
-    const authTextMatch  = AUTH_TEXT_RE.test(text) || AUTH_KR_TEXT_RE.test(text);
+    const authTextMatch  = AUTH_TEXT_RE.test(text) || AUTH_KR_TEXT_RE.test(text) || PROVIDER_AUTH_TEXT_RE.test(text);
     const authHrefMatch  = href && AUTH_HREF_RE.test(href);
-    const authClassMatch = AUTH_CLASS_RE.test(hint);
+    const authClassMatch = AUTH_CLASS_RE.test(hint) || PROVIDER_AUTH_CLASS_RE.test(hint);
     const isPasswordInput = tag === 'input' && type === 'password';
     const isUsernameInput = tag === 'input' && (type === 'email' || /password|username|userid|id|아이디/.test(hint));
 
@@ -470,7 +472,7 @@ export function buildLegend(classifiedNodes) {
 // ── Human-readable descriptions for the legend ────────────────────────────────
 
 const CATEGORY_DESCRIPTIONS = {
-  login:      'Login/logout, sign-in/up buttons, username/password fields, social auth controls. Detected via text keywords (로그인, login, sign in), href patterns, class/id, and input type=password.',
+  login:      'Login/logout, sign-in/up buttons, username/password fields, social auth controls. Detected via auth text keywords, auth URL patterns, provider+auth context, class/id, and input type=password.',
   modal:      'Dialogs, overlays, popups, lightboxes, and other content that blocks page interaction.',
   search:     'Search input boxes, search submit buttons, and search-scoped form areas.',
   form:       'Top-level form containers grouping inputs and submit actions.',

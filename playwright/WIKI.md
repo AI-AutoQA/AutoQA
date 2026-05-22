@@ -2,7 +2,7 @@
 
 이 문서는 `playwright/src` 하위의 분석(qa-analysis) + 실행(qa-execution) 엔진의 현재 구조와 주요 파일을 정리한다.
 
-> 마지막 업데이트: 2026-04-24 — `web.md` 의 9개 개선 항목 적용 후 갱신..
+> 마지막 업데이트: 2026-05-22 — Raw/DSL 산출물, Codegen 학습 후보, auth-domain 분석 예외, QA 스크린샷 annotation 반영.
 
 ---
 
@@ -35,6 +35,7 @@ playwright/src/
 │     ├─ signals/               # urlChanged, networkRequest 등 신호
 │     ├─ report/                # buildRunReport, buildSummary
 │     └─ errors/                # errorCodes + normalizePlaywrightError
+│  └─ training/                 # Codegen action 추출, selector 매칭, A급 후보 저장
 ```
 
 ---
@@ -57,9 +58,9 @@ playwright/src/
     └─ 워커별 컨텍스트 재사용 (M1, 2026-04-24 적용)
        env: TRIGGER_REUSE_CONTEXT=false 로 끌 수 있음
 11. compactOutput.buildCompactReport
-    └─ pageReadiness.introOverlay 섹션 포함
-12. compactOutput.buildScenarioBrief (M2, 2026-04-24 적용)
-    └─ scenario-brief.json 별도 파일
+    └─ pageReadiness.introOverlay, actionCandidates, assertionTargets, functionalPaths 포함
+12. compactOutput.buildAnalysisSummary / siteAnalysisSummary
+    └─ analysis-summary.json, site-summary.json 산출
 ```
 
 ### 2-2. BFS 크롤 (`crawl/crawlRunner.js`)
@@ -68,6 +69,8 @@ playwright/src/
 - `MAX_PARALLEL_PAGES` (frontier 단위) / `MAX_PARALLEL_TRIGGERS` (트리거 단위) 환경변수
 - `graph/graphModel.computePageIdentity` 가 hostname 정확 일치 + path 정규화로 dedup
 - `crawl/authBootstrap.js` 가 로그인 도메인 휴리스틱 + 예외 허용
+- root host 밖이라도 `login`, `auth`, `sso`, `nid` 등 인증 목적지로 판정되면 `scopeException: auth_domain` 으로 1단계 분석을 허용
+- auth-domain 예외 페이지는 추가 탐색을 확장하지 않고 해당 로그인/인증 화면만 분석
 
 ---
 
@@ -132,15 +135,31 @@ playwright/src/
 2. **bboxCoordinate** — analysisRef 내부에서 자동 폴백
 3. **locatorFallback** — 스텝에 선언된 fallback selectors
 4. **iframe frameLocator** — page.frames() 순회 (L1, 2026-04-24)
+5. **selfHealing** — 분석 selector가 깨진 경우 live DOM identity score로 후보를 재탐색
 
-### 3-5. 인트로 / 페이지 안정화 (`runtime/waitForIntroMedia.js`)
+`locatorFallback` 은 Codegen action sequence에서 생성된 synthetic `codegen:*` nodeId도 지원한다. 이 경우 validator는 analysisRef page-context 검증을 건너뛰고 실행 시 fallback locator로 대상 요소를 찾는다.
+
+### 3-5. 스텝 스크린샷 annotation
+
+`runScenario.js` 의 `captureStepScreenshot` 은 실패 스텝뿐 아니라 성공한 상호작용/검증 스텝에도 설명 overlay를 주입한다.
+
+- 적용 대상: `click`, `fill`, `select`, `check`, `uncheck`, `press`, `capture`, `scrollToElement`, `expect`, `expectedSignals` 보유 스텝
+- 스크린샷에는 상단/하단 설명 배너와 대상 요소 하이라이트가 포함된다.
+- `fill` 값은 보안상 표시하지 않고, `expect` 는 matcher, 기대값, 실제값을 짧게 표시한다.
+- artifact metadata에는 `explanation`, `annotated`, `highlighted` 가 기록된다.
+- 대상이 viewport 상단에 있으면 배너를 하단에 배치해 하이라이트를 가리지 않는다.
+- 비활성화: `QA_STEP_SCREENSHOT_OVERLAY=false` 또는 suite/scenario policy `stepScreenshotOverlay:false`.
+
+자세한 검수 기준은 `docs/qa-screenshot-annotations.md` 를 참고한다.
+
+### 3-6. 인트로 / 페이지 안정화 (`runtime/waitForIntroMedia.js`)
 
 - PHASE A: introOverlay 결정적 대기
   - 분석 리포트의 `pageReadiness.introOverlay.present:false` 면 PHASE A 자체 스킵
 - PHASE B: 텍스트 + interactive + DOM mutation + URL quiet window (H1, 2026-04-24)
   - URL 이 `urlQuietMs`(기본 800ms / 인트로 없으면 500ms) 동안 변화 없어야 ready
 
-### 3-6. 에러 코드 (`errors/errorCodes.js`)
+### 3-7. 에러 코드 (`errors/errorCodes.js`)
 
 | 코드 | 트리거 패턴 |
 |------|------------|
@@ -174,6 +193,8 @@ playwright/src/
 | `TRIGGER_SETTLE_MAX_MS` | 5000 | 트리거 mutation settle 최대 |
 | `TRIGGER_QUIET_MS` | 600 | mutation quiet 인정 시간 |
 | `QA_MAX_PARALLEL_SCENARIOS` | 1 | 시나리오 동시 실행 |
+| `QA_STEP_FOCUS_OVERLAY` | false | 실행 중 비디오용 focus overlay 표시 |
+| `QA_STEP_SCREENSHOT_OVERLAY` | true | 성공 스텝 스크린샷 설명/하이라이트 overlay 표시 |
 | `CHROME_PATH` | (없음) | system Chromium 경로 |
 | `OUTPUT_MODE` | compact | compact \| debug |
 
@@ -184,39 +205,72 @@ playwright/src/
 ```
 outputs/{jobId}/
 ├─ final-report.json        # compact 모드 페이지 분석 결과
-├─ scenario-brief.json      # AI 시나리오 생성용 요약 (M2)
+├─ analysis-raw-v2.json     # Raw JSON v2 계약 산출물
+├─ analysis-dsl.json        # DSL v1 JSON-compatible 산출물
+├─ analysis-dsl.yaml        # AI/사람 전달용 DSL v1
+├─ analysis-summary.json    # AI/사람 검토용 compact 분석 요약
+├─ site-summary.json        # BFS 모드 사이트 패턴 요약
 ├─ baseline.png
 ├─ baseline-annotated.png
-├─ trigger-results/
-│  ├─ {triggerId}-after.png
-│  ├─ {triggerId}-annotated.png
-│  └─ {triggerId}-diff-debug.json
 ├─ initial-stabilization.json
 └─ pages/{pageIdx}_{slug}/   # BFS 모드: 페이지별 분석 산출물
+  ├─ final-report.json
+  └─ analysis-summary.json
+
+# legacy/debug cleanup 대상: 현재 정상 산출물로 보지 않음
+outputs/{jobId}/pages/{pageIdx}_{slug}/trigger-results/
+├─ {triggerId}-after.png
+├─ {triggerId}-annotated.png
+└─ {triggerId}-diff-debug.json
+
+outputs/training/{datasetId}/a-grade-candidates/{sampleId}/
+├─ source-codegen.spec.ts
+├─ action-sequence.dsl.json
+├─ selector-match-report.json
+├─ suite.json
+├─ analysis-raw-v2.json
+├─ analysis-dsl.json
+├─ analysis-dsl.yaml
+├─ conversion-report.json
+├─ suite-validation.json
+├─ execution/suite-report.json
+├─ manifest.json
+└─ training-pair.json
 
 outputs/qa-runs/{runId}/
 ├─ {scenarioSafeId}/
 │  ├─ result.json            # 시나리오 리포트 (errorClassification 포함)
-│  ├─ {step}.png             # 캡처
+│  ├─ {step}.png             # 캡처 (성공 click/expect 등은 설명 + 하이라이트 포함)
 │  └─ video.webm             # record=true 일 때
 └─ ...
 ```
 
 ---
 
-## 6. 최근 변경 (2026-04-24)
+## 6. 최근 변경 (2026-05-22)
+
+- **S1**: `analysis-raw-v2`, `analysis-dsl`, `training-pair`, `codegen-action-sequence` schema 추가
+- **S2**: 단일 분석/BFS 크롤에서 Raw JSON v2와 DSL JSON/YAML 산출
+- **S3**: Codegen 샘플 빌더 UI와 `/training/codegen/*` API 추가, 초안 자동 저장 및 도메인별 bundle 지원
+- **S4**: `/qa/validate`, `/qa/run` 이 `codegen-action-sequence` 입력을 `suite.json` 으로 자동 변환
+- **S5**: auth/login 도메인 예외 탐색과 Naver 로그인 우선순위 보정
+- **S6**: hidden CAPTCHA 준비 필드를 visible challenge로 오판하지 않도록 수정
+- **S7**: locatorFallback, selectors/locators 호환, self-healing 후보 상세 리포트 보강
+- **S8**: 성공한 QA click/fill/expect 스텝 스크린샷에 설명 배너와 대상 하이라이트 추가
+
+## 7. 이전 변경 (2026-04-24)
 
 - **H1**: `waitForIntroMedia` 에 URL quiet window (기본 800ms) 추가 — SPA 라우팅/리다이렉트 중 ready 오판 방지
 - **H2**: `normalizePlaywrightError` 에 `auth_required` / `render_unstable` / `out_of_scope` 패턴 매핑 추가
 - **H3**: `buildExecutionContext` 가 `page.on('dialog')` 자동 등록 / `executeClickStep` 이 `context.waitForEvent('page')` 로 새 탭 감지 후 닫고 URL 로깅
 - **M1**: `parallelTriggerRunner` 워커가 컨텍스트를 재사용 (`TRIGGER_REUSE_CONTEXT=false` 로 비활성화 가능)
-- **M2**: `compactOutput.buildScenarioBrief` 신규 — `scenario-brief.json` 별도 산출
+- **M2**: `compactOutput.buildAnalysisSummary` / `siteAnalysisSummary` 흐름 — `analysis-summary.json`, `site-summary.json` 산출
 - **M3**: `defaultsResolver` 에 `runType` 프로파일 + `applySelection` 추가, `runScenarioSuite` 가 `runType` / `selection` 인자 지원
 - **L1**: `target-resolution/resolveInFrames.js` 신규 — `page.frames()` 순회 fallback
 
 ---
 
-## 7. 알려진 한계
+## 8. 알려진 한계
 
 - 트리거 컨텍스트 재사용은 navigation 발생 시 baseUrl 재진입 비용 발생 (그래도 fresh-context 비용보다 저렴)
 - `frameLocator` 는 cross-origin iframe 의 일부 셀렉터 전략에서 제한적일 수 있음

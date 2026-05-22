@@ -175,7 +175,15 @@ export function buildAnalysisElementMap(finalReport) {
   const map = {};
   if (!finalReport?.elements) return map;
   for (const el of finalReport.elements) {
-    if (el.id) map[el.id] = el;
+    if (el.id) map[el.id] = normalizeAnalysisElement(el);
   }
   return map;
+}
+
+function normalizeAnalysisElement(element) {
+  if (Array.isArray(element?.locators) && element.locators.length > 0) return element;
+  if (Array.isArray(element?.selectors) && element.selectors.length > 0) {
+    return { ...element, locators: element.selectors };
+  }
+  return element;
 }

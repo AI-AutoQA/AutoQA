@@ -1,4 +1,4 @@
-import { buildLocator, safeCount } from './locatorBuilders.js';
+import { buildLocatorFromSpec, safeCount } from './locatorBuilders.js';
 
 /**
  * Try each locator in the fallback list in declaration order.
@@ -13,8 +13,8 @@ export async function resolveLocatorFallback(page, locatorFallback, nodeId = nul
   const candidates = Array.isArray(locatorFallback) ? locatorFallback : [locatorFallback];
 
   for (const fb of candidates) {
-    if (!fb?.strategy || !fb?.value) continue;
-    let locator = buildLocator(page, fb.strategy, fb.value);
+    if (!fb?.strategy || (!fb.value && !fb.role && !fb.name)) continue;
+    let locator = buildLocatorFromSpec(page, fb);
     const count = await safeCount(locator);
     if (count > 0) {
       // 안전망: 폴백 셀렉터가 여러 요소에 매칭되면 strict-mode 위반을
@@ -26,7 +26,7 @@ export async function resolveLocatorFallback(page, locatorFallback, nodeId = nul
           method:               'locatorFallback',
           nodeId,
           locatorKind:          fb.strategy,
-          locatorValue:         fb.value,
+          locatorValue:         fb.value ?? fb.name ?? fb.role,
           wasFallbackUsed:      true,
           resolvedElementCount: count,
         },

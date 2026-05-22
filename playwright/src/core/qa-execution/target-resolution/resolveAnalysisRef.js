@@ -198,12 +198,13 @@ export function buildAnalysisElementMap(finalReport) {
 
   for (const el of (finalReport?.elements ?? [])) {
     const primaryId = el.qualifiedId ?? el.id ?? el.nodeId ?? null;
-    if (primaryId) map[primaryId] = el;
+    const normalized = normalizeAnalysisElement(el);
+    if (primaryId) map[primaryId] = normalized;
 
     for (const alias of [el.id, el.nodeId, el.sourceNodeId]) {
       if (!alias || alias === primaryId) continue;
       if (!aliases.has(alias)) aliases.set(alias, []);
-      aliases.get(alias).push(el);
+      aliases.get(alias).push(normalized);
     }
   }
 
@@ -214,6 +215,14 @@ export function buildAnalysisElementMap(finalReport) {
   }
 
   return map;
+}
+
+function normalizeAnalysisElement(element) {
+  if (Array.isArray(element?.locators) && element.locators.length > 0) return element;
+  if (Array.isArray(element?.selectors) && element.selectors.length > 0) {
+    return { ...element, locators: element.selectors };
+  }
+  return element;
 }
 
 function getPagePathMismatch(nodePageUrl, currentPageUrl) {

@@ -184,6 +184,14 @@
     .step-type { font-size: 0.68rem; color: var(--mute); }
     .step-err  { color: var(--err); font-size: 0.7rem; margin-top: 3px; font-style: italic; }
     .step-healed { color: var(--warn); font-size: 0.68rem; margin-top: 2px; }
+    .step-healing-detail {
+      margin-top: 6px; padding: 7px 9px; border-radius: 6px;
+      background: rgba(251,191,36,0.06); border: 1px solid rgba(251,191,36,0.16);
+      color: var(--ink-soft); font-size: 0.68rem; line-height: 1.45;
+    }
+    .step-healing-detail strong { color: var(--warn); }
+    .healing-candidates { margin-top: 5px; display: flex; flex-direction: column; gap: 3px; }
+    .healing-candidate { color: var(--mute); overflow-wrap: anywhere; }
 
     /* ── Human notes ── */
     .note-list { display: flex; flex-direction: column; gap: 6px; }
@@ -530,7 +538,14 @@ const MOCK_SUITE = {
         { stepId: "step-product",   type: "click", status: "passed", durationMs: 540 },
         { stepId: "step-option",    type: "select",status: "passed", durationMs: 290 },
         { stepId: "step-add-cart",  type: "click", status: "retried_then_passed", durationMs: 4100,
-          resolutionResult: { method: "selfHealing", wasFallbackUsed: true, healingScore: 7 } },
+          resolutionResult: {
+            method: "selfHealing", wasFallbackUsed: true, healingScore: 14, healingConfidence: "high",
+            healingReasons: ["text_exact", "role_match", "tag_match"],
+            healingCandidates: [
+              { rank: 1, score: 14, confidence: "high", tagName: "button", role: "button", text: "장바구니 담기", reasons: ["text_exact", "role_match", "tag_match"] },
+              { rank: 2, score: 6, confidence: "low", tagName: "a", role: "link", text: "장바구니", reasons: ["text_similarity_3", "tag_match"] },
+            ],
+          } },
         { stepId: "step-goto-cart", type: "goto",  status: "passed", durationMs: 710 },
         { stepId: "step-assert1",   type: "expect",status: "passed", durationMs: 420 },
         { stepId: "step-assert2",   type: "expect",status: "passed", durationMs: 390 },
@@ -541,7 +556,7 @@ const MOCK_SUITE = {
       durationMs: 14700, tags: ["cart"],
       summary: { total: 6, passed: 3, failed: 1, skipped: 2, retried: 0,
                  assertionPassedCount: 1, assertionFailedCount: 1,
-                 fallbackLocatorUsageCount: 0, selfHealingCount: 0,
+                 fallbackLocatorUsageCount: 1, selfHealingCount: 0, ambiguousHealingCount: 1,
                  errorClassification: { target_not_found: 1 } },
       humanNotes: [
         '시나리오 "SC-006" 실행 결과: 실패',
@@ -553,7 +568,15 @@ const MOCK_SUITE = {
         { stepId: "step-assert1",   type: "expect",status: "passed",  durationMs: 390 },
         { stepId: "step-qty-minus", type: "click", status: "failed",  durationMs: 5200,
           error: "target_not_found: 수량 감소 버튼을 찾을 수 없습니다.",
-          errorCode: "target_not_found" },
+          errorCode: "target_not_found",
+          resolutionResult: {
+            method: "selfHealingAmbiguous", wasFallbackUsed: true, ambiguousHealing: true,
+            healingScore: 9, healingConfidence: "low", healingReasons: ["ambiguous_match"],
+            healingCandidates: [
+              { rank: 1, score: 9, confidence: "low", tagName: "button", role: "button", text: "-", reasons: ["aria_label_exact", "tag_match"] },
+              { rank: 2, score: 8, confidence: "low", tagName: "button", role: "button", text: "-", reasons: ["label_exact", "tag_match"] },
+            ],
+          } },
         { stepId: "step-qty-assert",type: "expect",status: "skipped", durationMs: 0 },
         { stepId: "step-remove",    type: "click", status: "skipped", durationMs: 0 },
       ],
@@ -632,6 +655,38 @@ function statusColor(s) {
   return { passed: 'var(--ok)', partial: 'var(--warn)', failed: 'var(--err)',
            skipped: 'var(--mute)', blocked: 'var(--err)',
            retried_then_passed: 'var(--warn)' }[s] ?? 'var(--mute)';
+}
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[ch]);
+}
+
+function renderHealingDetails(resolutionResult) {
+  if (!resolutionResult) return '';
+
+  const isHealed = resolutionResult.method === 'selfHealing';
+  const isAmbiguous = resolutionResult.ambiguousHealing === true
+    || resolutionResult.method === 'selfHealingAmbiguous';
+  if (!isHealed && !isAmbiguous) return '';
+
+  const title = isAmbiguous ? '셀프 힐링 보류' : '셀프 힐링 적용';
+  const score = resolutionResult.healingScore ?? '—';
+  const confidence = resolutionResult.healingConfidence ?? '—';
+  const reasons = (resolutionResult.healingReasons ?? []).map(esc).join(', ') || '—';
+  const candidates = (resolutionResult.healingCandidates ?? []).map(c => {
+    const label = [c.tagName, c.role].filter(Boolean).join('/') || 'candidate';
+    const text = c.text || c.ariaLabel || c.placeholder || '';
+    return `<div class="healing-candidate">#${c.rank ?? '?'} score=${c.score ?? '—'} ${esc(label)} ${text ? `· ${esc(text)}` : ''}</div>`;
+  }).join('');
+
+  return `
+    <div class="step-healing-detail">
+      <strong>${title}</strong> · score=${esc(score)} · confidence=${esc(confidence)}<br />
+      reasons: ${reasons}
+      ${candidates ? `<div class="healing-candidates">${candidates}</div>` : ''}
+    </div>`;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -766,9 +821,12 @@ function render(suite) {
       const stepIcon = statusIcon(st.status);
       const stepColor = statusColor(st.status);
       const healed = st.resolutionResult?.method === 'selfHealing'
-        ? `<div class="step-healed">↺ 셀프 힐링 적용 (score=${st.resolutionResult.healingScore})</div>` : '';
+        ? `<div class="step-healed">↺ 셀프 힐링 적용 (score=${st.resolutionResult.healingScore ?? '—'}, confidence=${st.resolutionResult.healingConfidence ?? '—'})</div>` : '';
+      const ambiguousHealing = st.resolutionResult?.ambiguousHealing || st.resolutionResult?.method === 'selfHealingAmbiguous'
+        ? `<div class="step-healed">⚠ 셀프 힐링 보류: 후보가 모호함</div>` : '';
       const fallback = st.resolutionResult?.method === 'locatorFallback'
         ? `<div class="step-healed" style="color:var(--mute)">⤵ 폴백 로케이터 사용</div>` : '';
+      const healingDetail = renderHealingDetails(st.resolutionResult);
       const errMsg = st.error ? `<div class="step-err">${st.error}</div>` : '';
       return `
         <div class="step-item">
@@ -776,7 +834,7 @@ function render(suite) {
           <div class="step-info">
             <div class="step-id">${st.stepId ?? '—'}</div>
             <div class="step-type">${st.type}  ·  ${fmtMs(st.durationMs)}</div>
-            ${healed}${fallback}${errMsg}
+            ${healed}${ambiguousHealing}${fallback}${healingDetail}${errMsg}
           </div>
         </div>`;
     }).join('');

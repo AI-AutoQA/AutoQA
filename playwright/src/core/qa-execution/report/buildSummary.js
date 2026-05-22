@@ -16,6 +16,7 @@ export function buildSummary(stepResults) {
   let selfHealingCount = 0;
   let locatorAttemptCount = 0;
   let ambiguousLocatorCount = 0;
+  let ambiguousHealingCount = 0;
   let lowConfidenceLocatorCount = 0;
   let transientErrorCount = 0;
   let slowScreenshotCount = 0;
@@ -43,6 +44,7 @@ export function buildSummary(stepResults) {
       if (r.resolutionResult.wasFallbackUsed) fallbackCount++;
       if (r.resolutionResult.method === 'selfHealing') selfHealingCount++;
       if (r.resolutionResult.ambiguousLocator) ambiguousLocatorCount++;
+      if (r.resolutionResult.ambiguousHealing) ambiguousHealingCount++;
       if (r.resolutionResult.adaptiveConfidence === 'low') lowConfidenceLocatorCount++;
     }
 
@@ -67,6 +69,7 @@ export function buildSummary(stepResults) {
     fallbackCount,
     locatorAttemptCount,
     ambiguousLocatorCount,
+    ambiguousHealingCount,
     lowConfidenceLocatorCount,
     transientErrorCount,
     errorClassification,
@@ -81,6 +84,7 @@ export function buildSummary(stepResults) {
     slowestStepId:           slowestStep?.stepId ?? null,
     fallbackLocatorUsageCount: fallbackCount,
     selfHealingCount,
+    ambiguousHealingCount,
     slowScreenshotCount,
     slowRealtimeEmitCount,
     timeoutRetryCount,
@@ -96,6 +100,7 @@ function buildFlakeAnalytics({
   fallbackCount,
   locatorAttemptCount,
   ambiguousLocatorCount,
+  ambiguousHealingCount,
   lowConfidenceLocatorCount,
   transientErrorCount,
   errorClassification,
@@ -104,7 +109,7 @@ function buildFlakeAnalytics({
   const failureRate = ratio(counts.failed + counts.blocked, total);
   const fallbackLocatorRate = ratio(fallbackCount, locatorAttemptCount);
   const locatorInstabilityRate = ratio(
-    fallbackCount + ambiguousLocatorCount + lowConfidenceLocatorCount,
+    fallbackCount + ambiguousLocatorCount + ambiguousHealingCount + lowConfidenceLocatorCount,
     locatorAttemptCount,
   );
   const transientErrorRate = ratio(transientErrorCount, total);
@@ -127,6 +132,7 @@ function buildFlakeAnalytics({
       retriedStepCount: counts.retried,
       fallbackLocatorUsageCount: fallbackCount,
       ambiguousLocatorCount,
+      ambiguousHealingCount,
       lowConfidenceLocatorCount,
       transientErrorCount,
       dominantErrorCode: dominantErrorCode(errorClassification),

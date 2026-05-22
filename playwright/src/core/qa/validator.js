@@ -133,15 +133,33 @@ function validateAnalysisTargetContext(step, ctx, activePath, baseURL, elementMa
   }
 
   const nodeId = step?.targetRef?.nodeId ?? step?.assertion?.targetRef?.nodeId ?? null;
+  const resolution = step?.resolution ?? step?.assertion?.resolution ?? {};
   if (!nodeId || !elementMap) return nextActivePath(step, activePath, null);
 
   if (activePath === UNKNOWN_ACTIVE_PATH) {
+    const node = elementMap[nodeId];
+    const nodePath = normalizePath(node?.pageUrl, baseURL);
+    if (node && nodePath) {
+      warnings.push(`${ctx} re-established active page context from targetRef.nodeId "${nodeId}" after navigation.`);
+      if (step.type === 'click') {
+        validateClickTargetActionability(step, ctx, node, errors, warnings);
+      }
+      return nextActivePath(step, nodePath, node);
+    }
+    if (canExecuteViaLocatorFallback(nodeId, resolution)) {
+      warnings.push(`${ctx} uses synthetic targetRef.nodeId "${nodeId}" after navigation with locatorFallback; analysisRef page-context validation skipped for this target.`);
+      return nextActivePath(step, activePath, null);
+    }
     errors.push(`${ctx} uses targetRef.nodeId "${nodeId}" after a navigation-capable click before a new goto/page context is established. Do not reuse analysis nodeIds from the previous page after navigation.`);
     return nextActivePath(step, activePath, null);
   }
 
   const node = elementMap[nodeId];
   if (!node) {
+    if (canExecuteViaLocatorFallback(nodeId, resolution)) {
+      warnings.push(`${ctx} uses synthetic targetRef.nodeId "${nodeId}" with locatorFallback; analysisRef validation skipped for this target.`);
+      return nextActivePath(step, activePath, null);
+    }
     errors.push(`${ctx} targetRef.nodeId "${nodeId}" does not exist in the loaded analysis report`);
     return nextActivePath(step, activePath, null);
   }
@@ -228,6 +246,17 @@ function isHrefNavigationNode(node) {
   if (!target || target === '#') return false;
   if (/^javascript:/i.test(target)) return false;
   return true;
+}
+
+function canExecuteViaLocatorFallback(nodeId, resolution) {
+  if (!String(nodeId ?? '').startsWith('codegen:')) return false;
+  if (resolution?.preferred !== 'locatorFallback') return false;
+  return hasLocatorFallback(resolution.locatorFallback);
+}
+
+function hasLocatorFallback(locatorFallback) {
+  const fallbacks = Array.isArray(locatorFallback) ? locatorFallback : [locatorFallback];
+  return fallbacks.some(item => item?.strategy && (item.value || item.role || item.name));
 }
 
 function isActionableNode(node) {

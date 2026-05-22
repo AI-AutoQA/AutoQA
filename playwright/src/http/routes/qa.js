@@ -38,6 +38,7 @@ import { runScenarioSuite }  from '../../core/qa-execution/index.js';
 import { loadAnalysisReport } from '../../core/qa-execution/scenarioLoader.js';
 import { prepareSuiteForExecution } from '../../core/qa-execution/suitePreprocessor.js';
 import { validateSuite }     from '../../core/qa/validator.js';
+import { buildSuiteFromActionSequence } from '../../core/training/suiteBuilder.js';
 
 const router = express.Router();
 const QA_RUNS_DIR = 'outputs/qa-runs';
@@ -50,12 +51,14 @@ router.post('/qa/validate', async (req, res) => {
   }
 
   try {
-    const prepared = prepareSuiteForExecution(suite);
+    const normalized = normalizeQaSuiteInput(suite, { analysisReport });
+    const prepared = prepareSuiteForExecution(normalized.suite);
     const effectiveAnalysisReport = analysisReport ?? await loadAnalysisReport(prepared.suite);
     const result = validateSuite(prepared.suite, { analysisReport: effectiveAnalysisReport });
     res.json({
       ...result,
-      warnings: [...(prepared.warnings ?? []), ...(result.warnings ?? [])],
+      warnings: [...(normalized.warnings ?? []), ...(prepared.warnings ?? []), ...(result.warnings ?? [])],
+      conversionReport: normalized.conversionReport ?? null,
       preprocessing: prepared.stats,
       analysisReportLoaded: Boolean(effectiveAnalysisReport),
       analysisJobId: prepared.suite?.analysisContext?.analysisJobId ?? prepared.suite?.analysisJobId ?? null,
@@ -90,11 +93,11 @@ router.post('/qa/run', async (req, res) => {
     return res.status(400).json({ status: 'error', error: 'Request body must include "suite"' });
   }
 
-  console.log(`[qa/run] Received suite "${suite.suiteId}" with ${suite.scenarios?.length ?? 0} scenario(s)`);
-
   try {
+    const normalized = normalizeQaSuiteInput(suite, { analysisReport });
+    console.log(`[qa/run] Received suite "${normalized.suite.suiteId}" with ${normalized.suite.scenarios?.length ?? 0} scenario(s)`);
     const { suiteReport, runId, executionLog } = await runScenarioSuite({
-      suite,
+      suite: normalized.suite,
       analysisReport,
       scenarioIds:  Array.isArray(scenarioIds) ? scenarioIds : null,
       credentials,
@@ -110,6 +113,8 @@ router.post('/qa/run', async (req, res) => {
       runId:        runId,
       outputPath:   `outputs/qa-runs/${runId}/`,
       executionLog: executionLog ?? [],
+      conversionReport: normalized.conversionReport ?? null,
+      warnings: normalized.warnings ?? [],
       suiteReport,
     });
   } catch (err) {
@@ -128,6 +133,32 @@ router.post('/qa/run', async (req, res) => {
     res.status(500).json({ status: 'error', error: err.message });
   }
 });
+
+function normalizeQaSuiteInput(input, { analysisReport = null } = {}) {
+  if (input?.suiteId && Array.isArray(input.scenarios)) {
+    return { suite: input, warnings: [], conversionReport: null };
+  }
+
+  if (input?.suitePreview?.suiteId && Array.isArray(input.suitePreview.scenarios)) {
+    return {
+      suite: input.suitePreview,
+      warnings: ['training parse response의 suitePreview를 QA suite로 사용했습니다.'],
+      conversionReport: input.conversionReport ?? null,
+    };
+  }
+
+  const looksLikeActionSequence = input?.artifactType === 'codegen-action-sequence' || Array.isArray(input?.actions);
+  if (looksLikeActionSequence) {
+    const { suite: convertedSuite, conversionReport } = buildSuiteFromActionSequence(input, { analysisReport });
+    return {
+      suite: convertedSuite,
+      warnings: ['codegen-action-sequence 입력을 QA suite로 자동 변환했습니다. QA 실행에는 suite.json 사용을 권장합니다.'],
+      conversionReport,
+    };
+  }
+
+  return { suite: input, warnings: [], conversionReport: null };
+}
 
 // ── GET /qa/runs ──────────────────────────────────────────────────────────────
 // Returns a list of past QA runs sorted ascending by runId (= time prefix).

@@ -1,5 +1,7 @@
 package com.autoqa.backend.domain.qa.demo;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -10,10 +12,14 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.autoqa.backend.domain.qa.dto.event.QaEvent;
 import com.autoqa.backend.domain.qa.dto.message.ExecuteResultMessage;
@@ -34,8 +40,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 @Slf4j
 @Service
@@ -46,6 +54,7 @@ public class DemoQaService {
     private static final String SCENARIO_META_KEY = "qa:scenarios:%s:meta";
     private static final String SCENARIOS_KEY = "qa:scenarios:%s:scenarios";
     private static final String DESCRIPTIONS_KEY = "qa:scenarios:%s:descriptions";
+    private static final long MAX_DEMO_FIXTURE_ZIP_BYTES = 500L * 1024 * 1024;
 
     private final S3Client s3Client;
     private final S3JsonClient s3JsonClient;
@@ -61,6 +70,12 @@ public class DemoQaService {
 
     @Value("${autoqa.demo.default-id:latest}")
     private String defaultDemoId;
+
+    @Value("${autoqa.demo.admin-enabled:false}")
+    private boolean demoAdminEnabled;
+
+    @Value("${autoqa.demo.admin-token:}")
+    private String demoAdminToken;
 
     public Optional<PageDiscoverResponse> startIfFixtureMatches(String requestedPageUrl, Long userId) {
         String demoId = defaultDemoId;
@@ -82,6 +97,60 @@ public class DemoQaService {
                 .toList();
         boolean ready = files.stream().filter(DemoFixtureFile::required).allMatch(DemoFixtureFile::exists);
         return new DemoFixtureStatus(demoId, ready, files);
+    }
+
+    public DemoFixtureUploadResult uploadFixtureZip(String demoId, String token, MultipartFile file) {
+        validateDemoAdminToken(token);
+        String safeDemoId = sanitizeDemoId(demoId);
+        if (file == null || file.isEmpty()) {
+            throw new IllegalArgumentException("Demo fixture zip file is empty");
+        }
+        if (file.getSize() > MAX_DEMO_FIXTURE_ZIP_BYTES) {
+            throw new IllegalArgumentException("Demo fixture zip file is too large");
+        }
+
+        int uploadedFiles = 0;
+        long uploadedBytes = 0L;
+        List<String> keys = new ArrayList<>();
+        try (ZipInputStream zipInputStream = new ZipInputStream(file.getInputStream())) {
+            ZipEntry entry;
+            while ((entry = zipInputStream.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String relativePath = normalizeFixtureZipEntry(entry.getName());
+                if (relativePath == null) {
+                    continue;
+                }
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                zipInputStream.transferTo(output);
+                byte[] body = output.toByteArray();
+                String key = "demo/" + safeDemoId + "/" + relativePath;
+                s3Client.putObject(PutObjectRequest.builder()
+                                .bucket(artifactsBucket)
+                                .key(key)
+                                .contentType(contentType(relativePath))
+                                .build(),
+                        RequestBody.fromBytes(body));
+                uploadedFiles++;
+                uploadedBytes += body.length;
+                keys.add(key);
+            }
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to upload demo fixture zip", e);
+        }
+
+        DemoFixtureStatus status = inspectFixtures(safeDemoId);
+        if (!status.ready()) {
+            List<String> missing = status.files().stream()
+                    .filter(fixtureFile -> fixtureFile.required() && !fixtureFile.exists())
+                    .map(DemoFixtureFile::path)
+                    .toList();
+            throw new IllegalStateException("Uploaded demo fixture is incomplete: " + missing);
+        }
+        log.info("Uploaded demo fixture zip: demoId={}, files={}, bytes={}",
+                safeDemoId, uploadedFiles, uploadedBytes);
+        return new DemoFixtureUploadResult(safeDemoId, uploadedFiles, uploadedBytes, true, keys);
     }
 
     public PageDiscoverResponse start(String demoId, Long userId) {
@@ -769,9 +838,72 @@ public class DemoQaService {
         }
     }
 
+    private void validateDemoAdminToken(String token) {
+        if (!demoAdminEnabled) {
+            throw new AccessDeniedException("Demo fixture upload API is disabled");
+        }
+        if (demoAdminToken == null || demoAdminToken.isBlank()) {
+            throw new IllegalStateException("Demo fixture upload token is not configured");
+        }
+        if (!demoAdminToken.equals(token)) {
+            throw new AccessDeniedException("Invalid demo fixture upload token");
+        }
+    }
+
+    private String sanitizeDemoId(String demoId) {
+        if (demoId == null || !demoId.matches("[A-Za-z0-9._-]{1,64}")) {
+            throw new IllegalArgumentException("Invalid demoId");
+        }
+        return demoId;
+    }
+
+    private String normalizeFixtureZipEntry(String rawName) {
+        String name = rawName.replace('\\', '/');
+        while (name.startsWith("/")) {
+            name = name.substring(1);
+        }
+        if (name.isBlank() || name.contains("..")) {
+            throw new IllegalArgumentException("Invalid zip entry path: " + rawName);
+        }
+        if (name.equals("demo-manifest.json")) {
+            return name;
+        }
+        if (name.endsWith("/demo-manifest.json")) {
+            return "demo-manifest.json";
+        }
+        String[] allowedRoots = {"analysis", "scenario", "execute"};
+        for (String root : allowedRoots) {
+            if (name.startsWith(root + "/")) {
+                return name;
+            }
+            int marker = name.indexOf("/" + root + "/");
+            if (marker >= 0) {
+                return name.substring(marker + 1);
+            }
+        }
+        return null;
+    }
+
+    private String contentType(String relativePath) {
+        String path = relativePath.toLowerCase();
+        if (path.endsWith(".json")) return "application/json";
+        if (path.endsWith(".png")) return "image/png";
+        if (path.endsWith(".jpg") || path.endsWith(".jpeg")) return "image/jpeg";
+        if (path.endsWith(".webm")) return "video/webm";
+        if (path.endsWith(".txt")) return "text/plain";
+        return "application/octet-stream";
+    }
+
     private record S3Ref(String bucket, String key) {}
 
     public record DemoFixtureStatus(String demoId, boolean ready, List<DemoFixtureFile> files) {}
+
+    public record DemoFixtureUploadResult(
+            String demoId,
+            int uploadedFiles,
+            long uploadedBytes,
+            boolean ready,
+            List<String> keys) {}
 
     public record DemoFixtureFile(String path, boolean required, boolean exists) {
         DemoFixtureFile withExists(boolean exists) {

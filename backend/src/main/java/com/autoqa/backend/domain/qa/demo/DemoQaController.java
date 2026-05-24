@@ -1,13 +1,17 @@
 package com.autoqa.backend.domain.qa.demo;
 
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.autoqa.backend.common.ApiResponse;
 import com.autoqa.backend.domain.auth.security.CustomUserDetails;
@@ -24,21 +28,33 @@ import lombok.extern.slf4j.Slf4j;
 @RequestMapping("/api/qa/demo")
 @RequiredArgsConstructor
 @PreAuthorize("isAuthenticated()")
-@Tag(name = "QA Demo", description = "배포 시연용 fixture replay API")
+@Tag(name = "QA Demo", description = "Demo fixture replay API")
 public class DemoQaController {
 
     private final DemoQaService demoQaService;
 
-    @Operation(summary = "데모 fixture 준비 상태 확인",
-            description = "s3://{artifacts-bucket}/demo/{demoId}/ 아래 필수 fixture 파일 존재 여부를 확인한다.")
+    @Operation(summary = "Check demo fixture status",
+            description = "Checks required files under s3://{artifacts-bucket}/demo/{demoId}/.")
     @GetMapping("/{demoId}/fixtures")
     public ResponseEntity<ApiResponse<DemoQaService.DemoFixtureStatus>> fixtures(
             @PathVariable String demoId) {
         return ResponseEntity.ok(ApiResponse.ok(demoQaService.inspectFixtures(demoId)));
     }
 
-    @Operation(summary = "데모 QA 파이프라인 시작",
-            description = "S3 fixture를 읽어 Redis pipeline/scenario cache를 seed하고, 분석/시나리오 생성 이벤트를 replay한다.")
+    @Operation(summary = "Upload demo fixture zip for developers",
+            description = "Uploads a zipped outputs/demo-fixtures/{demoId} directory into s3://{artifacts-bucket}/demo/{demoId}/.")
+    @PostMapping(value = "/{demoId}/fixtures/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<ApiResponse<DemoQaService.DemoFixtureUploadResult>> uploadFixtures(
+            @PathVariable String demoId,
+            @RequestHeader(value = "X-Demo-Admin-Token", required = false) String token,
+            @RequestPart("file") MultipartFile file) {
+        log.info("POST /api/qa/demo/{}/fixtures/upload - file={}, size={}",
+                demoId, file.getOriginalFilename(), file.getSize());
+        return ResponseEntity.ok(ApiResponse.ok(demoQaService.uploadFixtureZip(demoId, token, file)));
+    }
+
+    @Operation(summary = "Start demo QA pipeline",
+            description = "Seeds Redis from S3 fixtures and replays analysis/scenario generation events.")
     @PostMapping("/{demoId}/start")
     public ResponseEntity<ApiResponse<PageDiscoverResponse>> start(
             @AuthenticationPrincipal CustomUserDetails userDetails,
@@ -47,8 +63,8 @@ public class DemoQaController {
         return ResponseEntity.ok(ApiResponse.ok(demoQaService.start(demoId, userDetails.getUserId())));
     }
 
-    @Operation(summary = "데모 QA 실행 replay",
-            description = "기존 프론트 실행 버튼은 /api/qa/execute를 호출해도 demo report면 자동 분기된다. 이 API는 수동 replay용이다.")
+    @Operation(summary = "Replay demo QA execution",
+            description = "Replays execution fixture for a demo report.")
     @PostMapping("/{demoId}/reports/{reportId}/execute")
     public ResponseEntity<ApiResponse<ExecuteResponse>> execute(
             @PathVariable String demoId,

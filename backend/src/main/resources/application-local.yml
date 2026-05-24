@@ -47,5 +47,8 @@ cors:
     - OPTIONS
 
 autoqa:
+  demo:
+    admin-enabled: true
+    admin-token: local-demo-admin
   credentials:
     secret-prefix: autoqa/prod/qa-creds/

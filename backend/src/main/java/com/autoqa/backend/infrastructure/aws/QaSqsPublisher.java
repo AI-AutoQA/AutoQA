@@ -28,6 +28,9 @@ public class QaSqsPublisher {
     @Value("${aws.sqs.execute-queue-url}")
     private String executeQueueUrl;
 
+    @Value("${aws.sqs.execute-result-queue-url:}")
+    private String executeResultQueueUrl;
+
     public void publishPageAnalysis(Object message) {
         publish(pageAnalysisQueueUrl, message);
     }
@@ -38,6 +41,10 @@ public class QaSqsPublisher {
 
     public void publishExecute(Object message) {
         publish(executeQueueUrl, message);
+    }
+
+    public void publishExecuteResult(Object message) {
+        publish(executeResultQueueUrl, message);
     }
 
     private void publish(String queueUrl, Object message) {

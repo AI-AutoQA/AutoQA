@@ -8,7 +8,11 @@
     "dev": "node src/index.js",
     "server": "node src/index.js",
     "install:browsers": "playwright install chromium",
-    "clean:outputs": "node src/scripts/cleanOutputs.js"
+    "clean:outputs": "node src/scripts/cleanOutputs.js",
+    "demo:fixture": "node src/scripts/buildDemoFixture.js",
+    "demo:fixture:latest": "node src/scripts/buildDemoFixture.js --demo-id latest",
+    "demo:fixture:upload": "node src/scripts/buildDemoFixture.js --demo-id latest --upload",
+    "demo:fixture:upload:local": "node src/scripts/buildDemoFixture.js --demo-id latest --upload --endpoint-url http://localhost:4566"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1038.0",

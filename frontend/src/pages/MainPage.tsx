@@ -639,6 +639,7 @@ export default function MainPage() {
     }
   }
 
+
   const monthDisplay = (() => {
     if (!monthFilter) return '전체 기간'
     const [y, m] = monthFilter.split('-').map(Number)

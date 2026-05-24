@@ -396,6 +396,10 @@ export default function QAProgressPage() {
   const [elapsed, setElapsed] = useState(0)
   const [expandedUrls, setExpandedUrls] = useState<Set<string>>(() => new Set())
   const [selectedScenarioId, setSelectedScenarioId] = useState<string | null>(null)
+  const [selectedStepOverride, setSelectedStepOverride] = useState<{
+    scenarioId: string
+    index: number
+  } | null>(null)
   const [currentScenarioId, setCurrentScenarioId] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
 
@@ -984,6 +988,7 @@ export default function QAProgressPage() {
   const onSelectScenario = (sid: string) => {
     userSelectedRef.current = true
     setSelectedScenarioId(sid)
+    setSelectedStepOverride(null)
   }
 
   const goResult = () => {
@@ -1016,7 +1021,9 @@ export default function QAProgressPage() {
     currentNameRaw.length > 10 ? `${currentNameRaw.slice(0, 10)}...` : currentNameRaw
 
   const selectedStepIndex = selectedScenario
-    ? selectedScenario.currentStepIdx ??
+    ? selectedStepOverride?.scenarioId === selectedScenario.scenarioId
+      ? selectedStepOverride.index
+      : selectedScenario.currentStepIdx ??
       Math.min(selectedScenario.completedSteps, Math.max(0, selectedScenario.steps.length - 1))
     : null
   const selectedStep =
@@ -1221,6 +1228,8 @@ export default function QAProgressPage() {
                     return (
                       <div
                         key={`${selectedScenario.scenarioId}-${index}`}
+                        role="button"
+                        tabIndex={0}
                         className={[
                           'qalive-step-detail',
                           runtimeStatus,
@@ -1228,6 +1237,21 @@ export default function QAProgressPage() {
                         ]
                           .filter(Boolean)
                           .join(' ')}
+                        onClick={() =>
+                          setSelectedStepOverride({
+                            scenarioId: selectedScenario.scenarioId,
+                            index,
+                          })
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            setSelectedStepOverride({
+                              scenarioId: selectedScenario.scenarioId,
+                              index,
+                            })
+                          }
+                        }}
                       >
                         <div className="qalive-step-detail-top">
                           <span className={`qa-step-status ${runtimeStatus}`} />
@@ -1313,6 +1337,52 @@ export default function QAProgressPage() {
                 </>
               )}
             </div>
+            {selectedStep && (
+              <div
+                style={{
+                  marginTop: 12,
+                  padding: '12px 14px',
+                  borderRadius: 10,
+                  background: 'rgba(140, 205, 255, 0.08)',
+                  boxShadow: 'inset 0 0 0 1px rgba(140, 205, 255, 0.22)',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 900,
+                    letterSpacing: 0,
+                    color: 'rgba(190, 225, 255, 0.72)',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  {pad2((selectedStepIndex ?? 0) + 1)} · {stepTypeLabel(selectedStep.type)}
+                </div>
+                <div
+                  style={{
+                    marginTop: 6,
+                    fontSize: 14,
+                    fontWeight: 800,
+                    color: 'rgba(244, 248, 255, 0.95)',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {selectedScenario?.stepDescriptions?.[selectedStepIndex ?? -1] ??
+                    stepDescription(selectedStep)}
+                </div>
+                <div
+                  style={{
+                    marginTop: 6,
+                    fontSize: 12,
+                    color: 'rgba(210, 228, 255, 0.66)',
+                    lineHeight: 1.45,
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {stepMeta(selectedStep)}
+                </div>
+              </div>
+            )}
             {executeError && (
               <div
                 style={{

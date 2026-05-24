@@ -61,6 +61,13 @@ public class QaPipelineState {
     private String failureReason;
 
     /**
+     * 배포 시연용 fixture 파이프라인 여부.
+     * true 면 기존 /api/qa/execute 호출도 실제 Playwright SQS 실행 대신 demo replay 로 분기한다.
+     */
+    private Boolean demoMode;
+    private String demoId;
+
+    /**
      * 시나리오 생성 시도 횟수. 첫 생성이 1, retry 마다 +1.
      * 3회 도달까지 자동 재시도 후 그 다음 검증 실패 시 진짜 FAILED.
      */

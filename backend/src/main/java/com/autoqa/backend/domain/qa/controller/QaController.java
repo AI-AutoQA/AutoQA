@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.autoqa.backend.common.ApiResponse;
+import com.autoqa.backend.domain.qa.demo.DemoQaService;
 import com.autoqa.backend.domain.qa.dto.request.AnalyzeRequest;
 import com.autoqa.backend.domain.qa.dto.request.CancelRequest;
 import com.autoqa.backend.domain.qa.dto.request.ExecuteRequest;
@@ -84,6 +85,7 @@ public class QaController {
     private final QaSuiteValidationService suiteValidationService;
     private final QaScenarioRecommendationService recommendationService;
     private final QaScenarioJiraService jiraService;
+    private final DemoQaService demoQaService;
 
     // ─── 0. 파이프라인 시작 (자동 진행) ──────────────────────
 
@@ -125,6 +127,10 @@ public class QaController {
         boolean hasUserPrompt = request.getUserPrompt() != null && !request.getUserPrompt().isBlank();
         log.info("POST /api/qa/start - pageUrl={}, hasCredentials={}, hasUserPrompt={}, userId={}",
                 request.getPageUrl(), request.getCredentials() != null, hasUserPrompt, userDetails.getUserId());
+        var demoResponse = demoQaService.startIfFixtureMatches(request.getPageUrl(), userDetails.getUserId());
+        if (demoResponse.isPresent()) {
+            return ResponseEntity.ok(ApiResponse.ok(demoResponse.get()));
+        }
         PageDiscoverResponse result = pageAnalysisService.start(
                 request.getPageUrl(), userDetails.getUserId(), request.getCredentials(), request.getUserPrompt());
         return ResponseEntity.ok(ApiResponse.ok(result));

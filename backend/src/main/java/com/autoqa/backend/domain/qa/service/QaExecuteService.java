@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import com.autoqa.backend.domain.qa.dto.event.QaEvent;
 import com.autoqa.backend.domain.qa.dto.message.QaExecuteMessage;
 import com.autoqa.backend.domain.qa.dto.response.ExecuteResponse;
+import com.autoqa.backend.domain.qa.demo.DemoQaService;
 import com.autoqa.backend.infrastructure.aws.QaSqsPublisher;
 import com.autoqa.backend.infrastructure.redis.QaPipelineDetailStage;
 import com.autoqa.backend.infrastructure.redis.QaPipelineState;
@@ -32,6 +33,7 @@ public class QaExecuteService {
     private final QaSqsPublisher sqsPublisher;
     private final QaRedisPublisher redisPublisher;
     private final QaSuiteAssembleService suiteAssembleService;
+    private final DemoQaService demoQaService;
 
     @Value("${aws.s3.artifacts-bucket}")
     private String artifactsBucket;
@@ -44,6 +46,11 @@ public class QaExecuteService {
             // SCENARIO_GENERATING → EXECUTING 으로 덮어쓰는 race 가 발생할 수 있어 사전에 차단.
             throw new IllegalStateException(
                     "실행 불가: 시나리오 준비가 완료되지 않음 (현재 status=" + snapshot.getStatus() + ")");
+        }
+
+        if (demoQaService.isDemoReport(snapshot)) {
+            log.info("Demo QA execute replay requested: reportId={}, browser={}", reportId, testBrowser);
+            return demoQaService.execute(reportId, testBrowser);
         }
 
         String analysisS3Url = snapshot.getAnalysisS3Url();

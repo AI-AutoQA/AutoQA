@@ -626,6 +626,11 @@ export const qaApi = {
       .post<ApiResponse<QaStartResponse>>('/start', body)
       .then((r) => r.data.data),
 
+  startDemo: (demoId: string) =>
+    qaClient
+      .post<ApiResponse<QaStartResponse>>(`/demo/${encodeURIComponent(demoId)}/start`)
+      .then((r) => r.data.data),
+
   execute: (body: QaExecuteRequest) =>
     qaClient
       .post<ApiResponse<QaExecuteResponse>>('/execute', body)

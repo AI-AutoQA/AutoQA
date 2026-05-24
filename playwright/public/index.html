@@ -1396,14 +1396,17 @@
     setTrainingSaveStatus('idle', '저장 대기 중');
   }
 
-  function buildTrainingSaveMetadata() {
-    return {
+  function buildTrainingSaveMetadata({ includeScenarioId = true } = {}) {
+    const metadata = {
       datasetId: document.getElementById('training-dataset-id').value.trim() || null,
       domain: document.getElementById('training-domain').value.trim() || null,
       bundleId: document.getElementById('training-bundle-id').value.trim() || null,
-      scenarioId: document.getElementById('training-sample-id').value.trim() || null,
       scenarioTitle: document.getElementById('training-scenario-title').value.trim() || null,
     };
+    if (includeScenarioId) {
+      metadata.scenarioId = document.getElementById('training-sample-id').value.trim() || null;
+    }
+    return metadata;
   }
 
   async function autoSaveCodegenDraft({ sourceCode, analysisReport, parseResult }) {
@@ -1418,7 +1421,7 @@
           sourceCode,
           analysisReport,
           overwrite: true,
-          ...buildTrainingSaveMetadata(),
+          ...buildTrainingSaveMetadata({ includeScenarioId: false }),
         }),
       });
       const data = await res.json();
@@ -1431,9 +1434,6 @@
       }
       if (!document.getElementById('training-bundle-id').value.trim() && data.bundleId) {
         document.getElementById('training-bundle-id').value = data.bundleId;
-      }
-      if (!document.getElementById('training-sample-id').value.trim() && data.scenarioId) {
-        document.getElementById('training-sample-id').value = data.scenarioId;
       }
       setTrainingSaveStatus('done', '초안 저장 완료: ' + data.outputPath);
     } catch (err) {

@@ -225,13 +225,14 @@ function prepareCodegenArtifacts({
   const normalizedDatasetId = sanitizePathSegment(datasetId || inferredDomain);
   const normalizedBundleId = sanitizePathSegment(bundleId || inferredDomain || normalizedDatasetId);
   const normalizedScenarioId = sanitizePathSegment(scenarioId || buildSampleId(actionSequence, sourceCode));
+  const displayScenarioTitle = scenarioTitle || deriveScenarioTitle(actionSequence);
 
   const generated = buildSuiteFromActionSequence(actionSequence, {
     analysisReport,
     baseURL,
     suiteId: `codegen-suite-${normalizedBundleId}-${normalizedScenarioId}`,
     scenarioId: normalizedScenarioId,
-    scenarioTitle: scenarioTitle || 'Codegen reviewed flow',
+    scenarioTitle: displayScenarioTitle,
   });
   const suiteToSave = suite ?? generated.suite;
   const suiteValidation = validateSuite(suiteToSave, { analysisReport });
@@ -253,9 +254,59 @@ function prepareCodegenArtifacts({
     domain: inferredDomain,
     bundleId: normalizedBundleId,
     scenarioId: normalizedScenarioId,
-    scenarioTitle: scenarioTitle || 'Codegen reviewed flow',
+    scenarioTitle: displayScenarioTitle,
     bundleDir,
   };
+}
+
+function deriveScenarioTitle(actionSequence) {
+  const actions = Array.isArray(actionSequence?.actions) ? actionSequence.actions : [];
+  const query = actions.map(actionInputValue).find(Boolean);
+  const clicks = actions
+    .filter((action) => String(action?.mappedStepType ?? action?.type ?? '').toLowerCase() === 'click')
+    .map(actionLabel)
+    .filter((label) => label && !/검색어를 입력|search/i.test(label));
+  const last = clicks.at(-1);
+  if (query && last) return `검색 "${query}" 후 ${truncateTitle(last)} 선택`;
+  if (query) return `검색 "${query}" 실행`;
+  if (last) return `${truncateTitle(last)} 선택 흐름`;
+  return 'Codegen 시나리오';
+}
+
+function actionInputValue(action) {
+  return firstTextValue(
+    action?.value,
+    action?.input?.value,
+    action?.fillValue,
+    action?.text,
+  );
+}
+
+function actionLabel(action) {
+  const locators = action?.locatorFallbacks ?? action?.locators ?? [];
+  if (Array.isArray(locators)) {
+    const hit = locators.find((item) => firstTextValue(item?.name, item?.value));
+    const value = firstTextValue(hit?.name, hit?.value);
+    if (value) return value;
+  }
+  return firstTextValue(
+    action?.targetText,
+    action?.name,
+    action?.selector,
+    action?.url,
+  );
+}
+
+function firstTextValue(...values) {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+function truncateTitle(value, max = 26) {
+  const clean = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
 async function writeScenarioFiles(sampleDir, prepared) {

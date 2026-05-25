@@ -4165,7 +4165,7 @@
     font-family: var(--font-body);
     font-weight: 600;
     letter-spacing: 0.02em;
-    font-size: 18px;
+    font-size: 22px;
     color: #fff;
     text-shadow: var(--text-shadow-strong);
   }
@@ -4208,14 +4208,14 @@
     gap: 4px;
     align-items: flex-end;
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 15px;
     letter-spacing: 0.05em;
     color: rgba(220, 235, 255, 0.85);
   }
   .stage-hud-tr .big {
     font-family: var(--font-display);
     color: #fff;
-    font-size: 28px;
+    font-size: 36px;
     font-weight: 700;
     letter-spacing: -0.02em;
     margin-bottom: 4px;
@@ -4358,14 +4358,19 @@
     align-items: flex-start;
   }
   .feed-panel .section-meta {
+    font-size: 14px;
+    font-weight: 800;
     color: rgba(220, 235, 255, 0.8);
+  }
+  .feed-panel .section-title {
+    font-size: 24px;
   }
 
   .feed-total-elapsed {
     margin-top: 4px;
     font-family: var(--font-mono);
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 700;
     letter-spacing: 0.04em;
     color: rgba(220, 235, 255, 0.7);
   }
@@ -4428,7 +4433,7 @@
     justify-content: center;
     background: rgba(255, 255, 255, 0.05);
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 700;
     color: var(--ink-dim);
     flex-shrink: 0;
@@ -4472,16 +4477,18 @@
   }
   .log-steps .step-name {
     flex: 1;
+    min-width: 0;
     font-family: var(--font-body);
-    font-size: 14px;
+    font-size: 16px;
     color: #fff;
-    font-weight: 500;
+    font-weight: 700;
   }
   .log-steps .step-time {
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 14px;
     color: var(--ink-dim);
     letter-spacing: 0.05em;
+    white-space: nowrap;
   }
 
   .log-stream {
@@ -4524,6 +4531,7 @@
   }
   .feed-ctrl button {
     flex: 1;
+    font-size: 18px;
   }
 
   /* Modal extras (used by NodeDetailModal & report node modal) */
@@ -5425,7 +5433,7 @@
   .rep-top-title {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: 22px;
+    font-size: 26px;
     letter-spacing: -0.01em;
     color: #fff;
     overflow: hidden;
@@ -5477,15 +5485,15 @@
     align-items: center;
     justify-content: center;
     gap: 10px;
-    padding: 10px 36px;
-    min-width: 150px;
+    padding: 11px 38px;
+    min-width: 166px;
     border: none;
     cursor: pointer;
     background: transparent;
     border-radius: 9px;
     font-family: var(--font-body);
-    font-size: 13px;
-    font-weight: 700;
+    font-size: 16px;
+    font-weight: 800;
     letter-spacing: 0.02em;
     color: rgba(200, 220, 245, 0.65);
     transition: all 0.2s ease;
@@ -5504,7 +5512,7 @@
       0 0 28px rgba(90, 170, 255, 0.3),
       0 4px 14px rgba(0, 30, 80, 0.35);
   }
-  .rep-tab svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .rep-tab svg { width: 17px; height: 17px; flex-shrink: 0; }
   .rep-pdf-btn-inline {
     width: auto !important;
     margin: 0 !important;
@@ -5520,7 +5528,7 @@
   }
   .rep-pdf-icon-btn {
     width: 44px;
-    height: 44px;
+    height: 48px;
     border-radius: 12px;
     border: none;
     cursor: pointer;
@@ -5552,7 +5560,7 @@
       0 0 44px rgba(90, 170, 255, 0.5),
       0 6px 20px rgba(0, 30, 80, 0.45);
   }
-  .rep-pdf-icon-btn svg { width: 20px; height: 20px; }
+  .rep-pdf-icon-btn svg { width: 22px; height: 22px; }
 
   .rep-pdf-menu {
     position: absolute;
@@ -5831,7 +5839,7 @@
   .rep-chart-title {
     font-family: var(--font-display);
     font-weight: 800;
-    font-size: clamp(14px, 1.6vw, 20px);
+    font-size: clamp(18px, 1.6vw, 24px);
     color: #fff;
     letter-spacing: -0.01em;
   }

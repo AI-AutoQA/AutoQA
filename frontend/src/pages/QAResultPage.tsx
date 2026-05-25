@@ -838,11 +838,11 @@ function JiraIssueButton({ count, onClick }: JiraIssueButtonProps) {
         }
         style={{
           width: 'auto',
-          padding: '0 16px',
+          padding: '0 18px',
           gap: 8,
           fontFamily: 'var(--font-body)',
-          fontSize: 13,
-          fontWeight: 700,
+          fontSize: 16,
+          fontWeight: 800,
           letterSpacing: '0.01em',
           ...(disabled ? { opacity: 0.4, cursor: 'not-allowed' } : null),
         }}
@@ -875,11 +875,11 @@ function JiraResetButton({ count, onClick }: JiraResetButtonProps) {
         title={`발급된 JIRA 키 ${count}건 초기화`}
         style={{
           width: 'auto',
-          padding: '0 14px',
+          padding: '0 16px',
           gap: 8,
           fontFamily: 'var(--font-body)',
-          fontSize: 13,
-          fontWeight: 700,
+          fontSize: 16,
+          fontWeight: 800,
           letterSpacing: '0.01em',
           background: 'rgba(255, 134, 153, 0.12)',
           boxShadow:

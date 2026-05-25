@@ -50,5 +50,6 @@ autoqa:
   demo:
     admin-enabled: true
     admin-token: local-demo-admin
+    force-start: true
   credentials:
     secret-prefix: autoqa/prod/qa-creds/

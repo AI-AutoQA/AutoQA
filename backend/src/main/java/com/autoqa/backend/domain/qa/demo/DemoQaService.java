@@ -77,6 +77,9 @@ public class DemoQaService {
     @Value("${autoqa.demo.admin-token:}")
     private String demoAdminToken;
 
+    @Value("${autoqa.demo.force-start:false}")
+    private boolean demoForceStart;
+
     public Optional<PageDiscoverResponse> startIfFixtureMatches(String requestedPageUrl, Long userId) {
         String demoId = defaultDemoId;
         String analysisS3Url = s3Url(demoId, "analysis/final-report.json");
@@ -84,6 +87,10 @@ public class DemoQaService {
             return Optional.empty();
         }
         JsonNode finalReport = s3JsonClient.downloadJson(analysisS3Url);
+        if (demoForceStart) {
+            log.info("Demo fixture force-start enabled: demoId={}, requestedPageUrl={}", demoId, requestedPageUrl);
+            return Optional.of(start(demoId, userId));
+        }
         if (!matchesFixtureUrl(requestedPageUrl, finalReport)) {
             return Optional.empty();
         }

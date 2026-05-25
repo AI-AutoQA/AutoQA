@@ -54,6 +54,7 @@ autoqa:
   demo:
     admin-enabled: ${AUTOQA_DEMO_ADMIN_ENABLED:true}
     admin-token: ${AUTOQA_DEMO_ADMIN_TOKEN:autoqa-demo-2026}
+    force-start: ${AUTOQA_DEMO_FORCE_START:true}
   credentials:
     secret-prefix: ${QA_CREDENTIAL_SECRET_PREFIX:autoqa/prod/qa-creds/}
   smoke-test:

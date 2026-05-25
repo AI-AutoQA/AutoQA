@@ -133,6 +133,12 @@ function stepMeta(step: StepView): string {
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
+const QA_LABEL_MAX_LENGTH = 10
+
+function truncateQaLabel(value: string, maxLength = QA_LABEL_MAX_LENGTH): string {
+  const chars = Array.from(value)
+  return chars.length > maxLength ? `${chars.slice(0, maxLength).join('')}...` : value
+}
 
 function elapsedShort(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000))
@@ -1017,8 +1023,7 @@ export default function QAProgressPage() {
     : currentStep
       ? currentStepAiDesc || stepDescription(currentStep)
       : '실행을 준비하고 있어요'
-  const currentName =
-    currentNameRaw.length > 10 ? `${currentNameRaw.slice(0, 10)}...` : currentNameRaw
+  const currentName = truncateQaLabel(currentNameRaw)
 
   const selectedStepIndex = selectedScenario
     ? selectedStepOverride?.scenarioId === selectedScenario.scenarioId
@@ -1031,6 +1036,9 @@ export default function QAProgressPage() {
       ? selectedScenario.steps[selectedStepIndex] ?? null
       : null
   const cpMeta = selectedScenario?.url ?? '—'
+  const selectedScenarioLabel = selectedScenario
+    ? selectedScenario.summary || selectedScenario.title
+    : null
 
   // 영상은 URL 이 잡혔으면 상태(pass/warn/err) 관계 없이 무조건 보여준다.
   const showVideo =
@@ -1174,7 +1182,9 @@ export default function QAProgressPage() {
                                     </span>
                                   )}
                                 </div>
-                                <div className="qa-step-desc">{s.title}</div>
+                                <div className="qa-step-desc" title={s.title}>
+                                  {truncateQaLabel(s.title)}
+                                </div>
                               </div>
                             </button>
                           )
@@ -1212,8 +1222,8 @@ export default function QAProgressPage() {
                     {/* GMS 자연어 요약을 우선 표시 — 리포트 페이지 시나리오 상세
                         헤더가 scenarioName(=한국어 설명) 을 쓰는 것과 톤 통일.
                         summary 가 없으면(가공 전) AI 가 박은 raw title 폴백. */}
-                    <div className="qalive-scenario-title" title={selectedScenario.summary ?? selectedScenario.title}>
-                      {selectedScenario.summary || selectedScenario.title}
+                    <div className="qalive-scenario-title" title={selectedScenarioLabel ?? undefined}>
+                      {selectedScenarioLabel ? truncateQaLabel(selectedScenarioLabel) : ''}
                     </div>
                     <div className="qalive-scenario-meta">{cpMeta}</div>
                   </div>

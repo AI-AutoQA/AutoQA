@@ -455,7 +455,7 @@ export default function QAScenarioPage() {
                           background: 'rgba(140, 205, 255, 0.06)',
                           boxShadow:
                             'inset 0 0 0 1px rgba(140, 205, 255, 0.18)',
-                          fontSize: 13,
+                          fontSize: 16,
                           lineHeight: 1.55,
                           color: 'rgba(230, 240, 255, 0.88)',
                         }}

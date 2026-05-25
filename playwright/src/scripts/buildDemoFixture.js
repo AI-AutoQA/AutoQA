@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, stat, writeFile, copyFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile, copyFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { CreateBucketCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
@@ -25,9 +25,20 @@ async function main() {
 
   const outDir = path.resolve(args.out ?? path.join(OUTPUTS, 'demo-fixtures', demoId));
   const analysis = await readJson(analysisPath);
-  const suite = enrichScenarioTitles(await readJson(suitePath));
+  let suite = enrichScenarioTitles(await readJson(suitePath));
   const suiteReportPath = path.join(qaRunDir, 'suite-report.json');
-  const suiteReport = enrichSuiteReportTitles(await readJson(suiteReportPath), suite);
+  let suiteReport = enrichSuiteReportTitles(await readJson(suiteReportPath), suite);
+
+  if (args.template === 'qa-demo') {
+    const hybrid = await buildQaDemoHybridFixture({
+      args,
+      suite,
+      suiteReport,
+      analysis,
+    });
+    suite = hybrid.suite;
+    suiteReport = hybrid.suiteReport;
+  }
 
   const manifest = {
     schemaVersion: '1.0',
@@ -47,6 +58,7 @@ async function main() {
     },
   };
 
+  await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
   await writeJson(path.join(outDir, 'demo-manifest.json'), manifest);
 
@@ -132,7 +144,7 @@ async function rewriteAndCopyArtifacts({ suiteReport, qaRunDir, executeDir, buck
   const scenarios = Array.isArray(report.scenarioReports) ? report.scenarioReports : [];
   for (const scenario of scenarios) {
     const scenarioId = safeName(scenario.scenarioId ?? scenario.scenarioName ?? `scenario-${scenarios.indexOf(scenario) + 1}`);
-    const videoSource = await findScenarioVideo(qaRunDir, scenario);
+    const videoSource = scenario.demoPlaceholder ? null : await findScenarioVideo(qaRunDir, scenario);
     if (videoSource) {
       const ext = path.extname(videoSource) || '.webm';
       const fileName = `${scenarioId}${ext}`;
@@ -178,9 +190,16 @@ async function findScenarioVideo(qaRunDir, scenario) {
     const resolved = await resolveArtifactPath(candidate, qaRunDir);
     if (resolved) return resolved;
   }
-  const scenarioDir = path.join(qaRunDir, safeName(scenario.scenarioId ?? ''));
-  const fromScenarioDir = await firstFileByExt(scenarioDir, ['.webm', '.mp4', '.mov']);
-  if (fromScenarioDir) return fromScenarioDir;
+  const scenarioIds = [
+    scenario.scenarioId,
+    scenario.sourceScenarioId,
+    scenario.originalScenarioId,
+  ].filter(Boolean);
+  for (const id of scenarioIds) {
+    const scenarioDir = path.join(qaRunDir, safeName(id));
+    const fromScenarioDir = await firstFileByExt(scenarioDir, ['.webm', '.mp4', '.mov']);
+    if (fromScenarioDir) return fromScenarioDir;
+  }
   return firstFileByExt(qaRunDir, ['.webm', '.mp4', '.mov']);
 }
 
@@ -306,6 +325,293 @@ function buildScenarioDescriptions(suite) {
       error: null,
     };
   });
+}
+
+async function buildQaDemoHybridFixture({ args, suite, suiteReport, analysis }) {
+  const templateScenarios = await loadQaDemoTemplateScenarios(args['template-file']);
+  const slots = parseSlotList(args['codegen-slots'] ?? '5,10');
+  if (!slots.length) throw new Error('--codegen-slots must include at least one slot, for example: --codegen-slots 5,10');
+
+  const codegenScenarios = Array.isArray(suite.scenarios) ? suite.scenarios : [];
+  const codegenReports = Array.isArray(suiteReport.scenarioReports) ? suiteReport.scenarioReports : [];
+  if (codegenScenarios.length < slots.length || codegenReports.length < slots.length) {
+    throw new Error(`qa-demo template needs ${slots.length} codegen scenario(s), but found suite=${codegenScenarios.length}, report=${codegenReports.length}`);
+  }
+
+  const scenarioById = new Map(codegenScenarios.map((scenario) => [scenario.scenarioId, scenario]));
+  const reportPairs = codegenReports.map((report, index) => ({
+    report,
+    scenario: scenarioById.get(report.scenarioId) ?? codegenScenarios[index],
+  }));
+
+  const slotMap = new Map();
+  slots.forEach((slot, index) => {
+    slotMap.set(slot - 1, reportPairs[index]);
+  });
+
+  const hybridScenarios = [];
+  const hybridReports = [];
+  for (const [index, template] of templateScenarios.entries()) {
+    const templateId = template.scenarioId ?? `AUTOQA-SMOKE-${String(index + 1).padStart(3, '0')}`;
+    const pair = slotMap.get(index);
+    if (pair) {
+      const actualScenario = structuredClone(pair.scenario ?? {});
+      const actualReport = structuredClone(pair.report ?? {});
+      const actualTitle = actualScenario.title ?? actualScenario.name ?? actualReport.scenarioName ?? template.title ?? templateId;
+      actualScenario.sourceScenarioId = actualScenario.scenarioId;
+      actualScenario.originalScenarioId = actualScenario.scenarioId;
+      actualScenario.scenarioId = templateId;
+      actualScenario.title = actualTitle;
+      actualScenario.name = actualTitle;
+      actualScenario.description = actualScenario.description ?? template.description;
+      actualScenario.category = template.category ?? actualScenario.category;
+      actualScenario.priority = template.priority ?? actualScenario.priority;
+      actualScenario.tags = unique([...(template.tags ?? []), ...(actualScenario.tags ?? []), '@codegen-live']);
+
+      actualReport.sourceScenarioId = actualReport.scenarioId;
+      actualReport.originalScenarioId = actualReport.scenarioId;
+      actualReport.scenarioId = templateId;
+      actualReport.scenarioName = actualTitle;
+      actualReport.title = actualTitle;
+      actualReport.name = actualTitle;
+      actualReport.description = actualReport.description ?? actualScenario.description ?? template.description;
+      actualReport.tags = unique([...(template.tags ?? []), ...(actualReport.tags ?? []), '@codegen-live']);
+
+      hybridScenarios.push(actualScenario);
+      hybridReports.push(actualReport);
+    } else {
+      hybridScenarios.push(buildDummyScenario(template, index));
+      hybridReports.push(buildDummyScenarioReport(template, index, suiteReport));
+    }
+  }
+
+  const summary = summarizeScenarioReports(hybridReports);
+  const now = new Date().toISOString();
+  const hybridSuite = {
+    ...structuredClone(suite),
+    suiteId: 'qa-demo-hybrid-suite',
+    title: 'AutoQA Demo Scenario Suite',
+    description: 'Hybrid demo suite with two live Codegen scenarios and qa-demo placeholder scenarios.',
+    analysisContext: {
+      ...(suite.analysisContext ?? {}),
+      analysisJobId: analysis.jobId ?? suite.analysisContext?.analysisJobId,
+    },
+    scenarios: hybridScenarios,
+  };
+  const hybridSuiteReport = {
+    ...structuredClone(suiteReport),
+    runId: suiteReport.runId ?? `qa-demo-hybrid-${Date.now()}`,
+    suiteId: hybridSuite.suiteId,
+    suiteName: hybridSuite.title,
+    baseURL: suiteReport.baseURL ?? hybridSuite.environment?.baseURL ?? analysis.originalUrl,
+    analysisJobId: analysis.jobId ?? suiteReport.analysisJobId,
+    status: summary.failed > 0 || summary.blocked > 0 ? 'failed' : 'passed',
+    startedAt: suiteReport.startedAt ?? now,
+    finishedAt: suiteReport.finishedAt ?? now,
+    summary,
+    executionPlan: {
+      ...(suiteReport.executionPlan ?? {}),
+      sourceScenarioCount: hybridScenarios.length,
+      executableScenarioCount: hybridScenarios.length,
+    },
+    metrics: buildHybridMetrics(summary, hybridReports),
+    scenarioReports: hybridReports,
+  };
+  return {
+    suite: enrichScenarioTitles(hybridSuite),
+    suiteReport: enrichSuiteReportTitles(hybridSuiteReport, hybridSuite),
+  };
+}
+
+async function loadQaDemoTemplateScenarios(templateFile) {
+  const candidates = [
+    templateFile && path.resolve(ROOT, templateFile),
+    path.resolve(ROOT, '..', 'backend', 'src', 'main', 'resources', 'qa-demo', 'demo-scenarios.json'),
+    path.resolve(ROOT, 'src', 'scripts', 'qa-demo-scenarios.json'),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (await existsFile(candidate)) {
+      const json = await readJson(candidate);
+      if (Array.isArray(json)) return json;
+      if (Array.isArray(json.scenarios)) return json.scenarios;
+    }
+  }
+  return defaultQaDemoScenarios();
+}
+
+function buildDummyScenario(template, index) {
+  const scenario = structuredClone(template);
+  scenario.scenarioId = scenario.scenarioId ?? `AUTOQA-SMOKE-${String(index + 1).padStart(3, '0')}`;
+  scenario.title = scenario.title ?? scenario.name ?? `Demo scenario ${index + 1}`;
+  scenario.name = scenario.title;
+  scenario.tags = unique([...(scenario.tags ?? []), '@demo-placeholder']);
+  scenario.demoPlaceholder = true;
+  return scenario;
+}
+
+function buildDummyScenarioReport(template, index, suiteReport) {
+  const scenario = buildDummyScenario(template, index);
+  const steps = [...(scenario.preconditions ?? []), ...(scenario.steps ?? [])];
+  const startedAt = suiteReport.startedAt ?? new Date().toISOString();
+  const stepResults = steps.length
+    ? steps.map((step, stepIndex) => buildPassedPlaceholderStepResult(step, stepIndex, startedAt))
+    : [buildPassedPlaceholderStepResult({ stepId: 'placeholder', type: 'waitFor', name: 'placeholder scenario' }, 0, startedAt)];
+  return {
+    reportVersion: '2.0',
+    scenarioId: scenario.scenarioId,
+    scenarioName: scenario.title,
+    title: scenario.title,
+    description: scenario.description ?? '',
+    tags: scenario.tags ?? [],
+    status: 'passed',
+    startedAt,
+    finishedAt: startedAt,
+    durationMs: 0,
+    summary: {
+      total: stepResults.length,
+      passed: stepResults.length,
+      failed: 0,
+      skipped: 0,
+      blocked: 0,
+      retried: 0,
+      assertionPassedCount: 0,
+      assertionFailedCount: 0,
+      averageStepDurationMs: 0,
+    },
+    capturedValues: {},
+    stepResults,
+    validationWarnings: [],
+    humanNotes: ['Demo placeholder scenario passed. It is listed for presentation context while selected Codegen scenarios show detailed replay.'],
+    demoPlaceholder: true,
+  };
+}
+
+function buildPassedPlaceholderStepResult(step, stepIndex, timestamp) {
+  return {
+    stepId: step.stepId ?? `step-${stepIndex + 1}`,
+    name: step.name ?? step.type ?? `step ${stepIndex + 1}`,
+    type: step.type ?? 'unknown',
+    required: false,
+    status: 'passed',
+    startedAt: timestamp,
+    finishedAt: timestamp,
+    durationMs: 0,
+    logs: ['Demo placeholder step passed.'],
+    error: null,
+    errorCode: null,
+    resolutionResult: null,
+    capturedOutput: null,
+    assertionResult: null,
+    expectedSignalResults: [],
+    artifacts: [],
+  };
+}
+
+function summarizeScenarioReports(reports) {
+  const count = (status) => reports.filter((report) => String(report.status ?? '').toLowerCase() === status).length;
+  return {
+    totalScenarios: reports.length,
+    passed: count('passed'),
+    partial: count('partial'),
+    failed: count('failed'),
+    skipped: count('skipped'),
+    blocked: count('blocked'),
+  };
+}
+
+function buildHybridMetrics(summary, reports) {
+  const executable = Math.max(summary.totalScenarios - summary.skipped, 0);
+  const passRate = executable > 0 ? Math.round((summary.passed / executable) * 100) : 0;
+  const errorDistribution = reports
+    .filter((report) => String(report.status ?? '').toLowerCase() === 'failed')
+    .map((report) => ({
+      errorCode: firstFailureCode(report) ?? 'DEMO_FAILURE',
+      count: 1,
+      scenarios: [report.scenarioId],
+    }));
+  return {
+    passRate,
+    flakyRate: 0,
+    assertionCoverage: 0,
+    locatorStability: 100,
+    selfHealingRate: 0,
+    scenarioDepth: Math.max(...reports.map((report) => report.stepResults?.length ?? 0), 0),
+    criticalPathPassed: summary.failed === 0,
+    healthScore: summary.failed > 0 ? 72 : 90,
+    featureCoverage: [],
+    tierCoverage: [],
+    errorDistribution,
+  };
+}
+
+function firstFailureCode(report) {
+  const failedStep = (report.stepResults ?? []).find((step) => String(step.status ?? '').toLowerCase() === 'failed');
+  return failedStep?.errorCode ?? null;
+}
+
+function parseSlotList(value) {
+  return String(value ?? '')
+    .split(',')
+    .map((part) => Number(part.trim()))
+    .filter((num) => Number.isInteger(num) && num > 0);
+}
+
+function unique(values) {
+  return [...new Set(values.filter(Boolean))];
+}
+
+function defaultQaDemoScenarios() {
+  return [
+    demoScenario('AUTOQA-SMOKE-001', 'home page loads', '/', '/', 'smoke', 'P0', ['@smoke', '@home']),
+    demoScenario('AUTOQA-SMOKE-002', 'login page loads', '/login', '/login', 'smoke', 'P0', ['@smoke', '@login']),
+    demoScenario('AUTOQA-SMOKE-003', 'forgot id page loads', '/forgot-id', '/forgot-id', 'smoke', 'P1', ['@smoke', '@forgot-id']),
+    demoScenario('AUTOQA-SMOKE-004', 'signup page loads', '/signup', '/signup', 'smoke', 'P0', ['@smoke', '@signup']),
+    demoScenario('AUTOQA-SMOKE-005', 'home to login route check', '/login', '/login', 'navigation', 'P1', ['@navigation', '@login']),
+    demoScenario('AUTOQA-SMOKE-006', 'signup direct route check', '/signup', '/signup', 'navigation', 'P1', ['@navigation', '@signup']),
+    demoScenario('AUTOQA-SMOKE-007', 'forgot password direct route check', '/forgot-password', '/forgot-password', 'navigation', 'P2', ['@navigation', '@forgot-password']),
+    demoScenario('AUTOQA-SMOKE-008', 'login refresh stability', '/login', '/login', 'stability', 'P1', ['@stability', '@login'], true),
+    demoScenario('AUTOQA-SMOKE-009', 'signup refresh stability', '/signup', '/signup', 'stability', 'P1', ['@stability', '@signup'], true),
+    demoScenario('AUTOQA-SMOKE-010', 'signup submit is blocked', '/signup', '/main', 'functional', 'P0', ['@signup', '@expected-failure']),
+  ];
+}
+
+function demoScenario(scenarioId, title, url, expectedUrl, category, priority, tags, wait = false) {
+  const steps = [];
+  if (wait) {
+    steps.push({
+      stepId: 's1',
+      type: 'waitFor',
+      waitFor: { kind: 'timeout', ms: 500 },
+      timeoutMs: 1000,
+      name: 'wait briefly',
+    });
+  }
+  steps.push({
+    stepId: wait ? 's2' : 's1',
+    type: 'expect',
+    assertion: { matcher: 'toContainURL', value: expectedUrl },
+    timeoutMs: 5000,
+    name: `${title} assertion`,
+  });
+  return {
+    scenarioId,
+    title,
+    description: `${title}.`,
+    category,
+    priority,
+    tags,
+    data: {},
+    preconditions: [{
+      stepId: 'pre-1',
+      type: 'goto',
+      url,
+      timeoutMs: 30000,
+      name: `open ${url}`,
+      waitUntil: 'domcontentloaded',
+    }],
+    steps,
+    reasoning: 'Demo scenario placeholder.',
+  };
 }
 
 function enrichScenarioTitles(suite) {

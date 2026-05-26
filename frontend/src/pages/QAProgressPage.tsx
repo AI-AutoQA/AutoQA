@@ -287,26 +287,43 @@ function runtimeScenarioIndex(sc: RuntimeScenarioLike | undefined): number | nul
   return numberValue(sc?.scenarioIndex ?? sc?.scenario_index ?? sc?.index)
 }
 
-function matchesRuntimeScenario(
-  scenario: ScenarioState,
+function findRuntimeScenario(
+  scenarios: ScenarioState[],
   sc: RuntimeScenarioLike | undefined,
-  index: number,
-): boolean {
-  if (!sc) return false
+): ScenarioState | undefined {
+  if (!sc) return undefined
   const sid = runtimeScenarioId(sc)
-  if (sid && scenario.scenarioId === sid) return true
+  if (sid) {
+    return scenarios.find((scenario) => scenario.scenarioId === sid)
+  }
 
-  const title = compactKey(scenario.title)
-  if (runtimeScenarioNames(sc).some((name) => compactKey(name) === title)) {
-    return true
+  const names = runtimeScenarioNames(sc).map(compactKey)
+  if (names.length) {
+    const titleMatch = scenarios.find((scenario) =>
+      names.includes(compactKey(scenario.title)),
+    )
+    if (titleMatch) return titleMatch
   }
 
   const eventIndex = runtimeScenarioIndex(sc)
-  if (eventIndex != null && (eventIndex === index || eventIndex === index + 1)) {
-    return true
+  if (eventIndex != null && eventIndex >= 0) {
+    return scenarios[eventIndex]
   }
 
-  return false
+  return undefined
+}
+
+function completeUnfinishedScenarios(scenarios: ScenarioState[]): ScenarioState[] {
+  return scenarios.map((scenario) =>
+    isTerminalScenarioStatus(scenario.status)
+      ? scenario
+      : {
+          ...scenario,
+          status: 'pass',
+          completedSteps: scenario.steps.length,
+          currentStepIdx: null,
+        },
+  )
 }
 
 function findVideoUrlDeep(
@@ -612,9 +629,7 @@ export default function QAProgressPage() {
       if (data.status === 'COMPLETED') {
         setExecuteError(null)
         setCompleted(true)
-        setScenarios((prev) =>
-          prev.map((s) => (s.status === 'running' ? { ...s, status: 'pass' } : s)),
-        )
+        setScenarios(completeUnfinishedScenarios)
         scheduleBackfill()
         stopped = true
       } else if (data.status === 'FAILED' || data.status === 'CANCELLED') {
@@ -726,18 +741,7 @@ export default function QAProgressPage() {
           setCompleted(true)
           pushLog('✓ 실행 완료', 'ok')
           // pending 또는 running 상태로 남은 시나리오는 종료 처리
-          setScenarios((prev) =>
-            prev.map((s) =>
-              isTerminalScenarioStatus(s.status)
-                ? s
-                : {
-                    ...s,
-                    status: 'pass',
-                    completedSteps: s.steps.length,
-                    currentStepIdx: null,
-                  },
-            ),
-          )
+          setScenarios(completeUnfinishedScenarios)
           // backend 의 QaScenarioResultConsumer 가 DB persist + video URL 업데이트를
           // 비동기로 수행하기 때문에 즉시 호출하면 빈 응답이 올 수 있다. 약간 지연 후
           // 백필, 빈 응답이면 한 번 더 재시도.
@@ -778,9 +782,7 @@ export default function QAProgressPage() {
 
       // 시나리오 상태 갱신
       if (sc) {
-        const target = scenariosRef.current.find((s, index) =>
-          matchesRuntimeScenario(s, sc, index),
-        )
+        const target = findRuntimeScenario(scenariosRef.current, sc)
         const sid = target?.scenarioId ?? runtimeScenarioId(sc)
         const nextStatus = mapStatus(stringValue(sc.status) ?? event.status)
         const videoHit = extractVideoUrl(event)
@@ -796,11 +798,9 @@ export default function QAProgressPage() {
           scheduleBackfill()
         }
         setScenarios((prev) => {
-          const next = prev.map((s, index) => {
-            const matched = target
-              ? s.scenarioId === target.scenarioId
-              : matchesRuntimeScenario(s, sc, index)
-            if (!matched) return s
+          if (!target) return prev
+          const next = prev.map((s) => {
+            if (s.scenarioId !== target.scenarioId) return s
             const status = resolveScenarioStatus(s.status, nextStatus)
             const isDone = isTerminalScenarioStatus(status)
             return {
@@ -834,9 +834,7 @@ export default function QAProgressPage() {
 
       // 스텝 상태 갱신
       if (step && sc) {
-        const target = scenariosRef.current.find((s, index) =>
-          matchesRuntimeScenario(s, sc, index),
-        )
+        const target = findRuntimeScenario(scenariosRef.current, sc)
         if (target) {
           const stepStatus = (step.status ?? '').toUpperCase()
           const rawIdx = numberValue(step.stepIndex)

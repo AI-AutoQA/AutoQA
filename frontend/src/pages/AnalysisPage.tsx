@@ -1663,16 +1663,23 @@ export default function AnalysisPage() {
         const depth = getDepth(parent) + 1
         // sibling 수가 많을수록 반경을 추가로 키워 노드 간 거리를 확보.
         // 4개 이상부터 1개당 +9, 너무 과하지 않게 최대치 캡.
-        const siblingBoost = Math.min(140, Math.max(0, siblingCount - 4) * 9)
-        const baseRadius = parent.parent ? 110 + depth * 26 : 200
+        const siblingBoost = Math.min(70, Math.max(0, siblingCount - 4) * 6)
+        const baseRadius = parent.parent ? 78 + depth * 14 : 150
         const radius = baseRadius + siblingBoost
         // sibling 이 많을 때 spread 도 살짝 더 넓혀 angular 밀도를 낮춘다.
-        const spread = Math.PI * (siblingCount > 8 ? 1.7 : 1.45)
+        const spread = Math.PI * (siblingCount > 8 ? 1.28 : 1.08)
+        const singleChildTurn =
+          siblingCount <= 1 && parent.parent
+            ? (depth % 2 === 0 ? 0.5 : -0.5)
+            : 0
         const base =
           siblingCount <= 1
-            ? 0
+            ? singleChildTurn
             : (index / (siblingCount - 1) - 0.5) * spread
-        const tilt = ((index % 3) - 1) * 0.38
+        const tilt =
+          siblingCount <= 1
+            ? (depth % 2 === 0 ? 0.22 : -0.22)
+            : ((index % 3) - 1) * 0.28
 
         let angle = base
         if (parent.parent) {

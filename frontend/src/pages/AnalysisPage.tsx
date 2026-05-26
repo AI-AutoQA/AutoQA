@@ -1675,6 +1675,9 @@ export default function AnalysisPage() {
         const siblingBoost = Math.min(70, Math.max(0, siblingCount - 4) * 6)
         const baseRadius = parent.parent ? 78 + depth * 14 : 150
         const radius = baseRadius + siblingBoost
+        const rootOrbitScale = parent.parent
+          ? 1
+          : Math.min(1, 0.55 + (index % 5) * 0.11 + Math.floor(index / 5) * 0.06)
         // sibling 이 많을 때 spread 도 살짝 더 넓혀 angular 밀도를 낮춘다.
         const spread = Math.PI * (siblingCount > 8 ? 1.28 : 1.08)
         const singleChildTurn =
@@ -1682,11 +1685,15 @@ export default function AnalysisPage() {
             ? (depth % 2 === 0 ? 0.5 : -0.5)
             : 0
         const base =
-          siblingCount <= 1
+          !parent.parent
+            ? index * Math.PI * (3 - Math.sqrt(5))
+            : siblingCount <= 1
             ? singleChildTurn
             : (index / (siblingCount - 1) - 0.5) * spread
         const tilt =
-          siblingCount <= 1
+          !parent.parent
+            ? [-0.32, 0.16, 0.38, -0.14, -0.4, 0.3][index % 6]
+            : siblingCount <= 1
             ? (depth % 2 === 0 ? 0.22 : -0.22)
             : ((index % 3) - 1) * 0.28
 
@@ -1698,7 +1705,7 @@ export default function AnalysisPage() {
             .normalize()
           angle += Math.atan2(bias.x, bias.z)
         } else {
-          angle += index * Math.PI * (3 - Math.sqrt(5))
+          angle += Math.PI * 0.18
         }
 
         const dir = new THREE.Vector3(
@@ -1706,7 +1713,7 @@ export default function AnalysisPage() {
           Math.sin(tilt),
           Math.cos(tilt) * Math.cos(angle),
         )
-        return parent.group.position.clone().add(dir.multiplyScalar(radius))
+        return parent.group.position.clone().add(dir.multiplyScalar(radius * rootOrbitScale))
       }
 
       const queue: Array<{ parentId: string | null; parentRec: NodeRec }> = [

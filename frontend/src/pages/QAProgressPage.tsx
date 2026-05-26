@@ -133,7 +133,7 @@ function stepMeta(step: StepView): string {
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
-const QA_LABEL_MAX_LENGTH = 20
+const QA_LABEL_MAX_LENGTH = 35
 
 function truncateQaLabel(value: string, maxLength = QA_LABEL_MAX_LENGTH): string {
   const chars = Array.from(value)

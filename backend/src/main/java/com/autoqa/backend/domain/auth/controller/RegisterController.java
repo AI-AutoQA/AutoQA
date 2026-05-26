@@ -30,30 +30,34 @@ public class RegisterController {
 
     @PostMapping("/email-verifications")
     public ResponseEntity<ApiResponse<Void>> sendVerificationCode(@Valid @RequestBody EmailVerifyRequest request) {
-        return signupDisabled();
+        EmailVerifyDto dto = new EmailVerifyDto(EmailVerifyPurpose.REGISTER, request.email());
+        emailService.sendVerificationCode(dto);
+        return ResponseEntity.ok(ApiResponse.ok(null));
     }
 
     @PostMapping("/email-verifications/confirm")
     public ResponseEntity<ApiResponse<EmailVerifyConfirmResponse>> verifyEmail(@Valid @RequestBody EmailVerifyConfirmRequest request) {
-        return ResponseEntity.status(HttpStatus.FORBIDDEN)
-            .body(ApiResponse.error("현재 회원가입이 제한되어 있습니다."));
+        EmailVerifyConfirmDto dto = new EmailVerifyConfirmDto(EmailVerifyPurpose.REGISTER, request.email(), request.code());
+        EmailVerifyConfirmResponse response = emailService.verifyEmail(dto);
+        return ResponseEntity.ok(ApiResponse.ok(response));
     }
 
     @GetMapping("/username/{username}/available")
     public ResponseEntity<ApiResponse<Void>> checkUsernameAvailable(
         @PathVariable @Valid @NotBlank @AlphaNumeric String username) {
-        return signupDisabled();
+        registerService.checkUsername(username);
+        return ResponseEntity.ok(ApiResponse.ok(null));
     }
 
     @PostMapping()
     public ResponseEntity<ApiResponse<Void>> register(@Valid @RequestBody RegisterRequest request) {
-        return signupDisabled();
+        registerService.register(request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(null));
     }
 
-    private ResponseEntity<ApiResponse<Void>> signupDisabled() {
-        return ResponseEntity.status(HttpStatus.FORBIDDEN)
-            .body(ApiResponse.error("현재 회원가입이 제한되어 있습니다."));
-    }
-
+//    private ResponseEntity<ApiResponse<Void>> signupDisabled() {
+//        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+//            .body(ApiResponse.error("현재 회원가입이 제한되어 있습니다."));
+//    }
 
 }

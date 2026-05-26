@@ -447,6 +447,7 @@ export default function QAProgressPage() {
   const userSelectedRef = useRef(false)
   const notifiedRef = useRef(false)
   const skipProgressPersistRef = useRef(true)
+  const autoExpandedUrlsRef = useRef<Set<string>>(new Set())
   // 최신 scenarios 를 setState updater 밖에서 읽기 위한 미러
   const scenariosRef = useRef<ScenarioState[]>([])
   useEffect(() => {
@@ -959,6 +960,20 @@ export default function QAProgressPage() {
     return Array.from(map, ([url, list]) => ({ url, scenarios: list }))
   }, [scenarios])
 
+  useEffect(() => {
+    const newUrls = grouped
+      .map((group) => group.url)
+      .filter((url) => !autoExpandedUrlsRef.current.has(url))
+    if (!newUrls.length) return
+
+    newUrls.forEach((url) => autoExpandedUrlsRef.current.add(url))
+    setExpandedUrls((current) => {
+      const next = new Set(current)
+      newUrls.forEach((url) => next.add(url))
+      return next
+    })
+  }, [grouped])
+
   const stats = useMemo(() => {
     let pass = 0
     let warn = 0
@@ -980,6 +995,7 @@ export default function QAProgressPage() {
   }, [scenarios])
 
   useEffect(() => {
+    autoExpandedUrlsRef.current = new Set()
     setMaxExecutedCount(0)
   }, [reportId])
 
@@ -1454,9 +1470,7 @@ export default function QAProgressPage() {
                 className="qalive-done"
                 onClick={goResult}
               >
-                {executeSummary
-                  ? `완료 → (${executeSummary.passed}/${executeSummary.totalScenarios})`
-                  : '완료 →'}
+                완료
               </Button>
             </div>
           </Card>

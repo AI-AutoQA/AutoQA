@@ -7,7 +7,6 @@ export interface SignupRequest {
   password: string
   confirmPassword: string
   email: string
-  token: string
 }
 
 export interface AccessTokenData {

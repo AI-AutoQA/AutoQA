@@ -36,7 +36,7 @@ public class RegisterController {
     @PostMapping("/email-verifications/confirm")
     public ResponseEntity<ApiResponse<EmailVerifyConfirmResponse>> verifyEmail(@Valid @RequestBody EmailVerifyConfirmRequest request) {
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
-            .body(ApiResponse.error("Signup is disabled for demo."));
+            .body(ApiResponse.error("현재 회원가입이 제한되어 있습니다."));
     }
 
     @GetMapping("/username/{username}/available")
@@ -52,7 +52,7 @@ public class RegisterController {
 
     private ResponseEntity<ApiResponse<Void>> signupDisabled() {
         return ResponseEntity.status(HttpStatus.FORBIDDEN)
-            .body(ApiResponse.error("Signup is disabled for demo."));
+            .body(ApiResponse.error("현재 회원가입이 제한되어 있습니다."));
     }
 
 

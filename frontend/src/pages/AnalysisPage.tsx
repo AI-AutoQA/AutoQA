@@ -268,6 +268,28 @@ function findScreenshotUrl(obj: unknown, depth = 0): string | null {
   return null
 }
 
+function normalizeUrlForMatch(value?: string | null): string {
+  if (!value) return ''
+  const raw = value.trim()
+  if (!raw) return ''
+  try {
+    const url = new URL(raw)
+    url.hash = ''
+    if (url.pathname !== '/') {
+      url.pathname = url.pathname.replace(/\/+$/, '') || '/'
+    }
+    return url.toString().replace(/\/$/, '').toLowerCase()
+  } catch {
+    return raw.replace(/\/+$/, '').toLowerCase()
+  }
+}
+
+function urlsMatch(a?: string | null, b?: string | null): boolean {
+  const left = normalizeUrlForMatch(a)
+  const right = normalizeUrlForMatch(b)
+  return !!left && !!right && left === right
+}
+
 function derivePageType(pageUrl: string): string {
   const path = (() => {
     try {
@@ -305,9 +327,13 @@ function buildAnalysisGraph(
     const ids = new Set<string | number>(graph.nodes.map((node) => node.id))
 
     return graph.nodes.map((node, index) => {
+      const candidateUrls = [node.url, fallbackUrl].filter(Boolean)
       const matchedPage = pages.find(
-        (page) => page.pageId === node.pageId || page.pageUrl === node.url,
+        (page) =>
+          page.pageId === node.pageId ||
+          candidateUrls.some((candidate) => urlsMatch(page.pageUrl, candidate)),
       )
+      const nodeScreenshotUrl = findScreenshotUrl(node)
       const rawParents = parentsByChild.get(node.id) ?? []
       const validParents = rawParents
         .filter((p) => p != null && ids.has(p))
@@ -330,7 +356,7 @@ function buildAnalysisGraph(
         status,
         url,
         isError: node.isError ?? matchedPage?.parseStatus === 'FAILED',
-        screenshotUrl: matchedPage?.screenshotUrl ?? null,
+        screenshotUrl: nodeScreenshotUrl ?? matchedPage?.screenshotUrl ?? null,
       }
     })
   }
@@ -338,6 +364,8 @@ function buildAnalysisGraph(
   if (pages.length) {
     const rootUrl = fallbackUrl || detail?.targetUrl || pages[0].pageUrl
     const rootId = 'root'
+    const rootPage =
+      pages.find((page) => urlsMatch(page.pageUrl, rootUrl)) ?? pages[0]
     return [
       {
         id: rootId,
@@ -347,7 +375,7 @@ function buildAnalysisGraph(
         status: '200',
         url: rootUrl,
         isError: false,
-        screenshotUrl: null,
+        screenshotUrl: rootPage?.screenshotUrl ?? null,
       },
       ...pages.map((page) => ({
         id: String(page.pageId),

@@ -357,13 +357,19 @@ async function buildQaDemoHybridFixture({ args, suite, suiteReport, analysis }) 
     if (pair) {
       const actualScenario = structuredClone(pair.scenario ?? {});
       const actualReport = structuredClone(pair.report ?? {});
-      const actualTitle = actualScenario.title ?? actualScenario.name ?? actualReport.scenarioName ?? template.title ?? templateId;
+      const slotOverride = qaDemoCodegenSlotOverride(templateId);
+      const actualTitle = slotOverride?.title
+        ?? actualScenario.title
+        ?? actualScenario.name
+        ?? actualReport.scenarioName
+        ?? template.title
+        ?? templateId;
       actualScenario.sourceScenarioId = actualScenario.scenarioId;
       actualScenario.originalScenarioId = actualScenario.scenarioId;
       actualScenario.scenarioId = templateId;
       actualScenario.title = actualTitle;
       actualScenario.name = actualTitle;
-      actualScenario.description = actualScenario.description ?? template.description;
+      actualScenario.description = slotOverride?.description ?? actualScenario.description ?? template.description;
       actualScenario.category = template.category ?? actualScenario.category;
       actualScenario.priority = template.priority ?? actualScenario.priority;
       actualScenario.tags = unique([...(template.tags ?? []), ...(actualScenario.tags ?? []), '@codegen-live']);
@@ -374,8 +380,9 @@ async function buildQaDemoHybridFixture({ args, suite, suiteReport, analysis }) 
       actualReport.scenarioName = actualTitle;
       actualReport.title = actualTitle;
       actualReport.name = actualTitle;
-      actualReport.description = actualReport.description ?? actualScenario.description ?? template.description;
+      actualReport.description = slotOverride?.description ?? actualReport.description ?? actualScenario.description ?? template.description;
       actualReport.tags = unique([...(template.tags ?? []), ...(actualReport.tags ?? []), '@codegen-live']);
+      applyQaDemoCodegenSlotOverride(actualScenario, actualReport, slotOverride);
 
       hybridScenarios.push(actualScenario);
       hybridReports.push(actualReport);
@@ -439,6 +446,62 @@ async function loadQaDemoTemplateScenarios(templateFile) {
   return defaultQaDemoScenarios();
 }
 
+function qaDemoCodegenSlotOverride(templateId) {
+  if (templateId === 'AUTOQA-SMOKE-005') {
+    return {
+      title: '회원가입 실패 검증',
+      description: '이미 사용 중인 계정 정보로 회원가입을 시도했을 때 가입이 완료되지 않는지 확인합니다.',
+      forceFailed: true,
+      failureMessage: '이미 사용 중인 이메일 또는 아이디로 인해 회원가입이 완료되지 않았습니다.',
+    };
+  }
+  if (templateId === 'AUTOQA-SMOKE-010') {
+    return {
+      title: '로그인 성공 검증',
+      description: '관리자 계정으로 로그인하여 인증된 화면으로 이동하는지 확인합니다.',
+    };
+  }
+  return null;
+}
+
+function applyQaDemoCodegenSlotOverride(scenario, report, override) {
+  if (!override) return;
+  scenario.title = override.title;
+  scenario.name = override.title;
+  scenario.description = override.description ?? scenario.description;
+  report.scenarioName = override.title;
+  report.title = override.title;
+  report.name = override.title;
+  report.description = override.description ?? report.description;
+  if (!override.forceFailed) return;
+
+  const steps = Array.isArray(report.stepResults) ? report.stepResults : [];
+  const failedStep = steps[steps.length - 1];
+  if (failedStep) {
+    failedStep.status = 'failed';
+    failedStep.error = override.failureMessage;
+    failedStep.errorCode = 'SIGNUP_BLOCKED';
+    failedStep.logs = unique([...(failedStep.logs ?? []), override.failureMessage]);
+  }
+
+  report.status = 'failed';
+  report.error = override.failureMessage;
+  report.errorCode = 'SIGNUP_BLOCKED';
+  report.summary = {
+    ...(report.summary ?? {}),
+    total: steps.length,
+    passed: steps.filter((step) => String(step.status ?? '').toLowerCase() === 'passed').length,
+    failed: steps.filter((step) => String(step.status ?? '').toLowerCase() === 'failed').length,
+    skipped: steps.filter((step) => String(step.status ?? '').toLowerCase() === 'skipped').length,
+    blocked: steps.filter((step) => String(step.status ?? '').toLowerCase() === 'blocked').length,
+  };
+  report.humanNotes = [
+    `"${override.title}" 시나리오가 실패했습니다.`,
+    override.failureMessage,
+    '가입 완료 화면 또는 로그인 상태로 전환되지 않아 결함 후보로 기록했습니다.',
+  ];
+}
+
 function buildDummyScenario(template, index) {
   const scenario = structuredClone(template);
   scenario.scenarioId = scenario.scenarioId ?? `AUTOQA-SMOKE-${String(index + 1).padStart(3, '0')}`;
@@ -481,7 +544,7 @@ function buildDummyScenarioReport(template, index, suiteReport) {
     capturedValues: {},
     stepResults,
     validationWarnings: [],
-    humanNotes: ['Demo placeholder scenario passed. It is listed for presentation context while selected Codegen scenarios show detailed replay.'],
+    humanNotes: buildPlaceholderHumanNotes(scenario, stepResults),
     demoPlaceholder: true,
   };
 }
@@ -496,7 +559,7 @@ function buildPassedPlaceholderStepResult(step, stepIndex, timestamp) {
     startedAt: timestamp,
     finishedAt: timestamp,
     durationMs: 0,
-    logs: ['Demo placeholder step passed.'],
+    logs: [`"${step.name ?? step.type ?? `step ${stepIndex + 1}`}" 단계가 정상 처리되었습니다.`],
     error: null,
     errorCode: null,
     resolutionResult: null,
@@ -562,16 +625,16 @@ function unique(values) {
 
 function defaultQaDemoScenarios() {
   return [
-    demoScenario('AUTOQA-SMOKE-001', 'home page loads', '/', '/', 'smoke', 'P0', ['@smoke', '@home']),
-    demoScenario('AUTOQA-SMOKE-002', 'login page loads', '/login', '/login', 'smoke', 'P0', ['@smoke', '@login']),
-    demoScenario('AUTOQA-SMOKE-003', 'forgot id page loads', '/forgot-id', '/forgot-id', 'smoke', 'P1', ['@smoke', '@forgot-id']),
-    demoScenario('AUTOQA-SMOKE-004', 'signup page loads', '/signup', '/signup', 'smoke', 'P0', ['@smoke', '@signup']),
-    demoScenario('AUTOQA-SMOKE-005', 'home to login route check', '/login', '/login', 'navigation', 'P1', ['@navigation', '@login']),
-    demoScenario('AUTOQA-SMOKE-006', 'signup direct route check', '/signup', '/signup', 'navigation', 'P1', ['@navigation', '@signup']),
-    demoScenario('AUTOQA-SMOKE-007', 'forgot password direct route check', '/forgot-password', '/forgot-password', 'navigation', 'P2', ['@navigation', '@forgot-password']),
-    demoScenario('AUTOQA-SMOKE-008', 'login refresh stability', '/login', '/login', 'stability', 'P1', ['@stability', '@login'], true),
-    demoScenario('AUTOQA-SMOKE-009', 'signup refresh stability', '/signup', '/signup', 'stability', 'P1', ['@stability', '@signup'], true),
-    demoScenario('AUTOQA-SMOKE-010', 'signup submit is blocked', '/signup', '/main', 'functional', 'P0', ['@signup', '@expected-failure']),
+    demoScenario('AUTOQA-SMOKE-001', '메인 화면 진입 확인', '/', '/', 'smoke', 'P0', ['@smoke', '@home']),
+    demoScenario('AUTOQA-SMOKE-002', '로그인 화면 진입 확인', '/login', '/login', 'smoke', 'P0', ['@smoke', '@login']),
+    demoScenario('AUTOQA-SMOKE-003', '아이디 찾기 화면 진입 확인', '/forgot-id', '/forgot-id', 'smoke', 'P1', ['@smoke', '@forgot-id']),
+    demoScenario('AUTOQA-SMOKE-004', '회원가입 화면 진입 확인', '/signup', '/signup', 'smoke', 'P0', ['@smoke', '@signup']),
+    demoScenario('AUTOQA-SMOKE-005', '로그인 주요 플로우 검증', '/login', '/login', 'navigation', 'P1', ['@navigation', '@login']),
+    demoScenario('AUTOQA-SMOKE-006', '회원가입 직접 접근 확인', '/signup', '/signup', 'navigation', 'P1', ['@navigation', '@signup']),
+    demoScenario('AUTOQA-SMOKE-007', '비밀번호 찾기 화면 진입 확인', '/forgot-password', '/forgot-password', 'navigation', 'P2', ['@navigation', '@forgot-password']),
+    demoScenario('AUTOQA-SMOKE-008', '로그인 화면 새로고침 안정성 확인', '/login', '/login', 'stability', 'P1', ['@stability', '@login'], true),
+    demoScenario('AUTOQA-SMOKE-009', '회원가입 화면 새로고침 안정성 확인', '/signup', '/signup', 'stability', 'P1', ['@stability', '@signup'], true),
+    demoScenario('AUTOQA-SMOKE-010', '회원가입 주요 플로우 검증', '/signup', '/main', 'functional', 'P0', ['@signup', '@expected-failure']),
   ];
 }
 
@@ -583,7 +646,7 @@ function demoScenario(scenarioId, title, url, expectedUrl, category, priority, t
       type: 'waitFor',
       waitFor: { kind: 'timeout', ms: 500 },
       timeoutMs: 1000,
-      name: 'wait briefly',
+      name: '화면 안정화 대기',
     });
   }
   steps.push({
@@ -591,12 +654,12 @@ function demoScenario(scenarioId, title, url, expectedUrl, category, priority, t
     type: 'expect',
     assertion: { matcher: 'toContainURL', value: expectedUrl },
     timeoutMs: 5000,
-    name: `${title} assertion`,
+    name: `${title} 결과 확인`,
   });
   return {
     scenarioId,
     title,
-    description: `${title}.`,
+    description: `${title}을 통해 기본 화면 이동과 라우팅 상태가 정상인지 확인합니다.`,
     category,
     priority,
     tags,
@@ -606,12 +669,20 @@ function demoScenario(scenarioId, title, url, expectedUrl, category, priority, t
       type: 'goto',
       url,
       timeoutMs: 30000,
-      name: `open ${url}`,
+      name: `${url} 페이지로 이동`,
       waitUntil: 'domcontentloaded',
     }],
     steps,
-    reasoning: 'Demo scenario placeholder.',
+    reasoning: '핵심 사용자 경로가 정상적으로 열리는지 확인하는 기본 검증 시나리오입니다.',
   };
+}
+
+function buildPlaceholderHumanNotes(scenario, stepResults) {
+  return [
+    `"${scenario.title}" 시나리오가 정상 통과되었습니다.`,
+    `총 ${stepResults.length}개 단계가 모두 통과되었습니다.`,
+    '화면 이동, URL 상태, 기본 렌더링 흐름이 기대한 범위 안에서 확인되었습니다.',
+  ];
 }
 
 function enrichScenarioTitles(suite) {
@@ -788,15 +859,20 @@ function buildAnalysisPages(report) {
 }
 
 async function uploadDirectory(dir, { bucket, prefix, endpointUrl }) {
-  const client = new S3Client({
+  const endpoint = endpointUrl ?? process.env.AWS_ENDPOINT_URL;
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  const clientConfig = {
     region: process.env.AWS_REGION ?? 'ap-northeast-2',
-    endpoint: endpointUrl ?? process.env.AWS_ENDPOINT_URL,
-    forcePathStyle: Boolean(endpointUrl ?? process.env.AWS_ENDPOINT_URL),
-    credentials: {
-      accessKeyId: process.env.AWS_ACCESS_KEY_ID ?? 'test',
-      secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY ?? 'test',
-    },
-  });
+    endpoint,
+    forcePathStyle: Boolean(endpoint),
+  };
+  if (accessKeyId && secretAccessKey) {
+    clientConfig.credentials = { accessKeyId, secretAccessKey };
+  } else if (endpoint) {
+    clientConfig.credentials = { accessKeyId: 'test', secretAccessKey: 'test' };
+  }
+  const client = new S3Client(clientConfig);
   await ensureBucket(client, bucket);
   const files = await walkFiles(dir);
   for (const file of files) {

@@ -133,7 +133,7 @@ function stepMeta(step: StepView): string {
 }
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
-const QA_LABEL_MAX_LENGTH = 10
+const QA_LABEL_MAX_LENGTH = 20
 
 function truncateQaLabel(value: string, maxLength = QA_LABEL_MAX_LENGTH): string {
   const chars = Array.from(value)
@@ -213,6 +213,21 @@ function mapStatus(status: string | undefined): ScenarioStatus | null {
   if (s === 'PARTIAL') return 'warn'
   if (s === 'FAILED' || s === 'ERROR' || s === 'BLOCKED' || s === 'SKIPPED') return 'err'
   return null
+}
+
+function isTerminalScenarioStatus(status: ScenarioStatus): boolean {
+  return status === 'pass' || status === 'warn' || status === 'err'
+}
+
+function resolveScenarioStatus(
+  current: ScenarioStatus,
+  incoming: ScenarioStatus | null,
+): ScenarioStatus {
+  if (!incoming) return current
+  if (isTerminalScenarioStatus(current) && !isTerminalScenarioStatus(incoming)) {
+    return current
+  }
+  return incoming
 }
 
 // 객체를 재귀적으로 훑어서 영상 URL 같이 생긴 문자열을 찾는다.
@@ -407,6 +422,7 @@ export default function QAProgressPage() {
     index: number
   } | null>(null)
   const [currentScenarioId, setCurrentScenarioId] = useState<string | null>(null)
+  const [maxExecutedCount, setMaxExecutedCount] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const startedAtRef = useRef<number>(Date.now())
@@ -776,18 +792,16 @@ export default function QAProgressPage() {
               ? s.scenarioId === target.scenarioId
               : matchesRuntimeScenario(s, sc, index)
             if (!matched) return s
+            const status = resolveScenarioStatus(s.status, nextStatus)
+            const isDone = isTerminalScenarioStatus(status)
             return {
               ...s,
-              status: nextStatus ?? s.status,
+              status,
               durationMs: numberValue(sc.durationMs ?? sc.duration_ms) ?? s.durationMs,
               videoUrl: videoHit?.url ?? s.videoUrl,
               // 시나리오가 종료되면 모든 step 완료로 표시
-              completedSteps:
-                nextStatus && nextStatus !== 'running' && nextStatus !== 'pending'
-                  ? s.steps.length
-                  : s.completedSteps,
-              currentStepIdx:
-                nextStatus && nextStatus !== 'running' ? null : s.currentStepIdx,
+              completedSteps: isDone ? s.steps.length : s.completedSteps,
+              currentStepIdx: isDone ? null : s.currentStepIdx,
             }
           })
           return next
@@ -816,12 +830,17 @@ export default function QAProgressPage() {
         )
         if (target) {
           const stepStatus = (step.status ?? '').toUpperCase()
-          const idx = step.stepIndex
+          const rawIdx = numberValue(step.stepIndex)
+          if (rawIdx == null) return
+          const idx = Math.max(0, rawIdx)
           setScenarios((prev) =>
             prev.map((s) => {
               if (s.scenarioId !== target.scenarioId) return s
               if (stepStatus === 'RUNNING') {
-                return { ...s, currentStepIdx: idx }
+                if (isTerminalScenarioStatus(s.status)) return s
+                const latestIdx = Math.max(s.currentStepIdx ?? -1, s.completedSteps - 1)
+                if (idx <= latestIdx) return s
+                return { ...s, status: 'running', currentStepIdx: idx }
               }
               if (
                 stepStatus === 'PASSED' ||
@@ -829,9 +848,10 @@ export default function QAProgressPage() {
                 stepStatus === 'SKIPPED' ||
                 stepStatus === 'PARTIAL'
               ) {
+                const nextCompleted = Math.min(s.steps.length, idx + 1)
                 return {
                   ...s,
-                  completedSteps: Math.max(s.completedSteps, idx + 1),
+                  completedSteps: Math.max(s.completedSteps, nextCompleted),
                 }
               }
               return s
@@ -952,6 +972,16 @@ export default function QAProgressPage() {
     return { pass, warn, err, executed, total: scenarios.length }
   }, [scenarios])
 
+  useEffect(() => {
+    setMaxExecutedCount(0)
+  }, [reportId])
+
+  useEffect(() => {
+    setMaxExecutedCount((current) => Math.max(current, stats.executed))
+  }, [stats.executed])
+
+  const visibleExecutedCount = Math.min(maxExecutedCount, stats.total)
+
   const currentScenario = useMemo(
     () =>
       scenarios.find((s) => s.scenarioId === currentScenarioId) ??
@@ -1064,14 +1094,14 @@ export default function QAProgressPage() {
             <div className="section-head">
               <div className="section-title">진행 페이지</div>
               <div className="section-meta">
-                {stats.executed} / {stats.total}
+                {visibleExecutedCount} / {stats.total}
               </div>
             </div>
 
             <div className="qalive-stats-inline">
               <div className="qa-stat-mini">
                 <div className="k">실행됨</div>
-                <div className="v">{stats.executed}</div>
+                <div className="v">{visibleExecutedCount}</div>
               </div>
               <div className="qa-stat-mini">
                 <div className="k">성공</div>

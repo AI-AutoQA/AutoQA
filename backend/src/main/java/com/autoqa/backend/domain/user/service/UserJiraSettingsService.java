@@ -46,7 +46,7 @@ public class UserJiraSettingsService {
 
     /** 발급 flow 가 user.jira_email / jira_secret_ref 가 채워져 있는지 확인할 때. */
     public boolean isRegistered(User user) {
-        return user.getJiraEmail() != null && user.getJiraSecretRef() != null;
+        return hasText(user.getJiraEmail()) && hasText(user.getJiraSecretRef());
     }
 
     public User getUser(Long userId) {
@@ -55,6 +55,24 @@ public class UserJiraSettingsService {
     }
 
     public String getApiToken(User user) {
-        return secretVault.fetch(user.getJiraSecretRef());
+        try {
+            String token = secretVault.fetch(user.getJiraSecretRef());
+            if (!hasText(token)) {
+                throw new IllegalArgumentException(
+                        "Jira 연동 필요. PUT /api/users/me/jira-settings 로 email/api_token 먼저 등록하세요.");
+            }
+            return token;
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("Failed to fetch Jira API token: userId={}, secretRef={}, reason={}",
+                    user.getId(), user.getJiraSecretRef(), e.getMessage());
+            throw new IllegalArgumentException(
+                    "Jira 연동 필요. PUT /api/users/me/jira-settings 로 email/api_token 먼저 등록하세요.");
+        }
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 }

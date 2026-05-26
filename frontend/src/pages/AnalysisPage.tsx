@@ -1121,7 +1121,7 @@ export default function AnalysisPage() {
           // 이 시점엔 QaReport 엔티티가 아직 커밋되지 않아 /pages가 404를 내므로
           // 머지 호출은 SCENARIO_GENERATE_DONE 때까지 미룬다. 실시간 이벤트의
           // screenshotPresignedUrl이 이미 노드에 박혀 있어 표시엔 문제 없음.
-          if (!incrementalActiveRef.current) {
+          if (!graphLoadedRef.current) {
             if (
               !applyGraph(
                 buildAnalysisGraphFromEventData(event.data, state.url),
@@ -1238,7 +1238,12 @@ export default function AnalysisPage() {
 
       if (event.message) pushLog('info', `▸ ${event.message}`)
 
-      if (event.eventType === 'ANALYSIS_PAGE_COMPLETED' && event.analysis?.page) {
+      const renderIncrementalAnalysisPages = false
+      if (
+        renderIncrementalAnalysisPages &&
+        event.eventType === 'ANALYSIS_PAGE_COMPLETED' &&
+        event.analysis?.page
+      ) {
         const page = event.analysis.page
 
         // Playwright 이벤트의 page.screenshotPresignedUrl 이 실제 키.
@@ -1338,6 +1343,10 @@ export default function AnalysisPage() {
 
       if (event.eventType === 'ANALYSIS_ARTIFACTS_READY') {
         pageAnalysisDoneRef.current = true
+        const nextGraph = buildAnalysisGraphFromEventData(event.analysis, state.url)
+        if (nextGraph.length) {
+          applyGraph(nextGraph, 'ANALYSIS_ARTIFACTS_READY')
+        }
       }
     }
 

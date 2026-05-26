@@ -30,29 +30,29 @@ public class RegisterController {
 
     @PostMapping("/email-verifications")
     public ResponseEntity<ApiResponse<Void>> sendVerificationCode(@Valid @RequestBody EmailVerifyRequest request) {
-        EmailVerifyDto dto = new EmailVerifyDto(EmailVerifyPurpose.REGISTER, request.email());
-        emailService.sendVerificationCode(dto);
-        return ResponseEntity.ok(ApiResponse.ok(null));
+        return signupDisabled();
     }
 
     @PostMapping("/email-verifications/confirm")
     public ResponseEntity<ApiResponse<EmailVerifyConfirmResponse>> verifyEmail(@Valid @RequestBody EmailVerifyConfirmRequest request) {
-        EmailVerifyConfirmDto dto = new EmailVerifyConfirmDto(EmailVerifyPurpose.REGISTER, request.email(), request.code());
-        EmailVerifyConfirmResponse response = emailService.verifyEmail(dto);
-        return ResponseEntity.ok(ApiResponse.ok(response));
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+            .body(ApiResponse.error("Signup is disabled for demo."));
     }
 
     @GetMapping("/username/{username}/available")
     public ResponseEntity<ApiResponse<Void>> checkUsernameAvailable(
         @PathVariable @Valid @NotBlank @AlphaNumeric String username) {
-        registerService.checkUsername(username);
-        return ResponseEntity.ok(ApiResponse.ok(null));
+        return signupDisabled();
     }
 
     @PostMapping()
     public ResponseEntity<ApiResponse<Void>> register(@Valid @RequestBody RegisterRequest request) {
-        registerService.register(request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.ok(null));
+        return signupDisabled();
+    }
+
+    private ResponseEntity<ApiResponse<Void>> signupDisabled() {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+            .body(ApiResponse.error("Signup is disabled for demo."));
     }
 
 

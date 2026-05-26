@@ -51,6 +51,9 @@ import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 public class DemoQaService {
 
     private static final long TTL_HOURS = 24;
+    private static final long DEMO_ANALYSIS_DURATION_MS = 10_000L;
+    private static final long DEMO_AI_MODEL_LOAD_DURATION_MS = 3_000L;
+    private static final long DEMO_SCENARIO_GENERATION_DURATION_MS = 16_000L;
     private static final String SCENARIO_META_KEY = "qa:scenarios:%s:meta";
     private static final String SCENARIOS_KEY = "qa:scenarios:%s:scenarios";
     private static final String DESCRIPTIONS_KEY = "qa:scenarios:%s:descriptions";
@@ -253,6 +256,7 @@ public class DemoQaService {
                                  JsonNode finalReport,
                                  JsonNode suite) {
         try {
+            long analysisStartedAt = System.currentTimeMillis();
             redisStateService.updateDetailStage(reportId, QaPipelineDetailStage.ANALYSIS_SERVER_STARTING,
                     QaPipelineDetailStage.defaultMessage(QaPipelineDetailStage.ANALYSIS_SERVER_STARTING), "backend-demo");
             sleep(500);
@@ -268,6 +272,7 @@ public class DemoQaService {
                 publishProgress(reportId, pageEvent);
                 sleep(650);
             }
+            sleepRemaining(analysisStartedAt, DEMO_ANALYSIS_DURATION_MS);
 
             ObjectNode artifactsReady = objectMapper.createObjectNode();
             artifactsReady.put("kind", "realtime-event");
@@ -284,10 +289,10 @@ public class DemoQaService {
             redisStateService.updateDetailStage(reportId, QaPipelineDetailStage.AI_SERVER_REQUESTED,
                     QaPipelineDetailStage.defaultMessage(QaPipelineDetailStage.AI_SERVER_REQUESTED), "backend-demo");
             publishScenarioGenerate(reportId, "SCENARIO_GENERATE_STARTED", "데모 시나리오 생성 시작", Map.of());
-            sleep(800);
+            sleep(DEMO_AI_MODEL_LOAD_DURATION_MS);
             redisStateService.updateDetailStage(reportId, QaPipelineDetailStage.SCENARIO_GENERATING,
                     QaPipelineDetailStage.defaultMessage(QaPipelineDetailStage.SCENARIO_GENERATING), "backend-demo");
-            sleep(900);
+            sleep(DEMO_SCENARIO_GENERATION_DURATION_MS);
             redisStateService.modifyWithDetailStage(reportId, state -> {
                 state.setStatus("READY_TO_EXECUTE");
                 return redisStateService.applyDetailStage(
@@ -324,6 +329,14 @@ public class DemoQaService {
         } catch (Exception e) {
             log.error("Demo execute replay failed: reportId={}, reason={}", reportId, e.getMessage(), e);
             redisStateService.markFailed(reportId, "DEMO_EXECUTE_REPLAY: " + e.getMessage());
+        }
+    }
+
+    private void sleepRemaining(long startedAtMs, long targetDurationMs) {
+        long elapsed = System.currentTimeMillis() - startedAtMs;
+        long remaining = targetDurationMs - elapsed;
+        if (remaining > 0) {
+            sleep(remaining);
         }
     }
 

@@ -727,7 +727,16 @@ export default function QAProgressPage() {
           pushLog('✓ 실행 완료', 'ok')
           // pending 또는 running 상태로 남은 시나리오는 종료 처리
           setScenarios((prev) =>
-            prev.map((s) => (s.status === 'running' ? { ...s, status: 'pass' } : s)),
+            prev.map((s) =>
+              isTerminalScenarioStatus(s.status)
+                ? s
+                : {
+                    ...s,
+                    status: 'pass',
+                    completedSteps: s.steps.length,
+                    currentStepIdx: null,
+                  },
+            ),
           )
           // backend 의 QaScenarioResultConsumer 가 DB persist + video URL 업데이트를
           // 비동기로 수행하기 때문에 즉시 호출하면 빈 응답이 올 수 있다. 약간 지연 후

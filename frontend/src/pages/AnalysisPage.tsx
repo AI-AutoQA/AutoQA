@@ -2393,19 +2393,14 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
         <div className="modal-panel node-detail-panel" style={{ marginTop: 14 }}>
           <div className="mp-title">페이지 상세</div>
           {data.screenshotUrl ? (
-            <img
-              src={data.screenshotUrl}
-              alt={`${data.name} 스크린샷`}
-              className="clickable-img node-detail-screenshot"
-              onClick={() => setZoomed(true)}
-              style={{
-                width: '100%',
-                display: 'block',
-                borderRadius: 10,
-                boxShadow: 'inset 0 0 0 1px rgba(180, 220, 255, 0.18)',
-                background: 'rgba(8, 14, 30, 0.6)',
-              }}
-            />
+            <div className="node-detail-screenshot-frame">
+              <img
+                src={data.screenshotUrl}
+                alt={`${data.name} 스크린샷`}
+                className="clickable-img node-detail-screenshot"
+                onClick={() => setZoomed(true)}
+              />
+            </div>
           ) : data.isError ? (
             <div className="m-summary">분석할 수 없는 페이지입니다</div>
           ) : (

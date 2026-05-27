@@ -104,13 +104,15 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     }
 
     const t0 = Date.now();
+    let realtimeEmitMs = 0;
+    let retryWaitMs = 0;
     log(`┃  ▶ [${phase === 'pre' ? '사전조건' : '스텝'}] ${step.stepId ?? step.type}  (${step.type})`);
-    await emitStepRealtime(realtime, {
+    realtimeEmitMs += await measureAsyncDuration(() => emitStepRealtime(realtime, {
       eventType: 'EXECUTION_STEP_STARTED',
       phase,
       step,
       absoluteStepIndex,
-    });
+    }));
 
     // Best-effort: clear any blocking modal that appeared since the previous
     // step (welcome coupon, cookie banner, app-install prompt, …).
@@ -127,10 +129,12 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     // can surface it as "partial success" instead of a clean pass.
     const maxRetries = defaults.retryCount ?? 0;
     let stepRetryCount = 0;
+    let retryErrorCode = null;
     if (result.status === 'failed' && maxRetries > 0) {
       for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        if (attempt === 1) retryErrorCode = result.errorCode ?? null;
         log(`┃  🔄 재시도 ${attempt}/${maxRetries} — [${step.stepId ?? step.type}]`);
-        await emitStepRealtime(realtime, {
+        realtimeEmitMs += await measureAsyncDuration(() => emitStepRealtime(realtime, {
           eventType: 'EXECUTION_STEP_RETRY',
           phase,
           step,
@@ -138,9 +142,11 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
           retryCount: attempt,
           maxRetries,
           absoluteStepIndex,
-        });
-        await waitBeforeRetry(page);
+        }));
+        const retryWaitStartedAt = Date.now();
+        await waitBeforeRetry(page, defaults);
         try { await quickDismissPopups(page, { silent: true }); } catch { /* ignore */ }
+        retryWaitMs += Date.now() - retryWaitStartedAt;
         const retried = await executeStep(page, step, state, elementMap, policy, { outputDir, telemetry: realtime.telemetry ?? null, scenario: realtime.scenario ?? null });
         stepRetryCount = attempt;
         result = retried;
@@ -149,8 +155,10 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
     }
     if (stepRetryCount > 0) {
       result = { ...result, retryCount: stepRetryCount };
+      if (retryErrorCode) result.retryErrorCode = retryErrorCode;
       if (result.status === 'passed') result.status = 'retried_then_passed';
     }
+    result.retryWaitMs = (result.retryWaitMs ?? 0) + retryWaitMs;
     if (realtime.telemetry && telemetryMark != null) {
       result = {
         ...result,
@@ -189,6 +197,7 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
       }
     }
 
+    const screenshotStartedAt = Date.now();
     const screenshotArtifact = await captureStepScreenshot({
       page,
       step,
@@ -198,25 +207,35 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
       phase,
       stepIndex: absoluteStepIndex,
     });
+    result.screenshotMs = Date.now() - screenshotStartedAt;
+    if (result.screenshotMs > resolveScreenshotSlowMs(defaults)) {
+      result.slowScreenshot = true;
+      result.logs = Array.isArray(result.logs) ? result.logs : [];
+      result.logs.push(`slow screenshot capture: ${result.screenshotMs}ms`);
+    }
     let screenshotUrl = null;
     if (screenshotArtifact) {
-      const uploaded = await uploadRealtimeArtifact(realtime, {
+      result.artifacts = result.artifacts ?? [];
+      if (!result.artifacts.includes(screenshotArtifact)) result.artifacts.push(screenshotArtifact);
+      scheduleRealtimeArtifactUpload(realtime, {
         filePath: screenshotArtifact.path,
         type: screenshotArtifact.type,
         label: screenshotArtifact.label,
         isFailureArtifact: isFailureLikeStatus(result.status),
-      }, result);
-      if (uploaded?.s3Url) screenshotArtifact.s3Url = uploaded.s3Url;
-      if (uploaded?.contentType) screenshotArtifact.contentType = uploaded.contentType;
-      screenshotUrl = uploaded?.presignedUrl ?? null;
-
-      result.artifacts = result.artifacts ?? [];
-      result.artifacts.push(screenshotArtifact);
+      }, result, {
+        targetArtifact: screenshotArtifact,
+        phase,
+        step,
+        stepIndex: absoluteStepIndex,
+      });
       log(`┃     📷 스크린샷 저장 → ${screenshotArtifact.fileName}`);
     }
 
-    results.push(result);
-    await emitStepRealtime(realtime, {
+    result.realtimeEmitMs = realtimeEmitMs;
+    result.stepWallMs = Date.now() - t0;
+    result.postStepGapMs = Math.max(0, result.stepWallMs - (result.durationMs ?? 0));
+
+    const finishEmitMs = await measureAsyncDuration(() => emitStepRealtime(realtime, {
       eventType: 'EXECUTION_STEP_FINISHED',
       phase,
       step,
@@ -224,7 +243,12 @@ async function runSteps(page, steps, state, elementMap, policy, defaults, phase 
       retryCount: stepRetryCount,
       absoluteStepIndex,
       screenshotUrl,
-    });
+    }));
+    result.realtimeEmitMs += finishEmitMs;
+    result.slowRealtimeEmit = result.realtimeEmitMs > 1500;
+    result.stepWallMs = Date.now() - t0;
+    result.postStepGapMs = Math.max(0, result.stepWallMs - (result.durationMs ?? 0));
+    results.push(result);
 
     if (result.status === 'failed' && (result.required ?? true) && defaults.stopOnFailure) {
       log(`┃  ⛔ stopOnFailure 조건 충족 — [${step.stepId ?? step.type}] 실패 후 스키폄마캐요 중단`);
@@ -289,19 +313,47 @@ function summarizeStepForRealtime(step, result, { phase, stepIndex, retryCount, 
   });
 }
 
-async function uploadRealtimeArtifact(realtime, artifact, result) {
+function scheduleRealtimeArtifactUpload(realtime, artifact, result, { targetArtifact, phase, step, stepIndex } = {}) {
   if (typeof realtime.artifactUploader !== 'function') return null;
 
-  try {
-    return await realtime.artifactUploader({
-      scenarioId: realtime.scenario?.scenarioId ?? null,
-      ...artifact,
-    });
-  } catch (err) {
+  const applyUploadedArtifact = (uploaded) => {
+    if (!uploaded || !targetArtifact) return;
+    if (uploaded.s3Url) targetArtifact.s3Url = uploaded.s3Url;
+    if (uploaded.contentType) targetArtifact.contentType = uploaded.contentType;
+  };
+
+  const recordUploadError = (err) => {
     const message = String(err?.message ?? err ?? 'unknown artifact upload error');
     result.logs = Array.isArray(result.logs) ? result.logs : [];
     result.logs.push(`artifact upload failed: ${message}`);
     console.warn(`[qa] artifact upload failed (${artifact?.label ?? artifact?.filePath ?? 'artifact'}): ${message}`);
+  };
+
+  try {
+    const handle = realtime.artifactUploader({
+      scenarioId: realtime.scenario?.scenarioId ?? null,
+      ...artifact,
+      realtime: {
+        scenarioIndex: realtime.scenarioIndex,
+        step: compactObject({
+          phase: phase === 'pre' ? phase : null,
+          stepIndex,
+          stepId: step?.stepId ?? null,
+          name: step?.name ?? step?.type ?? null,
+          status: result?.status ?? null,
+        }),
+      },
+      onUploaded: applyUploadedArtifact,
+      onUploadError: recordUploadError,
+    });
+
+    if (typeof handle?.then === 'function') {
+      handle.then(applyUploadedArtifact).catch(recordUploadError);
+    }
+
+    return handle;
+  } catch (err) {
+    recordUploadError(err);
     return null;
   }
 }
@@ -378,9 +430,24 @@ function compactObject(value) {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined && item !== null));
 }
 
-async function waitBeforeRetry(page) {
-  await page.waitForLoadState('domcontentloaded', { timeout: 1_000 }).catch(() => {});
-  await page.waitForLoadState('networkidle', { timeout: 1_000 }).catch(() => {});
+async function waitBeforeRetry(page, defaults = {}) {
+  if (defaults.executionProfile === 'deep') {
+    await page.waitForLoadState('domcontentloaded', { timeout: 1_000 }).catch(() => {});
+    await page.waitForLoadState('networkidle', { timeout: 1_000 }).catch(() => {});
+    return;
+  }
+  await page.waitForTimeout(250).catch(() => {});
+}
+
+async function measureAsyncDuration(fn) {
+  const startedAt = Date.now();
+  await fn();
+  return Date.now() - startedAt;
+}
+
+function resolveScreenshotSlowMs(defaults = {}) {
+  const value = Number(defaults.screenshotSlowMs ?? 1500);
+  return Number.isFinite(value) && value >= 0 ? value : 1500;
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────
@@ -404,6 +471,16 @@ function skippedResult(step) {
     assertionResult:      null,
     expectedSignalResults: [],
     artifacts:            [],
+    targetResolveMs:      0,
+    focusOverlayMs:       0,
+    actionMs:             0,
+    signalWaitMs:         0,
+    retryWaitMs:          0,
+    screenshotMs:         0,
+    realtimeEmitMs:       0,
+    postStepGapMs:        0,
+    stepWallMs:           0,
+    scrollCausedBy:       null,
   };
 }
 
@@ -418,10 +495,16 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
     return null;
   }
 
+  const reusedCaptureArtifact = reuseCaptureScreenshotArtifact(step, result, { phase, stepIndex });
+  if (reusedCaptureArtifact) return reusedCaptureArtifact;
+
   const status = normalizeStatusForFileName(result.status);
   const stepKey = sanitizeFileName(step.stepId ?? step.type ?? 'step');
   const ssName = `${phase}-${String(stepIndex).padStart(2, '0')}-${status}-${stepKey}.png`;
   const ssPath = join(outputDir, ssName);
+  const screenshotRetryCount = failureLike
+    ? Math.max(1, Number(defaults.screenshotRetryCount ?? 0) || 0)
+    : defaults.screenshotRetryCount;
 
   try {
     let failNotes = null;
@@ -435,8 +518,9 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
     const screenshotCapture = await capturePageScreenshotWithRetry(page, {
       path: ssPath,
       fullPage: false,
+      targetSize: defaults.artifactSize,
     }, {
-      retryCount: defaults.screenshotRetryCount,
+      retryCount: screenshotRetryCount,
       retryDelayMs: defaults.screenshotRetryDelayMs,
     });
 
@@ -455,6 +539,10 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
       fileName: ssName,
     };
     if (failNotes) artifact.explanation = failNotes;
+    if (screenshotCapture.outputSize) {
+      artifact.width = screenshotCapture.outputSize.width;
+      artifact.height = screenshotCapture.outputSize.height;
+    }
     if (screenshotCapture.retryCount > 0) {
       artifact.screenshotRetryCount = screenshotCapture.retryCount;
       result.logs = Array.isArray(result.logs) ? result.logs : [];
@@ -470,21 +558,41 @@ async function captureStepScreenshot({ page, step, result, defaults, outputDir, 
       fileName: ssName,
       status: result.status,
       stepId: step.stepId ?? step.type ?? null,
-      attempts: resolveScreenshotAttempts(defaults.screenshotRetryCount),
+      attempts: resolveScreenshotAttempts(screenshotRetryCount),
     });
     return null;
   }
 }
 
+function reuseCaptureScreenshotArtifact(step, result, { phase, stepIndex }) {
+  if (step?.type !== 'capture') return null;
+  if (result?.capturedOutput?.kind !== 'screenshot') return null;
+  const artifact = (result.artifacts ?? []).find(item => item?.type === 'screenshot' && item?.path);
+  if (!artifact) return null;
+
+  artifact.label = artifact.label ?? `capture: ${result.capturedOutput.saveAs ?? step.stepId ?? step.type}`;
+  artifact.status = artifact.status ?? result.status;
+  artifact.phase = artifact.phase ?? phase;
+  artifact.stepIndex = artifact.stepIndex ?? stepIndex;
+  artifact.fileName = artifact.fileName ?? fileNameFromPath(artifact.path);
+  artifact.reusedAsStepScreenshot = true;
+  return artifact;
+}
+
+function fileNameFromPath(pathValue) {
+  return String(pathValue ?? '').replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? null;
+}
+
 async function capturePageScreenshotWithRetry(page, screenshotOptions, { retryCount, retryDelayMs } = {}) {
   const attempts = resolveScreenshotAttempts(retryCount);
   const baseDelayMs = Math.max(0, parseInt(retryDelayMs ?? 250, 10) || 0);
+  const { targetSize, ...playwrightScreenshotOptions } = screenshotOptions ?? {};
   let lastError;
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      await page.screenshot(screenshotOptions);
-      return { attempts, retryCount: attempt - 1 };
+      const outputSize = await captureViewportScreenshot(page, playwrightScreenshotOptions, targetSize);
+      return { attempts, retryCount: attempt - 1, outputSize };
     } catch (err) {
       lastError = err;
       if (attempt >= attempts) break;
@@ -496,8 +604,61 @@ async function capturePageScreenshotWithRetry(page, screenshotOptions, { retryCo
   throw lastError;
 }
 
+async function captureViewportScreenshot(page, screenshotOptions, targetSize) {
+  const size = normalizeArtifactSize(targetSize);
+  if (!size || screenshotOptions.fullPage !== false || !screenshotOptions.path) {
+    await page.screenshot(screenshotOptions);
+    return null;
+  }
+
+  const viewport = page.viewportSize?.();
+  if (!viewport?.width || !viewport?.height) {
+    await page.screenshot(screenshotOptions);
+    return null;
+  }
+
+  const scale = Math.min(size.width / viewport.width, size.height / viewport.height, 1);
+  if (!Number.isFinite(scale) || scale <= 0 || scale >= 1) {
+    await page.screenshot(screenshotOptions);
+    return { width: viewport.width, height: viewport.height };
+  }
+
+  const session = await page.context().newCDPSession(page);
+  try {
+    const captured = await session.send('Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      captureBeyondViewport: false,
+      clip: {
+        x: 0,
+        y: 0,
+        width: viewport.width,
+        height: viewport.height,
+        scale,
+      },
+    });
+    await writeFile(screenshotOptions.path, Buffer.from(captured.data, 'base64'));
+    return {
+      width: Math.round(viewport.width * scale),
+      height: Math.round(viewport.height * scale),
+    };
+  } finally {
+    await session.detach().catch(() => {});
+  }
+}
+
+function normalizeArtifactSize(size) {
+  const width = Number(size?.width);
+  const height = Number(size?.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  return {
+    width: Math.floor(width),
+    height: Math.floor(height),
+  };
+}
+
 function resolveScreenshotAttempts(retryCount) {
-  const retries = Math.max(0, parseInt(retryCount ?? 2, 10) || 0);
+  const retries = Math.max(0, parseInt(retryCount ?? 0, 10) || 0);
   return retries + 1;
 }
 

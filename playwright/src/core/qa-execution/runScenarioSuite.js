@@ -32,7 +32,7 @@ function makeLogger() {
   return { log, lines };
 }
 
-export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, storageStatePath = null, headless, stopOnFailure, maxParallelScenarios, record = true, runType, selection, onEvent = null, artifactUploader = null } = {}) {
+export async function runScenarioSuite({ suite, analysisReport, scenarioIds, credentials, storageStatePath = null, headless, stopOnFailure, maxParallelScenarios, artifactSize, record = true, runType, selection, onEvent = null, artifactUploader = null } = {}) {
   const { log, lines: executionLog } = makeLogger();
   const emit = async (event) => {
     if (typeof onEvent !== 'function') return;
@@ -79,8 +79,10 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     headless:             headless             ?? undefined,
     stopOnFailure:        stopOnFailure        ?? undefined,
     maxParallelScenarios: maxParallelScenarios ?? undefined,
+    artifactSize:         artifactSize         ?? undefined,
     runType:              runType              ?? undefined,
   });
+  const hasExplicitParallel = hasExplicitParallelConfig(executableSuite, maxParallelScenarios, suiteDefaults.runType);
   // M3: scenarioIds 명시 → 그것만, 아니면 selection / runType 기반 필터
   let scenarios;
   if (Array.isArray(scenarioIds) && scenarioIds.length > 0) {
@@ -117,7 +119,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
   log(`브라우저: headless=${suiteDefaults.headless}  baseURL=${suiteDefaults.baseURL}`);
   if (storageStatePath) log('인증 세션: authMode=authenticated 시나리오에서만 분석 단계 storageState 재사용');
   const browser = await launchBrowser(suiteDefaults);
-  const parallelBudget = Math.max(1, Number(suiteDefaults.maxParallelScenarios) || 1);
+  const parallelBudget = resolveParallelBudget(suiteDefaults, { record, hasExplicitParallel });
   log(`브라우저 실행 완료  (record=${record}, 병렬 시나리오=${parallelBudget})`);
 
   const startedAt        = new Date().toISOString();
@@ -131,6 +133,7 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     await mkdir(scenarioDir, { recursive: true });
 
     const scenarioDefaults = resolveDefaults(executableSuite, {
+      ...(artifactSize !== undefined ? { artifactSize } : {}),
       ...(scenario.overrides ?? {}),
       headless,
       stopOnFailure,
@@ -171,7 +174,6 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     });
 
     let report;
-    let videoUrl = null;
     try {
       const ctx = await createScenarioContext(browser, contextDefaults, {
         videoDir,
@@ -199,26 +201,14 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
           log(`┃  🎬 영상 저장 완료 → ${videoPath}`);
           report = report ?? {};
           report.videoPath = videoPath.replace(/\\/g, '/');
-          const uploaded = await uploadScenarioVideoArtifact({
+          scheduleScenarioVideoArtifact({
             artifactUploader,
             scenarioId: scenario.scenarioId,
+            scenarioIndex: indexInBatch + 1,
             videoPath: report.videoPath,
             isFailureArtifact: report.status === 'failed',
+            report,
           });
-          if (uploaded?.s3Url) {
-            report.videoS3Url = uploaded.s3Url;
-            report.videoArtifact = {
-              type: uploaded.type,
-              scenarioId: uploaded.scenarioId,
-              fileName: uploaded.fileName,
-              label: uploaded.label,
-              localPath: uploaded.localPath,
-              s3Url: uploaded.s3Url,
-              contentType: uploaded.contentType,
-              isFailureArtifact: uploaded.isFailureArtifact,
-            };
-          }
-          videoUrl = uploaded?.presignedUrl ?? null;
         }
         if (traceOutputPath) {
           try {
@@ -264,7 +254,6 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
         authMode: scenarioAuthMode,
         status: report.status ?? null,
         durationMs: report.durationMs ?? null,
-        ...(videoUrl ? { videoUrl } : {}),
       },
     });
 
@@ -298,6 +287,12 @@ export async function runScenarioSuite({ suite, analysisReport, scenarioIds, cre
     log(`브라우저 종료`);
   }
 
+  if (typeof artifactUploader?.waitForIdle === 'function') {
+    log('QA artifact upload queue drain start');
+    await artifactUploader.waitForIdle();
+    log('QA artifact upload queue drain complete');
+  }
+
   // 6. Build + write suite report
   const suiteReport = buildSuiteReport(executableSuite, scenarioReports, startedAt);
   suiteReport.runId = runId;   // override with our pre-assigned runId
@@ -329,22 +324,73 @@ function normalizeRealtimeStatus(status) {
   }
 }
 
-async function uploadScenarioVideoArtifact({ artifactUploader, scenarioId, videoPath, isFailureArtifact }) {
+function scheduleScenarioVideoArtifact({ artifactUploader, scenarioId, scenarioIndex, videoPath, isFailureArtifact, report }) {
   if (typeof artifactUploader !== 'function') return null;
 
+  const applyUploadedVideo = (uploaded) => {
+    if (!uploaded?.s3Url || !report) return;
+    report.videoS3Url = uploaded.s3Url;
+    report.videoArtifact = {
+      type: uploaded.type,
+      scenarioId: uploaded.scenarioId,
+      fileName: uploaded.fileName,
+      label: uploaded.label,
+      localPath: uploaded.localPath,
+      s3Url: uploaded.s3Url,
+      contentType: uploaded.contentType,
+      isFailureArtifact: uploaded.isFailureArtifact,
+    };
+  };
+
   try {
-    return await artifactUploader({
+    const handle = artifactUploader({
       scenarioId,
       filePath: videoPath,
       type: 'video',
       label: 'scenario recording',
       isFailureArtifact,
+      realtime: {
+        scenarioIndex,
+      },
+      onUploaded: applyUploadedVideo,
     });
+
+    if (typeof handle?.then === 'function') {
+      handle
+        .then(applyUploadedVideo)
+        .catch((err) => {
+          const message = String(err?.message ?? err ?? 'unknown artifact upload error');
+          console.warn(`[qa] video upload failed (${scenarioId ?? 'scenario'}): ${message}`);
+        });
+    }
+
+    return handle;
   } catch (err) {
     const message = String(err?.message ?? err ?? 'unknown artifact upload error');
-    console.warn(`[qa] video upload failed (${scenarioId ?? 'scenario'}): ${message}`);
+    console.warn(`[qa] video upload enqueue failed (${scenarioId ?? 'scenario'}): ${message}`);
     return null;
   }
+}
+
+function resolveParallelBudget(defaults, { record, hasExplicitParallel }) {
+  const raw = Math.max(1, Number(defaults?.maxParallelScenarios) || 1);
+  if (hasExplicitParallel) return raw;
+  if (record && defaults?.captureOnSuccess === true) return Math.min(raw, 2);
+  return raw;
+}
+
+function hasExplicitParallelConfig(suite, runtimeMaxParallel, runType) {
+  if (runtimeMaxParallel != null) return true;
+  const suiteDefaults = suite?.defaults ?? {};
+  const policy = suiteDefaults.executionPolicy ?? suiteDefaults;
+  if (policy.maxParallelScenarios != null || suiteDefaults.maxParallelScenarios != null) return true;
+  if (process.env.QA_MAX_PARALLEL_SCENARIOS != null) return true;
+
+  const normalizedRunType = String(runType ?? '').toLowerCase();
+  if (normalizedRunType === 'smoke' && process.env.QA_PARALLEL_SMOKE != null) return true;
+  if (normalizedRunType === 'regression' && process.env.QA_PARALLEL_REGRESSION != null) return true;
+  if (normalizedRunType === 'full' && process.env.QA_PARALLEL_FULL != null) return true;
+  return false;
 }
 
 function percent(current, total) {

@@ -28,8 +28,11 @@ export async function launchBrowser(defaults) {
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--disable-gpu-sandbox',
+      '--enable-gpu',
+      '--ignore-gpu-blocklist',
+      '--use-gl=egl',
+      '--enable-gpu-rasterization',
+      '--enable-zero-copy',
       // Allow muted/unmuted videos to autoplay without user gesture.
       // Required for sites (e.g. kakaocorp) whose intro/loading state
       // transitions on <video> 'ended' — in headless Chromium muted
@@ -80,7 +83,7 @@ export async function createScenarioContext(browser, defaults, opts = {}) {
   if (opts.videoDir) {
     contextOptions.recordVideo = {
       dir:  opts.videoDir,
-      size: defaults.viewport ?? { width: 1280, height: 800 },
+      size: defaults.artifactSize ?? { width: 1280, height: 720 },
     };
   }
 

@@ -5,8 +5,12 @@ const MAX_SCREENSHOTS = 10;
 
 export function createRealtimePublisher(baseContext = {}) {
   let sequence = 0;
+  let active = 0;
+  const queue = [];
+  const pending = new Set();
+  const concurrency = Math.max(1, parseInt(process.env.QA_REALTIME_EVENT_CONCURRENCY || '2', 10) || 2);
 
-  return async function emitRealtime(event = {}) {
+  async function publish(event = {}) {
     const jobId = String(baseContext.jobId ?? event.jobId ?? '');
     if (!jobId) return;
 
@@ -22,7 +26,40 @@ export function createRealtimePublisher(baseContext = {}) {
       ...event,
       jobId,
     });
-  };
+  }
+
+  function pump() {
+    while (active < concurrency && queue.length > 0) {
+      const task = queue.shift();
+      active += 1;
+      publish(task.event)
+        .catch(() => {})
+        .finally(() => {
+          active -= 1;
+          task.resolve();
+          pump();
+        });
+    }
+  }
+
+  async function waitForIdle() {
+    while (queue.length > 0 || active > 0 || pending.size > 0) {
+      await Promise.allSettled([...pending]);
+    }
+  }
+
+  function emitRealtime(event = {}) {
+    const promise = new Promise((resolve) => {
+      queue.push({ event, resolve });
+    });
+    pending.add(promise);
+    promise.finally(() => pending.delete(promise));
+    pump();
+    return Promise.resolve({ queued: true });
+  }
+
+  emitRealtime.waitForIdle = waitForIdle;
+  return emitRealtime;
 }
 
 export function buildAnalysisArtifactsReadyEvent({ finalReport, artifacts = {}, status = 'PASSED', reportUrl = null }) {

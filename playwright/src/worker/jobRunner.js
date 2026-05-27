@@ -54,6 +54,7 @@ import {
   uploadPageAnalysisArtifacts,
 } from '../infra/s3Artifacts.js';
 import { publishResultEvent } from './resultPublisher.js';
+import { createArtifactUploadQueue } from './artifactUploadQueue.js';
 import { fetchCredentialSecret } from '../infra/secretsClient.js';
 import {
   buildAnalysisArtifactsReadyEvent,
@@ -268,6 +269,10 @@ export async function runJob(job, context = {}) {
       completedAt,
     }));
   }
+
+  if (typeof emitRealtime.waitForIdle === 'function') {
+    await emitRealtime.waitForIdle().catch(() => {});
+  }
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────
@@ -446,11 +451,20 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     },
   });
 
-  const artifactUploader = isS3Configured()
-    ? (artifact) => uploadQaExecutionArtifactImmediate({
-        jobId,
-        expiresIn: 3600,
-        ...artifact,
+  const artifactUploadQueue = isS3Configured()
+    ? createArtifactUploadQueue({
+        uploadArtifact: (artifact) => uploadQaExecutionArtifactImmediate({
+          jobId,
+          expiresIn: 3600,
+          ...artifact,
+        }),
+        emitRealtime,
+        concurrency: executionOptions?.artifactUploadConcurrency,
+      })
+    : null;
+  const artifactUploader = artifactUploadQueue
+    ? Object.assign((artifact) => artifactUploadQueue.enqueue(artifact), {
+        waitForIdle: () => artifactUploadQueue.waitForIdle(),
       })
     : null;
 
@@ -461,6 +475,7 @@ async function handleScenario({ jobId, suite, analysisReport, analysisS3Url, sui
     storageStatePath: authSessionState?.storageStatePath ?? null,
     headless:    executionOptions?.headless ?? true,
     maxParallelScenarios: executionOptions?.maxParallelScenarios,
+    artifactSize: executionOptions?.artifactSize ?? executionOptions?.artifactResolution,
     artifactUploader,
     onEvent:    emitRealtime,
   });

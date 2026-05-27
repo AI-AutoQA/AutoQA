@@ -18,6 +18,10 @@ export function buildSummary(stepResults) {
   let ambiguousLocatorCount = 0;
   let lowConfidenceLocatorCount = 0;
   let transientErrorCount = 0;
+  let slowScreenshotCount = 0;
+  let slowRealtimeEmitCount = 0;
+  let timeoutRetryCount = 0;
+  let hiddenGapMs = 0;
 
   const errorClassification = Object.fromEntries(ALL_KNOWN_CODES.map(c => [c, 0]));
 
@@ -46,6 +50,10 @@ export function buildSummary(stepResults) {
       errorClassification[r.errorCode]++;
     }
     if (isTransientErrorCode(r.errorCode)) transientErrorCount++;
+    if (r.slowScreenshot === true || (r.screenshotMs ?? 0) > 1500) slowScreenshotCount++;
+    if (r.slowRealtimeEmit === true || (r.realtimeEmitMs ?? 0) > 1500) slowRealtimeEmitCount++;
+    if ((r.retryCount ?? 0) > 0 && (r.retryErrorCode ?? r.errorCode) === ERROR_CODES.TIMEOUT) timeoutRetryCount++;
+    hiddenGapMs += r.postStepGapMs ?? 0;
 
     if (!slowestStep || (r.durationMs ?? 0) > (slowestStep.durationMs ?? 0)) {
       slowestStep = { stepId: r.stepId, durationMs: r.durationMs };
@@ -73,6 +81,10 @@ export function buildSummary(stepResults) {
     slowestStepId:           slowestStep?.stepId ?? null,
     fallbackLocatorUsageCount: fallbackCount,
     selfHealingCount,
+    slowScreenshotCount,
+    slowRealtimeEmitCount,
+    timeoutRetryCount,
+    hiddenGapMs,
     errorClassification,
     flakeAnalytics,
   };

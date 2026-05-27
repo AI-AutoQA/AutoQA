@@ -19,7 +19,8 @@ export async function executeGotoStep(page, step, _state, _elementMap, policy) {
   const baseURL   = policy.baseURL ?? '';
   const resolved  = rawUrl.startsWith('http') ? rawUrl : baseURL + rawUrl;
   const timeout   = step.timeoutMs ?? 30000;
-  const waitUntil = step.waitUntil ?? 'load';
+  const profile   = policy?.executionProfile === 'deep' ? 'deep' : 'fast';
+  const waitUntil = step.waitUntil ?? (profile === 'deep' ? 'load' : 'domcontentloaded');
 
   if (rawUrl.startsWith('http') && !policy.safety?.allowExternalNavigation) {
     const targetHost = hostnameOf(resolved);
@@ -46,7 +47,11 @@ export async function executeGotoStep(page, step, _state, _elementMap, policy) {
       const waitOpts = {};
       // Only forward maxWaitMs if explicitly set on the step — otherwise let
       // waitForPageReady use its own default (10 s).
-      if (step.introMediaMaxWaitMs != null) waitOpts.maxWaitMs = step.introMediaMaxWaitMs;
+      if (step.introMediaMaxWaitMs != null) {
+        waitOpts.maxWaitMs = step.introMediaMaxWaitMs;
+      } else if (profile !== 'deep' && step.introOverlay?.present === false) {
+        waitOpts.maxWaitMs = Math.max(0, Number(policy?.pageReadyNoIntroMaxWaitMs ?? 2500) || 0);
+      }
       // Forward introOverlay hint from analysis report so pages without an
       // intro (e.g. Naver) skip PHASE A entirely and use fast PHASE B.
       if (step.introOverlay != null) waitOpts.introOverlay = step.introOverlay;

@@ -113,8 +113,6 @@ const ERROR_CODE_META: Record<string, { label: string; color: string }> = {
   unsupported_step: { label: '미지원 스텝', color: '#a8a29e' },
   unsupported_matcher: { label: '미지원 매처', color: '#d6d3d1' },
 }
-ERROR_CODE_META.SIGNUP_BLOCKED = { label: 'Signup blocked', color: '#f472b6' }
-ERROR_CODE_META.DEMO_FAILURE = { label: 'Demo failure', color: '#6ee7b7' }
 const UNKNOWN_ERROR_COLOR = '#6ee7b7'
 
 interface ErrorCategory {
@@ -134,13 +132,20 @@ function toErrorCategory(key: string, count: number): ErrorCategory {
   }
 }
 
+function normalizeErrorCodeForDistribution(code: string): string {
+  if (code === 'SIGNUP_BLOCKED') return 'assertion_failed'
+  if (code === 'DEMO_FAILURE') return 'assertion_failed'
+  return code
+}
+
 function aggregateErrorCategories(scenarios: ActiveScenario[]): ErrorCategory[] {
   const totals: Record<string, number> = {}
   for (const { scenario } of scenarios) {
     const ec = scenario.errorClassification
     if (!ec) continue
     for (const [code, n] of Object.entries(ec)) {
-      if (n > 0) totals[code] = (totals[code] ?? 0) + n
+      const key = normalizeErrorCodeForDistribution(code)
+      if (n > 0) totals[key] = (totals[key] ?? 0) + n
     }
   }
   return Object.entries(totals)
@@ -153,7 +158,9 @@ function aggregateMetricErrorCategories(
 ): ErrorCategory[] {
   const totals: Record<string, number> = {}
   for (const item of errorDistribution ?? []) {
-    const key = (item.code ?? item.errorCode ?? '').trim()
+    const key = normalizeErrorCodeForDistribution(
+      (item.code ?? item.errorCode ?? '').trim(),
+    )
     const count = Number(item.count)
     if (!key || !Number.isFinite(count) || count <= 0) continue
     totals[key] = (totals[key] ?? 0) + count
@@ -181,22 +188,28 @@ function aggregateSuiteReportErrorCategories(resultJson: unknown): ErrorCategory
     for (const [code, rawCount] of Object.entries(
       report.summary?.errorClassification ?? {},
     )) {
+      const key = normalizeErrorCodeForDistribution(code)
       const count = Number(rawCount)
       if (Number.isFinite(count) && count > 0) {
-        totals[code] = (totals[code] ?? 0) + count
+        totals[key] = (totals[key] ?? 0) + count
       }
     }
 
     for (const step of report.stepResults ?? []) {
       const status = String(step.status ?? '').toLowerCase()
-      const code = typeof step.errorCode === 'string' ? step.errorCode.trim() : ''
+      const code =
+        typeof step.errorCode === 'string'
+          ? normalizeErrorCodeForDistribution(step.errorCode.trim())
+          : ''
       if (status === 'failed' && code) {
         totals[code] = (totals[code] ?? 0) + 1
       }
     }
 
     const reportCode =
-      typeof report.errorCode === 'string' ? report.errorCode.trim() : ''
+      typeof report.errorCode === 'string'
+        ? normalizeErrorCodeForDistribution(report.errorCode.trim())
+        : ''
     if (String(report.status ?? '').toLowerCase() === 'failed' && reportCode) {
       totals[reportCode] = Math.max(totals[reportCode] ?? 0, 1)
     }

@@ -101,13 +101,24 @@ const CONFIG = {
   AUTOMATION_CHALLENGE_DETECTION_ENABLED: process.env.AUTOMATION_CHALLENGE_DETECTION !== 'false',
   STOP_ON_AUTOMATION_CHALLENGE: process.env.STOP_ON_AUTOMATION_CHALLENGE !== 'false',
   NAV_TRIGGER_DISCOVERY_ENABLED: process.env.NAV_TRIGGER_DISCOVERY !== 'false',
-  MAX_NAV_TRIGGER_PROBES:        parseInt(process.env.MAX_NAV_TRIGGER_PROBES || '6', 10),
-  NAV_TRIGGER_TIMEOUT_MS:        parseInt(process.env.NAV_TRIGGER_TIMEOUT_MS || '8000', 10),
+  NAV_TRIGGER_MODE:              parseNavTriggerMode(process.env.NAV_TRIGGER_MODE),
+  MAX_NAV_TRIGGER_PROBES:        parseInt(process.env.MAX_NAV_TRIGGER_PROBES || '3', 10),
+  NAV_TRIGGER_TIMEOUT_MS:        parseInt(process.env.NAV_TRIGGER_TIMEOUT_MS || '2500', 10),
+  NAV_TRIGGER_PROBE_CONCURRENCY: clampInt(parseInt(process.env.NAV_TRIGGER_PROBE_CONCURRENCY || '2', 10), 1, 4),
   // Attempt one fresh-context retry when DOM extraction returns 0 nodes
   ANALYSIS_RETRY_ON_EMPTY_DOM:    process.env.ANALYSIS_RETRY_ON_EMPTY_DOM !== 'false',
   // Output mode: 'compact' (default, QA-oriented) | 'debug' (full extraction detail)
   OUTPUT_MODE:                    process.env.OUTPUT_MODE || 'compact',
 };
+
+function parseNavTriggerMode(value) {
+  return String(value ?? 'fast').trim().toLowerCase() === 'deep' ? 'deep' : 'fast';
+}
+
+function clampInt(value, min, max) {
+  const parsed = Number.isFinite(value) ? value : min;
+  return Math.max(min, Math.min(max, parsed));
+}
 
 // ── Entry point ────────────────────────────────────────────────────────────────
 
@@ -1037,12 +1048,19 @@ export async function runAnalysis({
       : [];
     let triggerResults = [];
     const triggerMetrics = {
+      mode: CONFIG.NAV_TRIGGER_MODE,
       workers: 0, totalMs: 0, contextCreateMs: 0, navigateMs: 0,
       runTriggerMs: 0, perTriggerMs: [],
+      skippedFastTimeoutCount: 0,
+      bboxFallbackClickCount: 0,
     };
 
     if (allCandidates.length > 0) {
-      console.log(`[phase1] probing ${allCandidates.length} navigation trigger candidate(s)`);
+      console.log(
+        `[phase1] probing ${allCandidates.length} navigation trigger candidate(s)` +
+        ` mode=${CONFIG.NAV_TRIGGER_MODE} concurrency=${CONFIG.NAV_TRIGGER_PROBE_CONCURRENCY}` +
+        ` timeout=${CONFIG.NAV_TRIGGER_TIMEOUT_MS}ms`
+      );
       const probe = await probeNavigationTriggers({
         browser,
         requestUrl,
@@ -1052,12 +1070,18 @@ export async function runAnalysis({
         storageStatePath,
         blockResources,
         timeoutMs: CONFIG.NAV_TRIGGER_TIMEOUT_MS,
+        mode: CONFIG.NAV_TRIGGER_MODE,
+        concurrency: CONFIG.NAV_TRIGGER_PROBE_CONCURRENCY,
       });
       triggerResults = probe.results;
-      triggerMetrics.workers = 1;
+      triggerMetrics.workers = probe.workers;
       triggerMetrics.totalMs = probe.totalMs;
       triggerMetrics.runTriggerMs = probe.totalMs;
       triggerMetrics.perTriggerMs = probe.perTriggerMs;
+      triggerMetrics.contextCreateMs = probe.contextCreateMs;
+      triggerMetrics.navigateMs = probe.navigateMs;
+      triggerMetrics.skippedFastTimeoutCount = probe.skippedFastTimeoutCount;
+      triggerMetrics.bboxFallbackClickCount = probe.bboxFallbackClickCount;
     }
 
     let executedCount = 0, changedCount = 0, navigatedAwayCount = 0;
@@ -1120,6 +1144,7 @@ export async function runAnalysis({
       // Auth detection summary
       authSensitiveTriggerCount,        // candidates tagged with authSensitiveHint
       authDetectedTriggerCount,         // triggers where auth was positively detected
+      triggerMetrics,
       triggerPerformance:               triggerMetrics,
       // ── Async worker counts used for this page ────────────────────────────
       maxParallelPreflightChecks:       effectiveMaxPreflightChecks,
@@ -2005,29 +2030,55 @@ async function probeNavigationTriggers({
   storageStatePath,
   blockResources,
   timeoutMs,
+  mode = 'fast',
+  concurrency = 1,
 }) {
   const started = Date.now();
-  const results = [];
-  const perTriggerMs = [];
+  const workerCount = Math.min(
+    Math.max(1, Number(concurrency) || 1),
+    Math.max(1, candidates.length),
+    4
+  );
+  const results = new Array(candidates.length);
+  const perTriggerMs = new Array(candidates.length).fill(0);
+  let nextIndex = 0;
 
-  for (const candidate of candidates) {
-    const t0 = Date.now();
-    const result = await probeSingleNavigationTrigger({
-      browser,
-      requestUrl,
-      originalUrl,
-      rootHost,
-      candidate,
-      storageStatePath,
-      blockResources,
-      timeoutMs,
-    });
-    perTriggerMs.push(Date.now() - t0);
-    results.push(result);
-    console.log(`[phase1] navigation probe ${candidate.triggerId} → ${result.status} | ${result.summary}`);
+  async function runWorker() {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= candidates.length) return;
+
+      const candidate = candidates[index];
+      const t0 = Date.now();
+      const result = await probeSingleNavigationTrigger({
+        browser,
+        requestUrl,
+        originalUrl,
+        rootHost,
+        candidate,
+        storageStatePath,
+        blockResources,
+        timeoutMs,
+        mode,
+      });
+      perTriggerMs[index] = Date.now() - t0;
+      results[index] = result;
+      console.log(`[phase1] navigation probe ${candidate.triggerId} → ${result.status} | ${result.summary}`);
+    }
   }
 
-  return { results, totalMs: Date.now() - started, perTriggerMs };
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+  return {
+    results,
+    totalMs: Date.now() - started,
+    workers: workerCount,
+    perTriggerMs,
+    contextCreateMs: results.reduce((sum, r) => sum + Number(r?.contextCreateMs ?? 0), 0),
+    navigateMs: results.reduce((sum, r) => sum + Number(r?.navigateMs ?? 0), 0),
+    skippedFastTimeoutCount: results.filter((r) => r?.fastTimeoutSkipped).length,
+    bboxFallbackClickCount: results.filter((r) => r?.bboxFallbackClickUsed).length,
+  };
 }
 
 async function probeSingleNavigationTrigger({
@@ -2039,45 +2090,80 @@ async function probeSingleNavigationTrigger({
   storageStatePath,
   blockResources,
   timeoutMs,
+  mode = 'fast',
 }) {
   let ctx = null;
   const startedAt = new Date().toISOString();
   const t0 = Date.now();
+  let contextCreateMs = 0;
+  let navigateMs = 0;
 
   try {
+    const contextStartedAt = Date.now();
     ctx = await createFreshContext(browser, {
       ...(storageStatePath ? { storageState: storageStatePath } : {}),
       blockResources,
     });
     const page = await ctx.newPage();
-    await navigateTo(page, requestUrl);
+    contextCreateMs = Date.now() - contextStartedAt;
+
+    const navigateStartedAt = Date.now();
+    await navigateTo(
+      page,
+      requestUrl,
+      mode === 'deep' ? undefined : { maxAttempts: 1, baseDelayMs: 300 }
+    );
+    navigateMs = Date.now() - navigateStartedAt;
 
     const beforeUrl = page.url();
-    const locator = await resolveProbeLocator(page, candidate, Math.min(5_000, timeoutMs));
-    if (!locator) {
+    const resolved = await resolveProbeLocator(page, candidate, Math.min(5_000, timeoutMs));
+    if (!resolved?.locator) {
       return buildProbeResult(candidate, {
         status: 'skipped',
         summary: 'target not found for navigation probe',
         startedAt,
         durationMs: Date.now() - t0,
+        contextCreateMs,
+        navigateMs,
       });
     }
 
     const beforeState = await captureProbeState(page);
-    await clickProbeLocatorWithBackoff(locator, timeoutMs);
+    const clickStartedAt = Date.now();
+    const clickResult = await clickProbeLocatorWithBackoff({
+      page,
+      locator: resolved.locator,
+      candidate,
+      timeoutMs,
+      mode,
+    });
+    const postClickTimeoutMs = Math.max(300, timeoutMs - (Date.now() - clickStartedAt));
     await Promise.race([
-      page.waitForURL((url) => stripUrlHash(url.href) !== stripUrlHash(beforeUrl), { timeout: timeoutMs }).catch(() => null),
-      page.waitForTimeout(Math.min(2_500, timeoutMs)),
+      page.waitForURL((url) => stripUrlHash(url.href) !== stripUrlHash(beforeUrl), { timeout: postClickTimeoutMs }).catch(() => null),
+      page.waitForTimeout(Math.min(1_000, postClickTimeoutMs)),
     ]);
-    await waitForPageSettled(page, { networkIdleTimeoutMs: 2_000, stabilityTimeoutMs: 1_000 }).catch(() => {});
 
     const afterUrl = page.url();
+    if (afterUrl !== beforeUrl || mode === 'deep') {
+      const settleWait = mode === 'deep'
+        ? { networkIdleTimeoutMs: 2_000, stabilityTimeoutMs: 1_000 }
+        : { networkIdleTimeoutMs: 1_000, stabilityTimeoutMs: 500 };
+      await waitForPageSettled(page, settleWait).catch(() => {});
+    }
     const afterState = await captureProbeState(page);
     const classification = classifyProbeNavigation({ beforeUrl, afterUrl, beforeState, afterState, candidate, originalUrl, rootHost });
     return buildProbeResult(candidate, {
       ...classification,
       startedAt,
       durationMs: Date.now() - t0,
+      contextCreateMs,
+      navigateMs,
+      clickMs: Date.now() - clickStartedAt,
+      clickMethod: clickResult.method,
+      bboxFallbackClickUsed: clickResult.bboxFallbackClickUsed,
+      locatorStrategy: resolved.strategy,
+      matchedLocatorIndex: resolved.matchedIndex,
+      matchedLocatorCount: resolved.matchCount,
     });
   } catch (err) {
     return buildProbeResult(candidate, {
@@ -2085,15 +2171,25 @@ async function probeSingleNavigationTrigger({
       summary: `navigation probe failed: ${err.message}`,
       startedAt,
       durationMs: Date.now() - t0,
+      contextCreateMs,
+      navigateMs,
+      fastTimeoutSkipped: err.fastTimeoutSkipped === true,
+      bboxFallbackClickUsed: err.bboxFallbackClickUsed === true,
     });
   } finally {
     if (ctx) await ctx.close().catch(() => {});
   }
 }
 
-async function clickProbeLocatorWithBackoff(locator, timeoutMs) {
-  const maxAttempts = Math.max(1, parseInt(process.env.NAV_TRIGGER_CLICK_MAX_ATTEMPTS || '4', 10));
-  const baseTimeoutMs = Math.max(500, parseInt(process.env.NAV_TRIGGER_CLICK_BASE_TIMEOUT_MS || '1000', 10));
+async function clickProbeLocatorWithBackoff({ page, locator, candidate, timeoutMs, mode = 'fast' }) {
+  const effectiveMode = parseNavTriggerMode(mode);
+  const maxAttempts = effectiveMode === 'deep'
+    ? Math.max(1, parseInt(process.env.NAV_TRIGGER_CLICK_MAX_ATTEMPTS || '4', 10))
+    : 1;
+  const baseTimeoutMs = Math.max(100, parseInt(
+    process.env.NAV_TRIGGER_CLICK_BASE_TIMEOUT_MS || (effectiveMode === 'deep' ? '1000' : '700'),
+    10
+  ));
   const baseDelayMs = Math.max(100, parseInt(process.env.NAV_TRIGGER_CLICK_BASE_DELAY_MS || '300', 10));
 
   let lastError = null;
@@ -2104,13 +2200,30 @@ async function clickProbeLocatorWithBackoff(locator, timeoutMs) {
       if (attempt > 1) {
         console.log(`[phase1] navigation probe click succeeded after ${attempt} attempt(s)`);
       }
-      return;
+      return { method: 'locator', bboxFallbackClickUsed: false };
     } catch (err) {
       lastError = err;
+      const reason = compactErrorMessage(err);
+
+      if (effectiveMode !== 'deep') {
+        const bboxFallback = await clickCandidateBboxCenter(page, candidate?.target?.bbox).catch((fallbackErr) => {
+          lastError = fallbackErr;
+          return false;
+        });
+        if (bboxFallback) {
+          console.log(`[phase1] navigation probe click used bbox fallback after fast-timeout (${reason})`);
+          return { method: 'bbox-center', bboxFallbackClickUsed: true };
+        }
+
+        const fastErr = new Error(`fast-timeout: ${reason}`);
+        fastErr.fastTimeoutSkipped = true;
+        console.log(`[phase1] navigation probe click skipped fast-timeout (${reason})`);
+        throw fastErr;
+      }
+
       if (attempt >= maxAttempts) break;
 
       const delayMs = baseDelayMs * 2 ** (attempt - 1);
-      const reason = compactErrorMessage(err);
       console.log(`[phase1] navigation probe click attempt ${attempt}/${maxAttempts} failed (${reason}); retrying in ${delayMs}ms`);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
@@ -2126,6 +2239,7 @@ function compactErrorMessage(err) {
 async function resolveProbeLocator(page, candidate, timeoutMs = 3_000) {
   const text = candidate.target?.text;
   const selectorHint = candidate.target?.selectorHint;
+  const targetBbox = candidate.target?.bbox;
 
   if (!text && !selectorHint) return null;
 
@@ -2142,14 +2256,16 @@ async function resolveProbeLocator(page, candidate, timeoutMs = 3_000) {
 
     for (const locator of locators) {
       try {
-        if ((await locator.count()) > 0 && await locator.isVisible()) return locator;
+        if ((await locator.count()) > 0 && await locator.isVisible()) {
+          return { locator, strategy: 'text-visible', matchedIndex: 0, matchCount: 1 };
+        }
       } catch (_) {}
     }
 
     try {
       return await Promise.any(locators.map(async (locator) => {
         await locator.waitFor({ state: 'visible', timeout: timeoutMs });
-        return locator;
+        return { locator, strategy: 'text-wait', matchedIndex: 0, matchCount: 1 };
       }));
     } catch (_) {}
   }
@@ -2159,18 +2275,105 @@ async function resolveProbeLocator(page, candidate, timeoutMs = 3_000) {
   if (selectorHint) {
     const tag = candidate.target?.tagName ?? 'div';
     const fallbacks = [
-      page.locator(selectorHint).first(),
-      page.locator(`${tag}.cursor-pointer`).first(),
-      page.locator(`.cursor-pointer`).first(),
+      { locator: page.locator(selectorHint), strategy: 'selectorHint' },
+      { locator: page.locator(`${tag}.cursor-pointer`), strategy: 'tag-cursor-pointer' },
+      { locator: page.locator(`.cursor-pointer`), strategy: 'cursor-pointer' },
     ];
-    for (const locator of fallbacks) {
-      try {
-        if ((await locator.count()) > 0 && await locator.isVisible()) return locator;
-      } catch (_) {}
+    for (const fallback of fallbacks) {
+      const resolved = await selectProbeLocatorByBbox(page, fallback.locator, targetBbox, timeoutMs, fallback.strategy);
+      if (resolved) return resolved;
     }
   }
 
   return null;
+}
+
+async function selectProbeLocatorByBbox(page, locator, targetBbox, timeoutMs, strategy) {
+  let count = 0;
+  try {
+    count = await locator.count();
+  } catch {
+    return null;
+  }
+  if (count <= 0) return null;
+
+  const cappedCount = Math.min(count, 20);
+  let index = null;
+  if (targetBbox && cappedCount > 1) {
+    index = await findClosestLocatorIndexByBbox(page, locator, targetBbox, cappedCount, timeoutMs);
+  }
+  const candidateIndexes = [
+    ...(index == null ? [] : [index]),
+    0,
+  ].filter((value, idx, arr) => value >= 0 && value < cappedCount && arr.indexOf(value) === idx);
+
+  for (const candidateIndex of candidateIndexes) {
+    const candidateLocator = locator.nth(candidateIndex);
+    const visible = await candidateLocator.isVisible({ timeout: Math.min(300, timeoutMs) }).catch(() => false);
+    if (visible) {
+      return {
+        locator: candidateLocator,
+        strategy,
+        matchedIndex: candidateIndex,
+        matchCount: count,
+      };
+    }
+  }
+
+  return null;
+}
+
+async function findClosestLocatorIndexByBbox(page, locator, targetBbox, count, timeoutMs) {
+  const scroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY })).catch(() => ({ x: 0, y: 0 }));
+  const targetCenter = {
+    x: Number(targetBbox.x) - Number(scroll.x) + Number(targetBbox.width) / 2,
+    y: Number(targetBbox.y) - Number(scroll.y) + Number(targetBbox.height) / 2,
+  };
+  let best = null;
+
+  for (let i = 0; i < count; i++) {
+    const box = await locator.nth(i).boundingBox({ timeout: Math.min(200, timeoutMs) }).catch(() => null);
+    if (!box || box.width <= 0 || box.height <= 0) continue;
+
+    const centerX = box.x + box.width / 2;
+    const centerY = box.y + box.height / 2;
+    const distanceScore = (centerX - targetCenter.x) ** 2 + (centerY - targetCenter.y) ** 2;
+    const sizeScore = Math.abs((box.width * box.height) - (Number(targetBbox.width) * Number(targetBbox.height))) * 0.01;
+    const score = distanceScore + sizeScore;
+    if (!best || score < best.score) best = { index: i, score };
+  }
+
+  return best?.index ?? null;
+}
+
+async function clickCandidateBboxCenter(page, bbox) {
+  if (!bbox || Number(bbox.width) <= 0 || Number(bbox.height) <= 0) return false;
+
+  await page.evaluate((target) => {
+    const centerX = Number(target.x) + Number(target.width) / 2;
+    const centerY = Number(target.y) + Number(target.height) / 2;
+    window.scrollTo({
+      left: Math.max(0, centerX - window.innerWidth / 2),
+      top: Math.max(0, centerY - window.innerHeight / 2),
+      behavior: 'auto',
+    });
+  }, bbox).catch(() => {});
+  await page.waitForTimeout(50).catch(() => {});
+
+  const point = await page.evaluate((target) => {
+    const x = Number(target.x) - window.scrollX + Number(target.width) / 2;
+    const y = Number(target.y) - window.scrollY + Number(target.height) / 2;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (window.innerWidth <= 2 || window.innerHeight <= 2) return null;
+    return {
+      x: Math.max(1, Math.min(window.innerWidth - 1, x)),
+      y: Math.max(1, Math.min(window.innerHeight - 1, y)),
+    };
+  }, bbox).catch(() => null);
+
+  if (!point) return false;
+  await page.mouse.click(point.x, point.y);
+  return true;
 }
 
 async function captureProbeState(page) {
@@ -2381,6 +2584,15 @@ function buildProbeResult(candidate, data) {
     summary: data.summary,
     startedAt: data.startedAt,
     durationMs: data.durationMs,
+    contextCreateMs: data.contextCreateMs ?? 0,
+    navigateMs: data.navigateMs ?? 0,
+    clickMs: data.clickMs ?? 0,
+    clickMethod: data.clickMethod ?? null,
+    locatorStrategy: data.locatorStrategy ?? null,
+    matchedLocatorIndex: data.matchedLocatorIndex ?? null,
+    matchedLocatorCount: data.matchedLocatorCount ?? null,
+    fastTimeoutSkipped: data.fastTimeoutSkipped ?? false,
+    bboxFallbackClickUsed: data.bboxFallbackClickUsed ?? false,
   };
 }
 

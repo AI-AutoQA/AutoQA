@@ -22,9 +22,29 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
   // scenarioOverrides 가 덮어쓰는 우선순위를 적용한다.
   const runType = scenarioOverrides.runType ?? suite?.runType ?? null;
   const profile = RUN_TYPE_PROFILES[runType] ?? {};
+  const artifactSize = resolveSize(
+    scenarioOverrides.artifactSize ??
+    scenarioOverrides.artifactResolution ??
+    policy.artifactSize ??
+    policy.artifactResolution ??
+    suiteDefaults.reporting?.artifactSize ??
+    suiteDefaults.reporting?.artifactResolution ??
+    suiteDefaults.artifactSize ??
+    suiteDefaults.artifactResolution ??
+    {
+      width: parseInt(process.env.QA_ARTIFACT_WIDTH || "1280", 10),
+      height: parseInt(process.env.QA_ARTIFACT_HEIGHT || "720", 10),
+    },
+  );
 
   return {
     runType: runType,
+    executionProfile: normalizeExecutionProfile(
+      scenarioOverrides.executionProfile ??
+      policy.executionProfile ??
+      suiteDefaults.executionProfile ??
+      process.env.QA_EXECUTION_PROFILE,
+    ),
     timeoutMs:
       scenarioOverrides.timeoutMs ??
       policy.timeoutMs ??
@@ -45,6 +65,7 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
     viewport: scenarioOverrides.viewport ??
       suite?.environment?.viewport ??
       suiteDefaults.viewport ?? { width: 1280, height: 800 },
+    artifactSize,
     locale:
       scenarioOverrides.locale ??
       suite?.environment?.locale ??
@@ -65,12 +86,32 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
       scenarioOverrides.screenshotRetryCount ??
       policy.screenshotRetryCount ??
       suiteDefaults.screenshotRetryCount ??
-      parseInt(process.env.QA_SCREENSHOT_RETRY_COUNT || "2", 10),
+      parseInt(process.env.QA_SCREENSHOT_RETRY_COUNT || "0", 10),
     screenshotRetryDelayMs:
       scenarioOverrides.screenshotRetryDelayMs ??
       policy.screenshotRetryDelayMs ??
       suiteDefaults.screenshotRetryDelayMs ??
       parseInt(process.env.QA_SCREENSHOT_RETRY_DELAY_MS || "250", 10),
+    screenshotSlowMs:
+      scenarioOverrides.screenshotSlowMs ??
+      policy.screenshotSlowMs ??
+      suiteDefaults.screenshotSlowMs ??
+      parseInt(process.env.QA_SCREENSHOT_SLOW_MS || "1500", 10),
+    stepFocusOverlay:
+      scenarioOverrides.stepFocusOverlay ??
+      policy.stepFocusOverlay ??
+      suiteDefaults.stepFocusOverlay ??
+      process.env.QA_STEP_FOCUS_OVERLAY === "true",
+    clickPostNavSettleMs:
+      scenarioOverrides.clickPostNavSettleMs ??
+      policy.clickPostNavSettleMs ??
+      suiteDefaults.clickPostNavSettleMs ??
+      parseInt(process.env.QA_CLICK_POST_NAV_SETTLE_MS || "700", 10),
+    pageReadyNoIntroMaxWaitMs:
+      scenarioOverrides.pageReadyNoIntroMaxWaitMs ??
+      policy.pageReadyNoIntroMaxWaitMs ??
+      suiteDefaults.pageReadyNoIntroMaxWaitMs ??
+      parseInt(process.env.QA_PAGE_READY_NO_INTRO_MAX_WAIT_MS || "2500", 10),
     saveVideoOnFailure:
       scenarioOverrides.saveVideoOnFailure ??
       suiteDefaults.reporting?.saveVideoOnFailure ??
@@ -115,6 +156,23 @@ export function resolveDefaults(suite, scenarioOverrides = {}) {
 //   QA_PARALLEL_SMOKE       (기본 4)
 //   QA_PARALLEL_REGRESSION  (기본 2)
 //   QA_PARALLEL_FULL        (기본 2)
+function resolveSize(value) {
+  const width = Number(value?.width);
+  const height = Number(value?.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return { width: 1280, height: 720 };
+  }
+  return {
+    width: Math.floor(width),
+    height: Math.floor(height),
+  };
+}
+
+function normalizeExecutionProfile(value) {
+  const normalized = String(value ?? "fast").trim().toLowerCase();
+  return normalized === "deep" ? "deep" : "fast";
+}
+
 const _QA_PARALLEL_SMOKE = parseInt(process.env.QA_PARALLEL_SMOKE || "4", 10);
 const _QA_PARALLEL_REGRESSION = parseInt(
   process.env.QA_PARALLEL_REGRESSION || "2",

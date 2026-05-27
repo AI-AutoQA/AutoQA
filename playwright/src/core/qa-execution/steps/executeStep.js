@@ -62,11 +62,13 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
   const handler   = HANDLERS[step.type];
   const stepTimeoutMs = resolveStepTimeout(step, policy);
   const deadline = Date.now() + stepTimeoutMs;
+  const timing = createStepTiming();
 
   if (!handler) {
     const msg = `지원하지 않는 스텝 유형: "${step.type}"`;
     return buildResult(step, 'failed', startedAt, 0, {
       errorCode: ERROR_CODES.UNSUPPORTED_STEP, error: msg, logs: [msg],
+      ...timing,
     });
   }
 
@@ -76,7 +78,9 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
 
   const needsLocator = step.targetRef && !(PAGE_SCOPE_TYPES.has(step.type) && !step.targetRef?.nodeId);
   if (needsLocator) {
+    const targetStartedAt = Date.now();
     const resolved = await resolveTarget(page, step, elementMap);
+    timing.targetResolveMs += elapsed(targetStartedAt);
     locator          = resolved.locator;
     resolutionResult = resolved.resolutionResult;
 
@@ -91,6 +95,7 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
             '[target] urlChanged 이후 이전 페이지 nodeId를 재사용한 시나리오일 가능성이 큽니다.',
           ],
           resolutionResult,
+          ...timing,
         });
       }
       return buildResult(step, 'failed', startedAt, elapsed(t0), {
@@ -98,6 +103,7 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
         error: `요소를 찾을 수 없음: 스텝 "${step.stepId ?? step.type}" — analysisRef 및 locatorFallback 모두 실패`,
         logs: [`[target] nodeId=${resolutionResult?.nodeId}  locatorKind=${resolutionResult?.locatorKind}  value=${resolutionResult?.locatorValue}`],
         resolutionResult,
+        ...timing,
       });
     }
   }
@@ -111,10 +117,15 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
   // 있도록 캡션 + 펄스 링을 잠깐 띄웁니다. goto/스크롤처럼 navigation 이
   // 발생하는 스텝은 어차피 직후 페이지가 갈아엎이므로 페이지 컨텍스트
   // 손실에 안전한 best-effort 호출입니다.
-  await showStepFocus(page, step, locator).catch(() => {});
+  const focusStartedAt = Date.now();
+  if (policy?.stepFocusOverlay === true) {
+    await showStepFocus(page, step, locator).catch(() => {});
+  }
+  timing.focusOverlayMs += elapsed(focusStartedAt);
 
   // ── Run the step handler ─────────────────────────────────────────────────
   let handlerResult;
+  const actionStartedAt = Date.now();
   try {
     handlerResult = await withTimeout(
       handler(page, step, state, elementMap, policy, locator, ctx),
@@ -182,7 +193,10 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
   }
 
   // ── Collect signal results ───────────────────────────────────────────────
+  timing.actionMs += elapsed(actionStartedAt);
+
   let signalResults = [];
+  const signalStartedAt = Date.now();
   try {
     const popupSignalFallback = buildPopupNavigationSignalFallback(handlerResult, observations);
     if (popupSignalFallback) {
@@ -217,6 +231,7 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
       handlerResult.error = message;
     }
   }
+  timing.signalWaitMs += elapsed(signalStartedAt);
 
   // Required signal failures degrade the step status.
   const failedRequired = signalResults.filter(s => s.required && !s.passed);
@@ -232,6 +247,8 @@ export async function executeStep(page, step, state, elementMap, policy, ctx = {
     ...handlerResult,
     resolutionResult: resolutionResult ?? handlerResult.resolutionResult ?? null,
     expectedSignalResults: signalResults,
+    scrollCausedBy: resolveScrollCause(step, resolutionResult, handlerResult),
+    ...timing,
   });
 }
 
@@ -418,6 +435,22 @@ function applyPopupFallbackToUrlChanged(handlerResult, signalResults) {
 
 function elapsed(t0) { return Date.now() - t0; }
 
+function createStepTiming() {
+  return {
+    targetResolveMs: 0,
+    focusOverlayMs: 0,
+    actionMs: 0,
+    signalWaitMs: 0,
+  };
+}
+
+function resolveScrollCause(step, resolutionResult, handlerResult) {
+  if (handlerResult?.scrollCausedBy) return handlerResult.scrollCausedBy;
+  if (step?.type === 'scrollToElement') return 'scrollToElement';
+  if (resolutionResult?.scrollCausedBy) return resolutionResult.scrollCausedBy;
+  return null;
+}
+
 function resolveStepTimeout(step, policy) {
   const raw = Number(step.timeoutMs ?? policy.timeoutMs ?? 10_000);
   if (!Number.isFinite(raw) || raw <= 0) return 10_000;
@@ -502,5 +535,15 @@ function buildResult(step, status, startedAt, durationMs, extra = {}) {
     expectedSignalResults: extra.expectedSignalResults ?? [],
     artifacts:            extra.artifacts       ?? [],
     automationChallenge:  extra.automationChallenge ?? null,
+    targetResolveMs:      extra.targetResolveMs ?? 0,
+    focusOverlayMs:       extra.focusOverlayMs ?? 0,
+    actionMs:             extra.actionMs ?? 0,
+    signalWaitMs:         extra.signalWaitMs ?? 0,
+    retryWaitMs:          extra.retryWaitMs ?? 0,
+    screenshotMs:         extra.screenshotMs ?? 0,
+    realtimeEmitMs:       extra.realtimeEmitMs ?? 0,
+    postStepGapMs:        extra.postStepGapMs ?? 0,
+    stepWallMs:           extra.stepWallMs ?? durationMs,
+    scrollCausedBy:       extra.scrollCausedBy ?? null,
   };
 }

@@ -11,6 +11,7 @@ import {
 } from '@/api/qaWs'
 import {
   qaApi,
+  toDisplayScenarioText,
   type PipelineStateResponse,
   type ScenarioItem,
   type StepView,
@@ -153,8 +154,8 @@ function scenarioUrl(s: { steps: StepView[] }): string {
 function createScenarioState(s: ScenarioItem): ScenarioState {
   return {
     scenarioId: s.scenarioId,
-    title: s.title,
-    summary: s.summary ?? null,
+    title: toDisplayScenarioText(s.title),
+    summary: s.summary == null ? null : toDisplayScenarioText(s.summary),
     stepDescriptions: Array.isArray(s.stepDescriptions) ? s.stepDescriptions : null,
     url: scenarioUrl(s),
     steps: s.steps,
@@ -163,6 +164,14 @@ function createScenarioState(s: ScenarioItem): ScenarioState {
     currentStepIdx: null,
     durationMs: null,
     videoUrl: null,
+  }
+}
+
+function sanitizeScenarioState(s: ScenarioState): ScenarioState {
+  return {
+    ...s,
+    title: toDisplayScenarioText(s.title),
+    summary: s.summary == null ? null : toDisplayScenarioText(s.summary),
   }
 }
 
@@ -280,7 +289,9 @@ function runtimeScenarioNames(sc: RuntimeScenarioLike | undefined): string[] {
     stringValue(sc?.scenario_name),
     stringValue(sc?.name),
     stringValue(sc?.title),
-  ].filter((v): v is string => !!v)
+  ]
+    .filter((v): v is string => !!v)
+    .flatMap((v) => [v, toDisplayScenarioText(v)])
 }
 
 function runtimeScenarioIndex(sc: RuntimeScenarioLike | undefined): number | null {
@@ -478,8 +489,9 @@ export default function QAProgressPage() {
         startedAtRef.current = saved.startedAtMs
       }
       if (Array.isArray(saved.scenarios) && saved.scenarios.length) {
-        setScenarios(saved.scenarios)
-        scenariosRef.current = saved.scenarios
+        const sanitized = saved.scenarios.map(sanitizeScenarioState)
+        setScenarios(sanitized)
+        scenariosRef.current = sanitized
       }
       if (Array.isArray(saved.logs)) setLogs(saved.logs.slice(-120))
       if (typeof saved.completed === 'boolean') {

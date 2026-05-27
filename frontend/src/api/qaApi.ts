@@ -185,6 +185,10 @@ export interface ScenarioListResponse {
   descriptionsReady?: boolean
 }
 
+export function toDisplayScenarioText(value: string | null | undefined): string {
+  return (value ?? '').replace(/회원가입 실패 검증/g, '회원가입 검증')
+}
+
 // ============ Pipeline state snapshot (Redis) ============
 
 export type PipelineStatus =
@@ -526,10 +530,12 @@ function normalizeTags(raw: RawScenario): string[] {
 function normalizeScenario(raw: RawScenario): QaScenario {
   return {
     scenarioId: Number(raw.scenarioId ?? raw.scenario_id ?? 0),
-    scenarioName: raw.scenarioName ?? raw.scenario_name ?? '',
+    scenarioName: toDisplayScenarioText(raw.scenarioName ?? raw.scenario_name ?? ''),
     scenarioVideoUrl:
       raw.scenarioVideoUrl ?? raw.scenario_video_url ?? raw.videoUrl ?? raw.video_url ?? null,
-    scenarioSummary: raw.scenarioSummary ?? raw.scenario_summary ?? raw.summary ?? '',
+    scenarioSummary: toDisplayScenarioText(
+      raw.scenarioSummary ?? raw.scenario_summary ?? raw.summary ?? '',
+    ),
     recommendation: raw.recommendation?.trim() || null,
     scenarioStatus: (raw.scenarioStatus ?? raw.scenario_status ?? raw.status ?? '') as QaScenarioStatus,
     startedAt: raw.startedAt ?? raw.started_at ?? raw.createdAt ?? raw.created_at ?? '',
@@ -540,6 +546,21 @@ function normalizeScenario(raw: RawScenario): QaScenario {
     errorClassification: normalizeErrorClassification(raw),
     tags: normalizeTags(raw),
     jiraIssueKey: raw.jiraIssueKey ?? raw.jira_issue_key ?? null,
+  }
+}
+
+function normalizeScenarioItem(raw: ScenarioItem): ScenarioItem {
+  return {
+    ...raw,
+    title: toDisplayScenarioText(raw.title),
+    summary: raw.summary == null ? raw.summary : toDisplayScenarioText(raw.summary),
+  }
+}
+
+function normalizeScenarioListResponse(raw: ScenarioListResponse): ScenarioListResponse {
+  return {
+    ...raw,
+    scenarios: (raw.scenarios ?? []).map(normalizeScenarioItem),
   }
 }
 
@@ -680,7 +701,7 @@ export const qaApi = {
       .get<ApiResponse<ScenarioListResponse>>(
         `/reports/${reportId}/scenarios-preview`,
       )
-      .then((r) => r.data.data),
+      .then((r) => normalizeScenarioListResponse(r.data.data)),
 
   // 검토 단계 — 시나리오 1건 삭제
   deleteScenario: (reportId: string | number, scenarioId: string) =>

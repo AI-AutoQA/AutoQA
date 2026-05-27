@@ -225,6 +225,9 @@ function aggregateSuiteReportErrorCategories(resultJson: unknown): ErrorCategory
 // 스키마 예시(`["search", "critical"]`)와 AI 프롬프트(`["@smoke", "@h1"]`) 가
 // 다른 prefix 형태를 보이므로 양쪽 모두 허용 — 비교 전에 @ 를 벗긴다.
 const TIER_TAGS = new Set(['smoke', 'regression', 'baseline', 'critical'])
+const FEATURE_TAG_LABELS: Record<string, string> = {
+  'demo-placeholder': 'basic-flow',
+}
 const TIER_LABELS: Record<string, string> = {
   smoke: '스모크 테스트',
   regression: '회귀 테스트',
@@ -295,7 +298,7 @@ function aggregateCoverageFromScenarios(scenarios: ActiveScenario[]): {
     counts: { total: number; passed: number },
   ): FeatureRow => ({
     key,
-    name: label,
+    name: FEATURE_TAG_LABELS[key] ?? label,
     total: counts.total,
     failed: Math.max(0, counts.total - counts.passed),
     passRate:
@@ -700,7 +703,10 @@ export default function QAResultPage() {
     if ((apiFeature && apiFeature.length > 0) || (apiTier && apiTier.length > 0)) {
       const toRow = (c: FeatureCoverage): FeatureRow => ({
         key: c.tag,
-        name: c.label || c.tag.replace(/^@/, '').replace(/_/g, ' '),
+        name:
+          FEATURE_TAG_LABELS[stripAt(c.tag)] ||
+          c.label ||
+          c.tag.replace(/^@/, '').replace(/_/g, ' '),
         total: c.total,
         failed: Math.max(0, c.total - c.passed),
         passRate: c.passRate ?? 0,

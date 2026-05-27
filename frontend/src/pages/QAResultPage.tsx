@@ -9,6 +9,7 @@ import JiraResetModal from '@/components/JiraResetModal'
 import {
   qaApi,
   type FeatureCoverage,
+  type QaMetrics,
   type QaPage,
   type QaReportDetail,
   type QaScenario,
@@ -112,6 +113,8 @@ const ERROR_CODE_META: Record<string, { label: string; color: string }> = {
   unsupported_step: { label: '미지원 스텝', color: '#a8a29e' },
   unsupported_matcher: { label: '미지원 매처', color: '#d6d3d1' },
 }
+ERROR_CODE_META.SIGNUP_BLOCKED = { label: 'Signup blocked', color: '#f472b6' }
+ERROR_CODE_META.DEMO_FAILURE = { label: 'Demo failure', color: '#6ee7b7' }
 const UNKNOWN_ERROR_COLOR = '#6ee7b7'
 
 interface ErrorCategory {
@@ -119,6 +122,16 @@ interface ErrorCategory {
   label: string
   count: number
   color: string
+}
+
+function toErrorCategory(key: string, count: number): ErrorCategory {
+  const meta = ERROR_CODE_META[key]
+  return {
+    key,
+    label: meta?.label ?? key,
+    color: meta?.color ?? UNKNOWN_ERROR_COLOR,
+    count,
+  }
 }
 
 function aggregateErrorCategories(scenarios: ActiveScenario[]): ErrorCategory[] {
@@ -131,15 +144,66 @@ function aggregateErrorCategories(scenarios: ActiveScenario[]): ErrorCategory[] 
     }
   }
   return Object.entries(totals)
-    .map(([key, count]) => {
-      const meta = ERROR_CODE_META[key]
-      return {
-        key,
-        label: meta?.label ?? key,
-        color: meta?.color ?? UNKNOWN_ERROR_COLOR,
-        count,
+    .map(([key, count]) => toErrorCategory(key, count))
+    .sort((a, b) => b.count - a.count)
+}
+
+function aggregateMetricErrorCategories(
+  errorDistribution: QaMetrics['errorDistribution'] | undefined,
+): ErrorCategory[] {
+  const totals: Record<string, number> = {}
+  for (const item of errorDistribution ?? []) {
+    const key = (item.code ?? item.errorCode ?? '').trim()
+    const count = Number(item.count)
+    if (!key || !Number.isFinite(count) || count <= 0) continue
+    totals[key] = (totals[key] ?? 0) + count
+  }
+  return Object.entries(totals)
+    .map(([key, count]) => toErrorCategory(key, count))
+    .sort((a, b) => b.count - a.count)
+}
+
+function aggregateSuiteReportErrorCategories(resultJson: unknown): ErrorCategory[] {
+  const suite = resultJson as
+    | {
+        scenarioReports?: Array<{
+          status?: string
+          summary?: { errorClassification?: Record<string, unknown> }
+          stepResults?: Array<{ status?: string; errorCode?: unknown }>
+          errorCode?: unknown
+        }>
       }
-    })
+    | null
+    | undefined
+  const totals: Record<string, number> = {}
+
+  for (const report of suite?.scenarioReports ?? []) {
+    for (const [code, rawCount] of Object.entries(
+      report.summary?.errorClassification ?? {},
+    )) {
+      const count = Number(rawCount)
+      if (Number.isFinite(count) && count > 0) {
+        totals[code] = (totals[code] ?? 0) + count
+      }
+    }
+
+    for (const step of report.stepResults ?? []) {
+      const status = String(step.status ?? '').toLowerCase()
+      const code = typeof step.errorCode === 'string' ? step.errorCode.trim() : ''
+      if (status === 'failed' && code) {
+        totals[code] = (totals[code] ?? 0) + 1
+      }
+    }
+
+    const reportCode =
+      typeof report.errorCode === 'string' ? report.errorCode.trim() : ''
+    if (String(report.status ?? '').toLowerCase() === 'failed' && reportCode) {
+      totals[reportCode] = Math.max(totals[reportCode] ?? 0, 1)
+    }
+  }
+
+  return Object.entries(totals)
+    .map(([key, count]) => toErrorCategory(key, count))
     .sort((a, b) => b.count - a.count)
 }
 
@@ -427,8 +491,16 @@ export default function QAResultPage() {
   const totalDurationSec = (detail?.totalDuration ?? 0) / 1000
 
   const errorCategories = useMemo(
-    () => aggregateErrorCategories(allScenarios),
-    [allScenarios],
+    () => {
+      const fromScenarios = aggregateErrorCategories(allScenarios)
+      if (fromScenarios.length > 0) return fromScenarios
+      const fromMetrics = aggregateMetricErrorCategories(
+        detail?.metrics?.errorDistribution,
+      )
+      if (fromMetrics.length > 0) return fromMetrics
+      return aggregateSuiteReportErrorCategories(detail?.resultJson)
+    },
+    [allScenarios, detail?.metrics?.errorDistribution, detail?.resultJson],
   )
 
   // ---- Jira 발급 상태 ----

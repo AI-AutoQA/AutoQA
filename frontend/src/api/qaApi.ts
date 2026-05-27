@@ -51,7 +51,7 @@ export interface QaMetrics {
   healthScore?: number | null
   featureCoverage?: FeatureCoverage[]
   tierCoverage?: FeatureCoverage[]
-  errorDistribution?: { code: string; count: number }[]
+  errorDistribution?: { code?: string; errorCode?: string; count: number }[]
 }
 
 export interface QaReportDetail {

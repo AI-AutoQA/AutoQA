@@ -494,6 +494,10 @@ function applyQaDemoCodegenSlotOverride(scenario, report, override) {
     failed: steps.filter((step) => String(step.status ?? '').toLowerCase() === 'failed').length,
     skipped: steps.filter((step) => String(step.status ?? '').toLowerCase() === 'skipped').length,
     blocked: steps.filter((step) => String(step.status ?? '').toLowerCase() === 'blocked').length,
+    errorClassification: {
+      ...(report.summary?.errorClassification ?? {}),
+      SIGNUP_BLOCKED: 1,
+    },
   };
   report.humanNotes = [
     `"${override.title}" 시나리오가 실패했습니다.`,
@@ -588,7 +592,7 @@ function buildHybridMetrics(summary, reports) {
   const errorDistribution = reports
     .filter((report) => String(report.status ?? '').toLowerCase() === 'failed')
     .map((report) => ({
-      errorCode: firstFailureCode(report) ?? 'DEMO_FAILURE',
+      code: firstFailureCode(report) ?? 'DEMO_FAILURE',
       count: 1,
       scenarios: [report.scenarioId],
     }));

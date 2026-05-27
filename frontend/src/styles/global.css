@@ -4587,19 +4587,12 @@
     border-radius: 10px;
     background: rgba(8, 14, 30, 0.6);
     box-shadow: inset 0 0 0 1px rgba(180, 220, 255, 0.18);
+    scrollbar-width: none;
+    -ms-overflow-style: none;
   }
   .node-detail-screenshot-frame::-webkit-scrollbar {
-    width: 8px;
-  }
-  .node-detail-screenshot-frame::-webkit-scrollbar-track {
-    background: rgba(255, 255, 255, 0.03);
-  }
-  .node-detail-screenshot-frame::-webkit-scrollbar-thumb {
-    background: rgba(180, 220, 255, 0.26);
-    border-radius: 999px;
-  }
-  .node-detail-screenshot-frame::-webkit-scrollbar-thumb:hover {
-    background: rgba(180, 220, 255, 0.42);
+    width: 0;
+    height: 0;
   }
   .node-detail-screenshot {
     display: block;

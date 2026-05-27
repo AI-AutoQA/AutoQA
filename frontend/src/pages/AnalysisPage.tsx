@@ -2369,7 +2369,7 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="glass modal" role="dialog" aria-modal>
+      <div className="glass modal node-detail-modal" role="dialog" aria-modal>
         <div className="modal-head">
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="modal-url">{data.url}</div>
@@ -2390,13 +2390,13 @@ function NodeDetailModal({ node, onClose }: NodeDetailModalProps) {
           <span className="tag">상태 · {data.status}</span>
         </div>
 
-        <div className="modal-panel" style={{ marginTop: 14 }}>
+        <div className="modal-panel node-detail-panel" style={{ marginTop: 14 }}>
           <div className="mp-title">페이지 상세</div>
           {data.screenshotUrl ? (
             <img
               src={data.screenshotUrl}
               alt={`${data.name} 스크린샷`}
-              className="clickable-img"
+              className="clickable-img node-detail-screenshot"
               onClick={() => setZoomed(true)}
               style={{
                 width: '100%',

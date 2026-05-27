@@ -4571,6 +4571,16 @@
     border-radius: 14px;
     background: rgba(255, 255, 255, 0.03);
   }
+  .node-detail-modal {
+    padding-bottom: 52px;
+  }
+  .node-detail-panel {
+    padding-bottom: 24px;
+    margin-bottom: 20px;
+  }
+  .node-detail-screenshot {
+    margin-bottom: 12px;
+  }
   .mp-title {
     font-family: var(--font-mono);
     font-size: 12px;

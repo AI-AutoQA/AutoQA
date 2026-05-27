@@ -4572,14 +4572,41 @@
     background: rgba(255, 255, 255, 0.03);
   }
   .node-detail-modal {
-    padding-bottom: 52px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
   .node-detail-panel {
-    padding-bottom: 24px;
-    margin-bottom: 20px;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .node-detail-screenshot-frame {
+    max-height: min(58vh, 760px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    border-radius: 10px;
+    background: rgba(8, 14, 30, 0.6);
+    box-shadow: inset 0 0 0 1px rgba(180, 220, 255, 0.18);
+  }
+  .node-detail-screenshot-frame::-webkit-scrollbar {
+    width: 8px;
+  }
+  .node-detail-screenshot-frame::-webkit-scrollbar-track {
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .node-detail-screenshot-frame::-webkit-scrollbar-thumb {
+    background: rgba(180, 220, 255, 0.26);
+    border-radius: 999px;
+  }
+  .node-detail-screenshot-frame::-webkit-scrollbar-thumb:hover {
+    background: rgba(180, 220, 255, 0.42);
   }
   .node-detail-screenshot {
-    margin-bottom: 12px;
+    display: block;
+    width: 100%;
+    border-radius: 10px;
+    background: transparent;
+    box-shadow: none;
   }
   .mp-title {
     font-family: var(--font-mono);
